@@ -1,6 +1,6 @@
 {
   "name": "@nova-cognition/agent_config_sync",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "DB-to-Config sync for agent model configuration (LISTEN/NOTIFY)",
   "type": "module",
   "main": "dist/index.js",
@@ -9,7 +9,7 @@
     "build": "tsc",
     "watch": "tsc --watch",
     "clean": "rm -rf dist",
-    "test": "npx tsx --test src/sync.test.ts src/sync.integration.test.ts"
+    "test": "node --experimental-test-module-mocks --import tsx --test src/*.test.ts"
   },
   "keywords": [
     "openclaw",
@@ -23,11 +23,13 @@
     ]
   },
   "dependencies": {
+    "openclaw": "2026.2.9",
+    "pg": "^8.11.3"
+  },
+  "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/pg": "^8.11.0",
-    "openclaw": "2026.2.9",
-    "pg": "^8.11.3",
+    "tsx": "^4.23.15",
     "typescript": "^5.6.0"
-  },
-  "devDependencies": {}
+  }
 }

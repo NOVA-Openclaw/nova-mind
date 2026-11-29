@@ -150,7 +150,7 @@ User Message
     ↓
 OpenClaw Gateway (message:received event)
     ↓
-memory-extract hook → Claude extraction → entities/facts/opinions → PostgreSQL
+memory-extract plugin → Claude extraction → entities/facts/opinions → PostgreSQL
 turn-context plugin → entity resolution + semantic recall + turn reminders (parallel)
     ↓
 Agent Processes Message (with enriched context)
@@ -225,6 +225,8 @@ Return entity + profile for personalization
 | `certificates` | Relationships | Client certificates for agent auth | `common_name`, `certificate`, `issued_at`, `expires_at` |
 
 **Note:** The complete schema (`database/schema.sql`) contains ~100 tables; the above highlights the core inter‑subsystem tables.
+
+**Bootstrap context replication:** `UNIVERSAL`/`GLOBAL` rows of `agent_bootstrap_context` are replicated live to peer agent databases (Graybeard, Victoria, Newhart) via `postgres_fdw`, with `nova_memory` as the canonical source — see [`database/BOOTSTRAP-FDW-REPLICATION.md`](database/BOOTSTRAP-FDW-REPLICATION.md) for the full architecture.
 
 ## Hook System
 

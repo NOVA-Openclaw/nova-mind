@@ -128,3 +128,28 @@ the follow-ups land.
   in v1** — the read scope stays exactly the audience-derived one until
   the active-memory lane defines which hits the pass covers. Both points
   are open QA questions on nova-mind#430.
+
+## Test fixtures build from the real schemas (never hand-written DDL)
+
+Live suites never hand-write DDL. Two extraction sources, both consumed
+programmatically through `vitest-tests/helpers/real-ddl.ts`:
+
+- **Postgres** — `database/schema.sql`. The file **cannot be applied whole
+  to a fresh database**: it stops at the views that reference
+  `shared_bootstrap_context`, an FDW object bootstrapped out-of-band
+  (nova-mind#834, #608 `.pgschemaignore`). Fixtures extract the exact
+  table/type/function statements for the objects they touch (plus the
+  indexes on those tables and the FK ALTERs fully inside the set) and
+  apply them via `psql -f`, the installer path; plugin migrations resolve
+  in `database/migrations`, gateway memory migrations against the repo
+  root.
+- **SQLite (the host's agent store)** —
+  `<host-src>/src/state/openclaw-agent-schema.sql`, resolved through
+  `OPENCLAW_HOST_SRC_OVERRIDE` (the TC-430-012 pattern; the 12.2 CI leg
+  points it at the mirror's copy). `standing_intents`, `session_nodes`,
+  `session_windows`, `conversations` and `transcript_events` fixtures
+  extract their canonical statements, including the `standing_intents_fts`
+  virtual table and its sync triggers. Note for CI: `node:sqlite` enforces
+  `foreign_keys` **by default**, so fixtures insert FK parents
+  (`session_nodes` → `session_windows` → `transcript_events`) before the
+  children that reference them.

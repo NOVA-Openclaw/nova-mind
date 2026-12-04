@@ -1,3 +1,4 @@
+import { extractSqliteDdl } from "./helpers/real-ddl.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
@@ -317,23 +318,15 @@ describe("nova-mind-memory C7a: intent tool + firing (TC-430-044/045/048/132-136
     let fixtureDir: string;
     let fixturePath: string;
 
-    /** Build a fixture store with memory-core's canonical DDL
-     * (openclaw-agent-schema.sql:768-798) — a schema copy, never the live
-     * store. */
+    /** Build a fixture store from the HOST's canonical DDL —
+     * openclaw-agent-schema.sql extracted programmatically via the
+     * real-ddl helper (never retyped; the C8-re-verify follow-up) — a
+     * schema copy, never the live store. */
     function buildFixtureStore(): void {
       const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
       const db = new DatabaseSync(fixturePath);
       try {
-        db.exec(`CREATE TABLE IF NOT EXISTS standing_intents (
-          intent_key INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
-          description TEXT NOT NULL, trigger_keywords TEXT NOT NULL,
-          trigger_embedding TEXT, channel_scope TEXT, sender_scope TEXT,
-          creator_sender TEXT,
-          status TEXT NOT NULL CHECK (status IN ('pending','armed','fired','done','cancelled','expired')),
-          expires_at INTEGER NOT NULL, max_fires INTEGER NOT NULL CHECK (max_fires > 0),
-          fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0),
-          cooldown_seconds INTEGER NOT NULL DEFAULT 86400 CHECK (cooldown_seconds >= 0),
-          last_fired_at INTEGER, created_at INTEGER NOT NULL, source_session_id TEXT) STRICT;`);
+        db.exec(extractSqliteDdl(["standing_intents"]));
         const insert = (id: string, status: string) =>
           db.prepare(
             `INSERT INTO standing_intents (id, description, trigger_keywords, channel_scope, ` +
@@ -442,12 +435,24 @@ describe("C7b harmlessness: the import's read of the live-store format is provab
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const storePath = join(dir, "fixture.sqlite");
     const writer = new DatabaseSync(storePath);
-    writer.exec(`CREATE TABLE standing_intents (id TEXT)`);
-    writer.exec(`INSERT INTO standing_intents VALUES ('x')`);
+    // Canonical slice (extracted, never retyped); the insert carries the
+    // column list + every NOT NULL the real schema demands.
+    writer.exec(extractSqliteDdl(["standing_intents"]));
+    writer
+      .prepare(
+        `INSERT INTO standing_intents (id, description, trigger_keywords, status, expires_at, max_fires, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run("x", "probe", "[]", "armed", Date.now() + 86400000, 3, Date.now());
     writer.close();
     // The import's exact open mode: writes must be impossible.
     const ro = new DatabaseSync(storePath, { readOnly: true, timeout: 250 });
-    expect(() => ro.exec(`INSERT INTO standing_intents VALUES ('y')`)).toThrow(/readonly/i);
+    expect(() =>
+      ro
+        .prepare(
+          `INSERT INTO standing_intents (id, description, trigger_keywords, status, expires_at, max_fires, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run("y", "probe", "[]", "armed", Date.now() + 86400000, 3, Date.now())
+    ).toThrow(/readonly/i);
     // The read itself still works, and the file is unchanged.
     expect(ro.prepare(`SELECT COUNT(*) AS n FROM standing_intents`).all()[0]).toEqual({ n: 1 });
     ro.close();
@@ -457,11 +462,9 @@ describe("C7b harmlessness: the import's read of the live-store format is provab
     const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
     const storePath = join(dir, "locked.sqlite");
     const writer = new DatabaseSync(storePath);
-    writer.exec(`CREATE TABLE standing_intents (id TEXT NOT NULL, description TEXT NOT NULL,
-      trigger_keywords TEXT NOT NULL, channel_scope TEXT, sender_scope TEXT, creator_sender TEXT,
-      status TEXT NOT NULL, expires_at INTEGER NOT NULL, max_fires INTEGER NOT NULL,
-      fire_count INTEGER NOT NULL, cooldown_seconds INTEGER NOT NULL, last_fired_at INTEGER,
-      created_at INTEGER NOT NULL, source_session_id TEXT, trigger_embedding TEXT, intent_key INTEGER PRIMARY KEY)`);
+    // Canonical slice (extracted programmatically, never retyped — the
+    // C8-re-verify follow-up; same shape the readOnly test uses).
+    writer.exec(extractSqliteDdl(["standing_intents"]));
     // A write transaction held open by "the gateway".  BEGIN EXCLUSIVE,
     // not IMMEDIATE: a rollback-journal writer in RESERVED state still
     // admits readers — only EXCLUSIVE blocks them, which is what makes

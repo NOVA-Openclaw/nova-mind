@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
-import { applyRealDdl } from "./helpers/real-ddl.js";
+import { applyRealDdl, extractSqliteDdl } from "./helpers/real-ddl.js";
 
 /**
  * C8c LIVE tests: the maintenance scheduler, sweep, and durable state
@@ -298,25 +298,48 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
       const fixturePath = join(fixtureDir, "openclaw-agent.sqlite");
       const db = new DatabaseSync(fixturePath);
       try {
-        db.exec(`CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT, created_at INTEGER, message_role TEXT)`);
-        db.exec(`CREATE TABLE session_nodes (session_key TEXT, current_session_id TEXT)`);
-        db.exec(`INSERT INTO session_nodes VALUES ('agent:nova:discord:channel:AAA', 's-1')`);
-        const ts2d = Date.now() - 2 * 24 * 3600_000;
-        const ts1d = Date.now() - 1 * 24 * 3600_000;
-        // Same message as the C1 row (content dedupe hit).
-        db.prepare(`INSERT INTO transcript_events VALUES ('s-1', 0, ?, ?, 'user')`).run(
+        // The HOST's canonical store schema (openclaw-agent-schema.sql),
+        // extracted programmatically — never retyped (the C8-re-verify
+        // follow-up).  session_windows + conversations ride along as the
+        // FK closure (node:sqlite enforces foreign_keys by default).
+        db.exec(
+          extractSqliteDdl([
+            "session_nodes",
+            "session_windows",
+            "conversations",
+            "transcript_events",
+          ])
+        );
+        const now = Date.now();
+        db.prepare(
+          `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)`
+        ).run("agent:nova:discord:channel:AAA", "s-1", "{}", now);
+        db.prepare(
+          `INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, ?, ?)`
+        ).run("s-1", "agent:nova:discord:channel:AAA", now, now);
+        const ts2d = now - 2 * 24 * 3600_000;
+        const ts1d = now - 1 * 24 * 3600_000;
+        // Same message as the C1 row (content dedupe hit).  created_at is
+        // epoch millis (canonical INTEGER; sweep.ts:97 compares millis).
+        db.prepare(
+          `INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('s-1', 0, ?, ?, 'user')`
+        ).run(
           JSON.stringify({ type: "message", id: "ev-match", timestamp: new Date(ts2d).toISOString(),
             message: { role: "user", content: "message C1 already captured live", timestamp: new Date(ts2d).toISOString() } }),
           ts2d
         );
         // A genuine miss.
-        db.prepare(`INSERT INTO transcript_events VALUES ('s-1', 1, ?, ?, 'user')`).run(
+        db.prepare(
+          `INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('s-1', 1, ?, ?, 'user')`
+        ).run(
           JSON.stringify({ type: "message", id: "ev-miss", timestamp: new Date(ts1d).toISOString(),
             message: { role: "user", content: "genuinely missed message for the live sweep", timestamp: new Date(ts1d).toISOString() } }),
           ts1d
         );
         // A missed assistant reply (stopReason=stop).
-        db.prepare(`INSERT INTO transcript_events VALUES ('s-1', 2, ?, ?, 'assistant')`).run(
+        db.prepare(
+          `INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES ('s-1', 2, ?, ?, 'assistant')`
+        ).run(
           JSON.stringify({ type: "message", id: "ev-out", timestamp: new Date(ts1d).toISOString(),
             message: { role: "assistant", content: "missed assistant reply for the sweep", timestamp: new Date(ts1d).toISOString(), stopReason: "stop" } }),
           ts1d

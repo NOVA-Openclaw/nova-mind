@@ -1,3 +1,4 @@
+import { extractSqliteDdl } from "./helpers/real-ddl.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -213,25 +214,44 @@ function buildFixtureStore(dir: string, events: Array<{
   const storePath = join(dir, "openclaw-agent.sqlite");
   const db = new DatabaseSync(storePath);
   try {
-    db.exec(`CREATE TABLE transcript_events (
-      session_id TEXT, seq INTEGER, event_json TEXT, created_at TEXT, message_role TEXT)`);
-    db.exec(`CREATE TABLE session_nodes (
-      session_key TEXT, current_session_id TEXT)`);
+    // The HOST's canonical store schema (openclaw-agent-schema.sql),
+    // extracted programmatically — never retyped (the C8-re-verify
+    // follow-up).  session_windows + conversations ride along as the
+    // FK closure: node:sqlite enforces foreign_keys by default, so
+    // transcript_events' FK target must exist.
+    db.exec(
+      extractSqliteDdl([
+        "session_nodes",
+        "session_windows",
+        "conversations",
+        "transcript_events",
+      ])
+    );
     const seenSessions = new Set<string>();
+    const now = Date.now();
     for (const [i, event] of events.entries()) {
-      const ts = new Date(Date.now() - event.ageDays * 24 * 3600_000).toISOString();
-      db.prepare(`INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?)`).run(
-        event.sessionId, i,
-        JSON.stringify({ type: "message", id: event.id, timestamp: ts, message: { role: event.role, content: event.content, timestamp: ts, ...(event.role === "assistant" ? { stopReason: "stop" } : {}) } }),
-        ts, event.role
-      );
-      // One session_nodes row per unique session (real sessions can
-      // appear multiple times through key remaps; the query dedupes, and
-      // so does the fixture to mirror a clean store).
+      // Parents BEFORE the transcripts: node:sqlite enforces foreign_keys
+      // by default, so session_windows (and its session_nodes parent)
+      // must exist before transcript_events rows reference them.
       if (!seenSessions.has(event.sessionId)) {
         seenSessions.add(event.sessionId);
-        db.prepare(`INSERT INTO session_nodes VALUES (?, ?)`).run(event.sessionKey, event.sessionId);
+        db.prepare(
+          `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, ?)`
+        ).run(event.sessionKey, event.sessionId, "{}", now);
+        db.prepare(
+          `INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, ?, ?)`
+        ).run(event.sessionId, event.sessionKey, now, now);
       }
+      // created_at is epoch MILLISECONDS (canonical INTEGER; the sweep
+      // compares against a millis window — sweep.ts:97).
+      const ts = now - event.ageDays * 24 * 3600_000;
+      db.prepare(
+        `INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        event.sessionId, i,
+        JSON.stringify({ type: "message", id: event.id, timestamp: new Date(ts).toISOString(), message: { role: event.role, content: event.content, timestamp: new Date(ts).toISOString(), ...(event.role === "assistant" ? { stopReason: "stop" } : {}) } }),
+        ts, event.role
+      );
     }
   } finally {
     db.close();

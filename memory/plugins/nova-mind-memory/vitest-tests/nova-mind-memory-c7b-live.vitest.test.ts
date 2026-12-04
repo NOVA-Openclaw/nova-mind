@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
+import { extractSqliteDdl } from "./helpers/real-ddl.js";
 import * as os from "os";
 import { mkdtempSync, existsSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -57,21 +58,15 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
   return result.rows ?? [];
 }
 
-/** Build a fixture store in memory-core's canonical format (never live). */
+/** Build a fixture store from the HOST's canonical schema —
+ * openclaw-agent-schema.sql extracted programmatically via the real-ddl
+ * helper (never retyped — the C8-re-verify follow-up); a schema copy,
+ * never the live store. */
 function buildFixtureStore(): void {
   const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
   const db = new DatabaseSync(fixturePath);
   try {
-    db.exec(`CREATE TABLE IF NOT EXISTS standing_intents (
-      intent_key INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
-      description TEXT NOT NULL, trigger_keywords TEXT NOT NULL,
-      trigger_embedding TEXT, channel_scope TEXT, sender_scope TEXT,
-      creator_sender TEXT,
-      status TEXT NOT NULL CHECK (status IN ('pending','armed','fired','done','cancelled','expired')),
-      expires_at INTEGER NOT NULL, max_fires INTEGER NOT NULL CHECK (max_fires > 0),
-      fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0),
-      cooldown_seconds INTEGER NOT NULL DEFAULT 86400 CHECK (cooldown_seconds >= 0),
-      last_fired_at INTEGER, created_at INTEGER NOT NULL, source_session_id TEXT) STRICT;`);
+    db.exec(extractSqliteDdl(["standing_intents"]));
     const insert = db.prepare(
       `INSERT INTO standing_intents (id, description, trigger_keywords, channel_scope,
        sender_scope, creator_sender, status, expires_at, max_fires, fire_count,

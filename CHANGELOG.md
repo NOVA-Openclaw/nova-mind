@@ -1,5 +1,35 @@
 # Changelog
 
+### nova-mind-memory: SQLite fixtures build from the host's canonical schema (C8 re-verify follow-up, nova-mind#430)
+
+Every remaining hand-written SQLite DDL block in the suites is replaced by
+programmatic extraction from the HOST's canonical
+`src/state/openclaw-agent-schema.sql` (resolved through
+`OPENCLAW_HOST_SRC_OVERRIDE`, the TC-430-012 pattern, so the 12.2 CI leg
+uses the mirror's copy):
+
+- `helpers/real-ddl.ts`: `splitSqliteStatements` (comment/quote/trigger
+  BEGIN..END aware) + `extractSqliteDdl` (tables, indexes ON them,
+  triggers ON them, and the `<table>_fts` virtual table + its sync
+  triggers; loud failure on a missing host tree or object).
+- c8b + c8c-live: `transcript_events`/`session_nodes` fixtures build
+  from the canonical statements; `session_windows` + `conversations`
+  ride along as the FK closure — node:sqlite enforces `foreign_keys` by
+  default, so parents are inserted before the transcripts that reference
+  them; `created_at` is epoch millis (canonical INTEGER; sweep.ts:97
+  compares a millis window).
+- c7a (3 sites) + c7b-live: `standing_intents` fixtures exec the
+  canonical slice (table + lifecycle/scope indexes + fts5 virtual table +
+  insert/delete/update sync triggers — inserts stay fts-synced);
+  readOnly/locked-store probes insert with the column lists the real
+  NOT NULLs demand.
+- c9a-live: the `entities` FK stub was already replaced by the real
+  database/schema.sql statements in the C9b fixture conversion
+  (5c1ee6b) — verified, no stub remains.
+- README: test-fixture section documents both extraction sources and
+  why database/schema.sql cannot be applied whole (the
+  shared_bootstrap_context views, nova-mind#834/#608) — recorded for C12.
+
 ### nova-mind-memory: C9b — pass 4 (promotion) + the fact-judgement boundary (nova-mind#430, SE #1509)
 
 #### Pass 2 normalization re-check (review directive)

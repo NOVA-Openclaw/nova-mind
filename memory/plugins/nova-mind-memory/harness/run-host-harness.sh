@@ -82,7 +82,15 @@ if [ -f "$HOME/.openclaw/postgres.json" ]; then
   # operator-supplied-DSN-file pattern.
   # Pre-run sweep: a SIGKILLed run never fires its EXIT trap, so stale
   # passfiles would accumulate (verified after the restart-era kills).
-  rm -f "$HOME"/.openclaw/workspace/se-runs/1509/harness/.pgpass.* 2>/dev/null || true
+  # STALE-ONLY (mtime older than 15 minutes): a concurrent harness run on
+  # this host (e.g. an independent verification from another checkout)
+  # holds a FRESH passfile of its own — sweeping ALL .pgpass.* deleted it
+  # mid-run once (verified 2026-12-04: SASL 'client password must be a
+  # string' in the colliding run's later tests, journalctl shows the two
+  # runs interleaved).  A fresh-file exemption makes concurrent runs safe;
+  # SIGKILL leftovers still get reaped, just on the next run >15min later.
+  find "$HOME"/.openclaw/workspace/se-runs/1509/harness -maxdepth 1 \
+    -name '.pgpass.*' -mmin +15 -delete 2>/dev/null || true
   NMM_HARNESS_PG_PASSFILE="$(mktemp "$HOME/.openclaw/workspace/se-runs/1509/harness/.pgpass.XXXXXX")"
   chmod 600 "$NMM_HARNESS_PG_PASSFILE"
   jq -r '.password // empty' "$HOME/.openclaw/postgres.json" > "$NMM_HARNESS_PG_PASSFILE"

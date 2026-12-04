@@ -200,3 +200,23 @@ root; every test/hook is timeout-bounded. Workspace subpath specifiers not
 covered by the host tsconfig paths resolve generically from each
 `packages/*/package.json` exports map. Safety unchanged: no channels, no
 credentials, `activate:false` (no port), mkdtemp state under se-runs.
+
+## CI dual-run (C13a, TC-430-091) — one command, both legs must pass
+
+`ci/run-dual-host.sh <host-11.10-worktree> <host-12.2-worktree>` runs
+tsc + the full unit/live glob + the C12a host harness on BOTH pinned legs
+under the 2G cgroup cap, writes a dated summary (default
+`~/.openclaw/workspace/se-runs/1509/ci-summaries/<stamp>/`, configurable
+via `NMM_CI_RESULTS_DIR`), and passes ONLY if both host legs pass
+independently — one leg passing never excuses the other.
+
+No GitHub workflow leg exists: the NOVA-Openclaw org has **zero
+self-hosted runners** (`gh api /repos/NOVA-Openclaw/nova-mind/actions/runners`
+→ `{"total_count":0,"runners":[]}`, read-only census 2026-12-04), so no
+runner can see the host worktrees; none was provisioned (C13 ruling).
+The script can be wired to a future runner unchanged.
+
+Concurrent harness runs are safe since C13a: the harness's pre-run
+passfile sweep deletes only STALE files (mtime > 15min) — a concurrent
+run's fresh passfile is never swept out from under it (the all-files
+sweep once deleted a colliding run's passfile mid-run; fixed 2026-12-04).

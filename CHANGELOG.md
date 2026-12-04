@@ -1,5 +1,39 @@
 # Changelog
 
+### nova-mind-memory: live concurrency verification (nova-mind#430, SE #1509 C4b)
+
+C4b closes the split: TC-430-037 live, plus two C4a defect fixes it drove
+(each in its own commit).
+
+#### Defect fixes (named commits)
+- **SQL join fix**: channel_transcripts has NO session_key column (the
+  conversation key lives on channel_sessions; migration 067).  The C4a
+  probe queried a nonexistent column — invisible to hermetic fakes,
+  fatal on any real database.  Corrected to the JOIN form.
+- **In-flight open memoization**: concurrent openForAgent callers used to
+  receive a still-PENDING entry (pool not yet assigned) because entries are
+  set synchronously before the probe; an immediate search could transiently
+  fail with `no_pool`.  Concurrent callers now await the same probe promise;
+  the C4b test pins the semantics (immediate post-open searches carry zero
+  warnings) and that concurrent opens create exactly ONE pool.
+
+#### Verified live (TC-430-037, throwaway nova_mind_430_c4_* DBs)
+- Three agents searched concurrently (15 overlapping searches through
+  three per-agent pools): every response carries ONLY its own agent's
+  content markers — zero cross-agent rows, exact seed counts.
+- Ten overlapping conversation-scoped searches (AAA/BBB alternating)
+  through ONE shared pool: zero cross-attribution.
+- assertCurrent failures mid-flight under load (interleaved stale/healthy
+  handles on the same pool): stale callers get denial warnings and ZERO
+  rows; interleaved healthy callers still get their correct rows.
+- Guardrails as C3b: pre-run sweep + afterAll drop with in-suite count=0
+  (plus independent psql proof), statement_timeout on every connection,
+  real migration-067 DDL applied to throwaway DBs (sliced at the
+  entity_facts marker; the sender_entity_id FK column and its index are
+  the one documented deviation — the throwaway fixture carries no entities
+  table), template1 default only, no role changes, no production/peer DB
+  connections, peer-auth socket only.
+
 ### nova-mind-memory: audience/authority isolation (nova-mind#430, SE #1509 C4a)
 
 C4 split at the named seam.  C4a: the caller-bound provider handle and the

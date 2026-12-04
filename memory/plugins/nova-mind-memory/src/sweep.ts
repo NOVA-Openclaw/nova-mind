@@ -198,7 +198,16 @@ export async function readMissedWindow(params: {
             // outbound is LIMITED to stopReason='stop' with non-empty,
             // non-silent content.  toolUse turns, errors, aborts, and
             // silent markers (NO_REPLY, HEARTBEAT_OK) are excluded.
-            // C12's harness verifies this against live delivery data.
+            // VALIDATED (C12b-2 item 4, 2026-12-04) against the archive's
+            // openclawDelivery markers — the live delivery ledger is NOT
+            // deployed (conversation_deliveries: 1 row total; C1 live
+            // capture records inbound user rows only: 45,770 user, 0
+            // assistant in channel_transcripts).  Over 7 archived channel
+            // sessions (663 assistant messages, 291 delivered): every
+            // delivered turn had stopReason='stop' (291/291, zero false
+            // drops); the 372 undelivered turns are exactly the toolUse/
+            // error/aborted classes this filter excludes.  Counts recorded
+            // in se-runs/1509/c12b2-item4-counts.md; no content read out.
             if (message.stopReason !== "stop") continue;
             if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
           }

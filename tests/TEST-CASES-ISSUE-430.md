@@ -322,6 +322,17 @@ Instrument the maintenance run with pass-start/pass-end markers. Seed fixture da
 **Type:** integration | **CI:** dual
 Seed both an inbound message never extracted and an outbound (`message_sent`-sourced, see Area 9) message never extracted. Run pass 1. Assert both are swept and extracted, not just inbound (the historical #748 defect direction).
 
+**Outbound filter validation (C12b-2 item 4, read-only counts, 2026-12-04):**
+live delivery data does NOT exist — C1 live capture records inbound user rows
+only (channel_transcripts: 45,770 user / 0 assistant) and the host's live
+delivery ledger is undeployed (conversation_deliveries: 1 row total).  Validated
+against the ARCHIVE instead (per ruling): 7 archived channel sessions, 663
+assistant messages, 291 carrying `openclawDelivery` markers — every delivered
+turn had stopReason='stop' (291/291, zero false drops); the 372 undelivered
+turns are exactly the toolUse/error/aborted classes the filter excludes.
+Counts only, no content read out (se-runs/1509/c12b2-item4-counts.md); the
+finding is recorded in src/sweep.ts at the filter.
+
 ### TC-430-053 (REVISED — Step 4 Round 1, R3 fact-judgement directive): pass 2 merges ONLY same-value/near-identical facts; contradicting-value facts are never merged or deleted
 **Type:** integration | **CI:** dual
 Per the fact-judgement directive (nova MEMORY.md, I)ruid): entity_facts are testimony. Contradicting facts both persist; there is no write-time resolution; source attribution is never dropped. Seed two near-identical `entity_facts` rows (same entity/key, slightly different value/confidence, e.g. "lives in Seattle" vs. "lives in Seattle, WA") produced by repeated extraction. Run pass 2. Assert they are merged/consolidated into one row via the existing `merge_facts()`-equivalent primitive (`memory/migrations/072_merge_facts_function.sql`: sums `extraction_count`, takes `MAX(confidence)`/`MAX(last_confirmed_at)`, merges `entity_fact_sources` rows rather than dropping them), with every source pointer retained in some traceable form — not silently dropped. This test now asserts the **same-value-only** boundary explicitly where the original version did not: the merge criterion is value-equivalence (exact or near-identical), never key-equivalence alone.

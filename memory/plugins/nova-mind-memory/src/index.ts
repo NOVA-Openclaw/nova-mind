@@ -196,18 +196,27 @@ export default function register(api: PluginApi): void {
     },
   });
 
-  // The cron payload wakes an isolated agent turn with our event token;
-  // the before_prompt_build hook recognizes it and runs one cycle.
-  api.on("before_prompt_build", async (event, ctx) => {
-    const hookCtx = (ctx ?? {}) as Record<string, unknown>;
-    const turn = {
-      agentId: typeof hookCtx.agentId === "string" ? hookCtx.agentId : undefined,
-      sessionKey: typeof hookCtx.sessionKey === "string" ? hookCtx.sessionKey : undefined,
-      trigger: typeof hookCtx.trigger === "string" ? hookCtx.trigger : undefined,
-    };
-    const promptText = String((event as { prompt?: unknown })?.prompt ?? "");
-    if (!promptText.includes(MAINTENANCE_EVENT_TEXT)) return undefined;
-    const agentId = turn.agentId ?? resolveAgentIdFromSessionKey(turn.sessionKey) ?? "main";
+  // The cron payload wakes an isolated agent turn with our event token.
+  // The turn is CLAIMED via before_agent_reply (the dreaming.ts:607-653
+  // mechanism: trigger must be cron/heartbeat, the token is matched in
+  // cleanedBody, and { handled: true } means the host never dispatches
+  // the model — zero LLM tokens, no delivered output.  memory-core does
+  // exactly this for its dreaming sweeps; anything less would burn a
+  // nightly model call on a junk prompt.
+  api.on("before_agent_reply", async (event, ctx) => {
+    if (ctx.trigger !== "heartbeat" && ctx.trigger !== "cron") {
+      return undefined;
+    }
+    const cleanedBody = String((event as { cleanedBody?: unknown })?.cleanedBody ?? "");
+    if (!cleanedBody.includes(MAINTENANCE_EVENT_TEXT)) {
+      return undefined;
+    }
+    const agentId = ctx.agentId ?? resolveAgentIdFromSessionKey(ctx.sessionKey) ?? "main";
+    if (!getMaintenanceState(registry).enabled) {
+      // Parity with dreaming.ts:629-631: a disabled job still CLAIMS the
+      // cron turn so no model call happens on a disabled schedule.
+      return { handled: true, reason: "nova-mind-memory: maintenance disabled" };
+    }
     try {
       const result = await runMaintenanceCycle({ registry, agentId });
       api.logger.info(
@@ -219,7 +228,8 @@ export default function register(api: PluginApi): void {
         `nova-mind-memory: maintenance cycle failed: ${String((err as Error).message).slice(0, 160)}`
       );
     }
-    return undefined;
+    // Handled either way: the maintenance turn must never reach the model.
+    return { handled: true, reason: "nova-mind-memory: maintenance cycle complete" };
   });
 
   // ── /dreaming status|on|off (memory-core's command surface:

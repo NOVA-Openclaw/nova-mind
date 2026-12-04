@@ -142,13 +142,26 @@ export interface PluginApi {
     create: (ctx: Record<string, unknown>) => AnyAgentTool | null,
     meta: { names: readonly string[] }
   ) => void;
-  /** C7: the before_prompt_build hook (memory-core's firing surface). */
+  /** C7: the before_prompt_build hook (memory-core's intent firing surface). */
   on(
     hook: "before_prompt_build",
     handler: (
       event: { prompt?: unknown } & Record<string, unknown>,
       ctx: Record<string, unknown>
     ) => Promise<{ prependContext?: string } | undefined | void> | undefined | void
+  ): void;
+  /**
+   * C8: the maintenance-turn claim hook (memory-core's dreaming surface,
+   * dreaming.ts:607-653): return { handled: true } and the host never
+   * dispatches the model — a claimed turn costs zero LLM tokens and
+   * delivers nothing.
+   */
+  on(
+    hook: "before_agent_reply",
+    handler: (
+      event: { cleanedBody?: unknown } & Record<string, unknown>,
+      ctx: { trigger?: string; agentId?: string; sessionKey?: string } & Record<string, unknown>
+    ) => Promise<{ handled: true; reason?: string } | undefined | void> | undefined | void
   ): void;
   /** C8: the /dreaming command (memory-core's index.ts:419-431 surface). */
   registerCommand(command: {

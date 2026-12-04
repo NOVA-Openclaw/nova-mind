@@ -112,11 +112,14 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
           dedupe: async () => (order.push("dedupe"), "deduped 0"),
           reflect: async () => (order.push("reflect"), "reflected 0"),
           promote: async () => (order.push("promote"), "promoted 0"),
+          // C9c: the fifth pass (intents terminalization) joins the order.
+          intents: async () => (order.push("intents"), "intents 0"),
         },
       },
     });
     expect(result.ran).toBe(true);
-    expect(order).toEqual(["sweep", "dedupe", "reflect", "promote"]);
+    // C9c: the cycle is FIVE passes now (intents terminalization last).
+    expect(order).toEqual(["sweep", "dedupe", "reflect", "promote", "intents"]);
     expect(result.passes.map((p) => p.pass)).toEqual([...PASS_ORDER]);
     // Each marker carries timing + a detail line; a later pass sees the
     // cycle's own sequence (the cross-pass visibility seam for C9).
@@ -150,7 +153,7 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
     expect(secondQueries.some((q) => q.includes("pg_advisory_lock("))).toBe(false);
     const firstResult = await running;
     expect(firstResult.ran).toBe(true);
-    expect(firstResult.passes.length).toBe(4);
+    expect(firstResult.passes.length).toBe(5);
   });
 
   it("the lock is released on every path, including pass failure", async () => {

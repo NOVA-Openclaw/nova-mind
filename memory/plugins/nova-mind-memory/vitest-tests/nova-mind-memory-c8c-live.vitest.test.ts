@@ -166,7 +166,8 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
       expect(overlap.passes).toEqual([]);
       const first = await running;
       expect(first.ran).toBe(true);
-      expect(first.passes.length).toBe(4);
+      // C9c: five passes (intents last).
+      expect(first.passes.length).toBe(5);
       expect(String(MAINTENANCE_LOCK_KEY)).toBe("6213373700760694");
     },
     30_000
@@ -230,12 +231,14 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
             dedupe: async () => (order.push("dedupe"), "live dedupe"),
             reflect: async () => (order.push("reflect"), "live reflect"),
             promote: async () => (order.push("promote"), "live promote"),
+            // C9c: the fifth pass (intents terminalization) joins the order.
+            intents: async () => (order.push("intents"), "live intents"),
           },
         },
       });
       expect(result.ran).toBe(true);
-      expect(order).toEqual(["sweep", "dedupe", "reflect", "promote"]);
-      expect(result.passes.map((p) => p.pass)).toEqual(["sweep", "dedupe", "reflect", "promote"]);
+      expect(order).toEqual(["sweep", "dedupe", "reflect", "promote", "intents"]);
+      expect(result.passes.map((p) => p.pass)).toEqual(["sweep", "dedupe", "reflect", "promote", "intents"]);
       // Persist and reload from the real state table.
       await persistMaintenanceState({ registry, agentId: "nova" });
       // Direct SQL cross-check of the raw row before reload.
@@ -247,14 +250,14 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
       const loaded = await loadMaintenanceState({ registry: fresh, agentId: "nova" });
       expect(loaded.lastCycleAt).toBeTypeOf("number");
       expect(loaded.lastCycleResult?.passes.map((p) => p.pass)).toEqual(
-        ["sweep", "dedupe", "reflect", "promote"]
+        ["sweep", "dedupe", "reflect", "promote", "intents"]
       );
       // Direct SQL cross-check.
       const row = await seedPools[0].query(
         `SELECT last_cycle_result::text AS r FROM nova_maintenance_state WHERE agent_id = 'nova'`
       );
       const parsed = JSON.parse(String(row.rows?.[0]?.r));
-      expect(parsed.passes.length).toBe(4);
+      expect(parsed.passes.length).toBe(5);
     },
     30_000
   );

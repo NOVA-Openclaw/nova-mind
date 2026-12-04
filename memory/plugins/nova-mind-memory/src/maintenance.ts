@@ -2,8 +2,9 @@
  * Maintenance scheduler for nova-mind-memory (C8a).
  *
  * The plugin's replacement for memory-core's dreaming sweep (AC2):
- * four ordered passes — 1 sweep, 2 dedupe/consolidate, 3 reflect,
- * 4 promote — under the plugin's OWN idempotent cron job.
+ * five ordered passes — 1 sweep, 2 dedupe/consolidate, 3 reflect,
+ * 4 promote, 5 intents (C9c terminalization) — under the plugin's OWN
+ * idempotent cron job.
  *
  * Pattern citations (memory-core, read-only reference):
  *   * Service: extensions/memory-core/index.ts:262-314 +
@@ -70,7 +71,7 @@ export const MAINTENANCE_BATCH_LIMIT = 50;
 export const MAINTENANCE_LOCK_KEY = 6213373700760694;
 
 /** Ordered pass markers (TC-430-051): the recorded sequence is load-bearing. */
-export const PASS_ORDER = ["sweep", "dedupe", "reflect", "promote"] as const;
+export const PASS_ORDER = ["sweep", "dedupe", "reflect", "promote", "intents"] as const;
 export type PassName = (typeof PASS_ORDER)[number];
 
 /** Result of one maintenance cycle. */

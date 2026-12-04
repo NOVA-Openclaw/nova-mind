@@ -52,6 +52,8 @@ import {
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
 import { runSweepPass } from "./sweep.js";
+import { runIntentSweepPass } from "./intent-sweep.js";
+export { runIntentSweepPass } from "./intent-sweep.js";
 import { runDedupePass, runPromotePass, runReflectPass } from "./passes.js";
 
 export default function register(api: PluginApi): void {

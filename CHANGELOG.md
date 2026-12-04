@@ -1,5 +1,39 @@
 # Changelog
 
+### nova-mind-memory: C9c — pass 5 intent sweep / terminalization (memory-core semantics, nova-mind#430)
+
+The maintenance cycle is FIVE passes: sweep, dedupe, reflect, promote,
+intents. `runIntentSweepPass` (src/intent-sweep.ts) applies memory-core's
+lifecycle semantics against the per-agent `nova_intents` store
+(migration 091), cited from
+extensions/memory-core/src/standing-intents-kernel.ts:
+
+- EXPIRE (kernel:66-72): `status IN ('pending','armed','fired') AND
+  expires_at <= now` -> `expired`, bounded batch.
+- RE-ARM (kernel:74-102): `fired` + `expires_at > now` +
+  `fire_count < max_fires` + cooldown elapsed
+  (`last_fired_at + cooldown_seconds*1000 <= now`, kernel:100-101,
+  arithmetic in JS) -> `armed`.
+- The sweep NEVER fires (kernel:294-320 owns fire_count+1,
+  last_fired_at, and the `done` transition at kernel:305-310), never
+  touches done/cancelled/expired (terminal), and is idempotent —
+  expired is terminal, re-armed rows leave the fired pool.
+- The list afterwards matches kernel:143-160: lifecycle settles, then
+  statuses read back; the active window (intents.ts:477
+  `status IN ('pending','armed','fired')`) drops expired intents.
+
+Placement: LAST, after promote — the lifecycle janitor is cheap,
+self-contained and independent of passes 2-4's outputs; closing the
+cycle with it means the log line reflects the settled lifecycle state.
+The four-pass order assertions (c8a/c8c-live TC-430-050/051) re-pinned to
+five passes (disclosed).
+
+Tests: c9c unit (3) — expire/re-arm/terminal matrix against the fake
+store, second-run idempotency, batch bounding; c9c live (3) — real 091
+DDL via psql on a throwaway DB with the deterministic injected clock,
+the post-sweep list + active window, and the five-pass cycle order with
+the real intents body.
+
 ### nova-mind-memory: pass-4 contradiction neutrality — confidence never changes; contradicted facts stay byte-identical (review adjustment 2, nova-mind#430)
 
 The fact-judgement directive: both sides of a contradiction persist and

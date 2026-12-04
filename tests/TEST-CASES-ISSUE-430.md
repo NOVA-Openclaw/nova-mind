@@ -437,6 +437,15 @@ Starting from the deployed config, flip the slot back to `memory-core` (leaving 
 **Type:** integration | **CI:** dual
 With memory-core's package left installed (not removed during the nova-mind rollout, per the rollout plan's implicit assumption), assert the slot flip alone (config-only change) is sufficient — no plugin (re)installation step is needed for rollback to take effect at next gateway restart/reload.
 
+**Step-5 substitution (pending QA review):** the (b) no-continuity half
+and TC-430-089/090's memory-core halves are asserted through the slot
+owner's own capability surfaces (legacy runtime `searchForCli`,
+registration parity) instead of tool execution — the loader's inspected
+tool factories return null outside an admitted host run context
+(registry-registrars.ts admitFactory wrap), and admission is
+host-internal. Real tool registration/execution coverage stays in the
+C12a real-boot legs.
+
 ### TC-430-076: rollback does NOT lose data accumulated by the nova-mind plugin while it owned the slot
 **Type:** integration, data-integrity | **CI:** dual
 Accumulate facts/lessons/intents via the nova-mind plugin, flip back to memory-core, and assert: (a) the nova-mind Postgres data is untouched (still present, queryable directly against the DB even though memory-core's tools can't see it), (b) the rollback is explicitly understood as "memory-core resumes its own on-disk-backed view," not a data migration — i.e. memory-core after rollback does NOT retroactively see nova-mind's accumulated facts, and this is a known, accepted, and documented limitation of the rollback path, not a silent data loss. Flag clearly in test output which of these two outcomes was observed, since "no data loss" and "no round-trip continuity" are both true simultaneously and must not be conflated.

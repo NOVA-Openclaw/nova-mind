@@ -47,6 +47,11 @@ interface ChildRequest {
     ctxAgentId?: string;
     ctxSessionKey?: string;
   };
+  /** Ruling (b): search through the SLOT OWNER's own LEGACY RUNTIME
+   * (capability.runtime.searchForCli) — a real capability surface, not
+   * tool execution (admission is host-internal; the loader's inspected
+   * factories return null outside an admitted run). */
+  providerSearch?: { query: string; agentId?: string };
 }
 
 async function main(): Promise<void> {
@@ -114,6 +119,43 @@ async function main(): Promise<void> {
     supportsPrivateTranscriptRecall: merged?.capability?.supportsPrivateTranscriptRecall,
   };
 
+  let providerSearchResult: unknown;
+  if (request.providerSearch) {
+    const runtime = merged?.capability?.runtime as
+      | {
+          getMemorySearchManager: (p: unknown) => Promise<unknown>;
+          searchForCli: (p: unknown) => Promise<unknown>;
+        }
+      | undefined;
+    if (!runtime?.searchForCli) {
+      providerSearchResult = {
+        status: "error",
+        error: "slot owner capability exposes no legacy search runtime",
+      };
+    } else {
+      try {
+        const bootCfg = { channels: {}, plugins };
+        const agentId = request.providerSearch.agentId ?? "main";
+        const manager = await runtime.getMemorySearchManager({
+          cfg: bootCfg,
+          agentId,
+        });
+        providerSearchResult = await runtime.searchForCli({
+          manager,
+          cfg: bootCfg,
+          agentId,
+          query: request.providerSearch.query,
+          assertCurrent: () => {},
+        });
+      } catch (error) {
+        providerSearchResult = {
+          status: "error",
+          error: String((error as Error)?.message ?? error).slice(0, 200),
+        };
+      }
+    }
+  }
+
   let executeResult: unknown;
   if (request.execute) {
     const entry = (
@@ -150,6 +192,7 @@ async function main(): Promise<void> {
     })),
     capability,
     ...(executeResult !== undefined ? { executeResult } : {}),
+    ...(providerSearchResult !== undefined ? { providerSearchResult } : {}),
   };
   process.stdout.write("\n" + JSON.stringify(summary) + "\n");
   // Kill lingering handles from memory-core's registration path — the

@@ -4,43 +4,37 @@
  * Runs the nova-mind harness (`vitest-tests-c12a/**`) against a HOST
  * worktree's own source, from ANY clone of this branch.  Run it through
  * `harness/run-host-harness.sh <host-worktree>` (see README) — the script
- * sets `OPENCLAW_HOST_SRC_OVERRIDE`, cds into the host worktree (so bare
- * workspace specifiers resolve natively from ITS node_modules, exactly as
- * the host's own suite resolves them), and invokes this config.
+ * copies this config into the host worktree root (the known-good
+ * placement: vite resolves a config's transform context from the config
+ * file's own directory), cds in, exports OPENCLAW_HOST_SRC_OVERRIDE and
+ * NMM_PLUGIN_ROOT, and invokes vitest from there with --maxWorkers=1.
  *
- * Env contract:
- * - `OPENCLAW_HOST_SRC_OVERRIDE` — the host worktree root (REQUIRED for
- *   test-file host imports; the script exports it; default falls back to
- *   the pinned production checkout for ad-hoc runs).
- * - `NMM_PLUGIN_ROOT` — this plugin's root (default: this file's parent
- *   directory — i.e. wherever the clone put it).
+ * Resolution strategy (generic — no one-off aliases):
+ * - PRIMARY: the HOST's own `createVitestResolveConfig(<host root>)`
+ *   (test/vitest/vitest.resolve.ts) — the exact resolver factory the
+ *   host's own 900+-entry suite runs with: tsconfig paths, exports-map
+ *   source aliases, shims, everything.  Imported dynamically from the
+ *   host tree so nothing is retyped here.
+ * - FALLBACK (only if that import fails): aliases generated from the
+ *   host tsconfig paths plus a generic pass over every workspace
+ *   package manifest's exports map for packages the tsconfig does not
+ *   cover.  (Package globs are spelled out here because the sequence
+ *   that ends a block comment may not appear inside one.)
  *
- * Fail FAST on a wrong or missing path — never hang.  Both roots are
- * existence-checked before defineConfig, and every test/hook is bounded.
+ * Env contract: OPENCLAW_HOST_SRC_OVERRIDE (set by the script), optional
+ * NMM_PLUGIN_ROOT (default: this file's parent directory).
  *
- * Alias strategy (generic, no one-offs):
- * - the HOST tsconfig `paths` map (source-only workspace subpaths, e.g.
- *   `@openclaw/normalization-core/record-coerce`), generated from the
- *   host's own tsconfig;
- * - every workspace package under `<host>/packages/*` NOT already
- *   covered by tsconfig paths gets aliases generated GENERICALLY from its
- *   own `package.json` `exports` map (`.` and `./<sub>` → the dist file),
- *   so workspace SUBPATH exports resolve regardless of which packages the
- *   tsconfig lists — no per-package hardcoding;
- * - everything else (external deps like `@openclaw/fs-safe`, whose real
- *   package lives in the pnpm store) resolves NATIVELY from the host
- *   worktree's node_modules because the importing host files sit inside
- *   the host worktree (the script's `cd` guarantees that).
+ * Fail FAST on a wrong or missing path — never hang: both roots are
+ * existence-checked before anything else, and every test/hook/teardown
+ * is timeout-bounded.
  *
- * Safety (unchanged from C12a): the harness boots no channels, carries no
- * credentials, binds no port (activate:false), and its state dirs are
- * mkdtemp'd under se-runs by the tests themselves.
+ * NOTE: deliberately NO `vitest/config` import — this config must load
+ * from a clone with empty node_modules (the runner executes vitest from
+ * the HOST worktree).  A plain default object is fully valid.
+ *
+ * Safety (unchanged from C12a): no channels, no credentials, activate:
+ * false (no port), mkdtemp state under se-runs.
  */
-// NOTE: deliberately NO `vitest/config` import — this config must load from
-// ANY clone, including one without node_modules installed (the runner
-// script runs vitest from the HOST worktree, whose vite resolves this
-// file; a vitest import here would resolve against the CLONE's empty
-// node_modules and fail). A plain default object is fully valid.
 import path from "node:path";
 import fs from "node:fs";
 
@@ -65,114 +59,105 @@ if (!fs.existsSync(path.join(HOST_SRC, "src", "plugins", "loader.ts"))) {
       `(src/plugins/loader.ts missing)`
   );
 }
-const HARNESS_GLOB_DIR = path.join(PLUGIN_ROOT, "vitest-tests-c12a");
-if (!fs.existsSync(HARNESS_GLOB_DIR)) {
+if (!fs.existsSync(path.join(PLUGIN_ROOT, "vitest-tests-c12a"))) {
   throw new Error(
-    `[se1509-harness] plugin harness dir not found at ${HARNESS_GLOB_DIR} — ` +
+    `[se1509-harness] plugin harness dir not found at ${PLUGIN_ROOT}/vitest-tests-c12a — ` +
       `set NMM_PLUGIN_ROOT to the nova-mind-memory plugin root`
   );
 }
 
 const escapeRe = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Aliases generated from the HOST's own tsconfig `paths` map. */
-function hostTsconfigPathAliases(): {
-  aliases: Array<{ find: RegExp; replacement: string }>;
-  covered: Set<string>;
-} {
+/** FALLBACK resolver: tsconfig paths + generic workspace exports maps. */
+function generatedAliases(): Array<{ find: RegExp | string; replacement: string }> {
+  const aliases: Array<{ find: RegExp | string; replacement: string }> = [];
   const tsconfig = JSON.parse(
     fs.readFileSync(path.join(HOST_SRC, "tsconfig.json"), "utf8")
   ) as { compilerOptions?: { paths?: Record<string, string[]> } };
-  const paths = tsconfig.compilerOptions?.paths ?? {};
-  const aliases: Array<{ find: RegExp; replacement: string }> = [];
   const covered = new Set<string>();
-  for (const [pattern, targets] of Object.entries(paths)) {
+  for (const [pattern, targets] of Object.entries(
+    tsconfig.compilerOptions?.paths ?? {}
+  )) {
     const target = targets[0];
     if (!target) continue;
     const replacement = path.join(HOST_SRC, target);
+    covered.add(pattern);
     if (pattern.endsWith("/*")) {
-      const prefix = pattern.slice(0, -2);
-      const base = replacement.slice(0, -2);
-      covered.add(prefix);
       aliases.push({
-        find: new RegExp("^" + escapeRe(prefix) + "/(.*)$"),
-        replacement: path.join(base, "$1"),
+        find: new RegExp(
+          "^" + escapeRe(pattern.slice(0, -2)) + "/(.*)$"
+        ),
+        replacement: path.join(replacement.slice(0, -2), "$1"),
       });
     } else {
-      covered.add(pattern);
-      aliases.push({
-        find: new RegExp("^" + escapeRe(pattern) + "$"),
-        replacement,
-      });
+      aliases.push({ find: pattern, replacement });
     }
   }
-  return { aliases, covered };
-}
-
-/**
- * GENERIC workspace `exports` aliases: every package under
- * `<host>/packages/*` that the tsconfig paths do NOT already cover gets
- * aliases built from its own package.json `exports` map — `.` and each
- * `./<subpath>` entry → the target file (the first string target in the
- * conditional map).  No package names are hardcoded; a new workspace
- * package resolves the day it is added.
- */
-function workspaceExportsAliases(
-  covered: Set<string>
-): Array<{ find: RegExp; replacement: string }> {
-  const aliases: Array<{ find: RegExp; replacement: string }> = [];
   const pkgsDir = path.join(HOST_SRC, "packages");
-  if (!fs.existsSync(pkgsDir)) return aliases;
-  for (const name of fs.readdirSync(pkgsDir)) {
-    const pkgDir = path.join(pkgsDir, name);
-    if (!fs.existsSync(path.join(pkgDir, "package.json"))) continue;
-    const scoped = `@openclaw/${name}`;
-    if (covered.has(scoped) || covered.has(`${scoped}/*`)) continue;
-    const pkg = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
-      exports?: Record<string, unknown>;
-    };
-    const exports = pkg.exports;
-    if (!exports || typeof exports !== "object") continue;
-    for (const [key, conditions] of Object.entries(exports)) {
-      const target =
-        typeof conditions === "string"
-          ? conditions
-          : Object.values(conditions ?? {}).find((v) => typeof v === "string");
-      if (typeof target !== "string") continue;
-      const targetFile = path.resolve(pkgDir, target);
-      if (!fs.existsSync(targetFile)) continue;
-      if (key === ".") {
-        aliases.push({
-          find: new RegExp("^" + escapeRe(scoped) + "$"),
-          replacement: targetFile,
-        });
-      } else if (key.startsWith("./")) {
-        const sub = key.slice(2);
-        aliases.push({
-          find: new RegExp("^" + escapeRe(`${scoped}/${sub}`) + "$"),
-          replacement: targetFile,
-        });
+  if (fs.existsSync(pkgsDir)) {
+    for (const name of fs.readdirSync(pkgsDir)) {
+      const scoped = `@openclaw/${name}`;
+      if (covered.has(scoped) || covered.has(`${scoped}/*`)) continue;
+      const pkgDir = path.join(pkgsDir, name);
+      if (!fs.existsSync(path.join(pkgDir, "package.json"))) continue;
+      const pkg = JSON.parse(
+        fs.readFileSync(path.join(pkgDir, "package.json"), "utf8")
+      ) as { exports?: Record<string, unknown> };
+      for (const [key, conditions] of Object.entries(pkg.exports ?? {})) {
+        const target =
+          typeof conditions === "string"
+            ? conditions
+            : Object.values(conditions ?? {}).find((v) => typeof v === "string");
+        if (typeof target !== "string") continue;
+        const targetFile = path.resolve(pkgDir, target);
+        if (!fs.existsSync(targetFile)) continue;
+        if (key === ".") aliases.push({ find: scoped, replacement: targetFile });
+        else if (key.startsWith("./"))
+          aliases.push({ find: `${scoped}${key}`, replacement: targetFile });
       }
     }
   }
   return aliases;
 }
 
-const tsconfigAliases = hostTsconfigPathAliases();
+async function resolveConfig(): Promise<{
+  resolve?: unknown;
+  warning?: string;
+}> {
+  // PRIMARY: the host's own resolver factory — the same one its suite
+  // runs with (tsconfig paths, exports-map source aliases, shims, ~910
+  // entries).  Imported dynamically so this file stays clone-portable.
+  try {
+    const hostResolver = await import(
+      path.join(HOST_SRC, "test", "vitest", "vitest.resolve.ts")
+    );
+    return {
+      resolve: hostResolver.createVitestResolveConfig(HOST_SRC),
+    };
+  } catch (error) {
+    return {
+      resolve: { alias: generatedAliases() },
+      warning: `host resolver import failed (${String((error as Error)?.message ?? error).slice(0, 120)}) — generated fallback aliases in use`,
+    };
+  }
+}
+
+const hostResolve = await resolveConfig();
+if (hostResolve.warning) {
+  console.warn(`[se1509-harness] ${hostResolve.warning}`);
+}
 
 export default {
-  resolve: {
-    alias: [...tsconfigAliases.aliases, ...workspaceExportsAliases(tsconfigAliases.covered)],
-  },
+  resolve: hostResolve.resolve,
   test: {
-    include: [path.join(HARNESS_GLOB_DIR, "**", "*.vitest.test.ts")],
+    include: [path.join(PLUGIN_ROOT, "vitest-tests-c12a", "**", "*.vitest.test.ts")],
     setupFiles: [path.join(HOST_SRC, "test", "setup.ts")],
     pool: "forks",
     isolate: true,
     fileParallelism: false,
     maxWorkers: 1,
     minWorkers: 1,
-    // Bounded: no test or hook may hang the runner.
+    // Bounded: no test, hook, or teardown may hang the runner.
     testTimeout: 120_000,
     hookTimeout: 120_000,
     teardownTimeout: 30_000,

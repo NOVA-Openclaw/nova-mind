@@ -37,10 +37,21 @@ fi
 # The host source override selects the host tree for BOTH the config's
 # alias generation and the test files' own host imports.
 export OPENCLAW_HOST_SRC_OVERRIDE="$HOST"
-# Run from INSIDE the host worktree so its own node_modules resolves bare
-# workspace specifiers (e.g. @openclaw/fs-safe) natively, and npx picks up
-# the host's installed vitest.
+# Vite resolves a config file's transform context from ITS OWN directory
+# (nearest package.json root) — with the config living in the plugin
+# clone, that context is the clone, and the host test setup's bare
+# workspace specifiers resolve against the wrong tree.  The committed
+# config is therefore COPIED into the host worktree (the known-good
+# placement: it imports the host's own resolver and setup relative to
+# itself) and run from there.  The copy lives inside the se-runs
+# worktree — nothing outside se-runs is touched, and the host checkout's
+# git status is untouched (the file is untracked there).
+# Pin the plugin root explicitly: the copied config's positional default
+# (its own parent dir) would now be the HOST worktree, not the clone.
+export NMM_PLUGIN_ROOT="$PLUGIN_ROOT"
+CONFIG_COPY="$HOST/vitest.se1509.generated.config.ts"
+cp "$PLUGIN_ROOT/harness/vitest.host.config.ts" "$CONFIG_COPY"
 cd "$HOST"
 exec npx vitest run \
-  --config "$PLUGIN_ROOT/harness/vitest.host.config.ts" \
+  --config "$CONFIG_COPY" \
   --maxWorkers=1

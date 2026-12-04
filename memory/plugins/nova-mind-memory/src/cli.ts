@@ -76,6 +76,43 @@ interface StatusLine {
   pendingEmbed: number;
 }
 
+/**
+ * Classify an operational failure into a STABLE reason code (C12b-2 item 2):
+ * CLI error paths emit these codes, NEVER raw driver err.message — a pg
+ * driver message can carry topology ("connect ECONNREFUSED 127.0.0.1:5432")
+ * or the USERNAME ("password authentication failed for user \"nova\""), so
+ * even a sliced message is a leak.  Codes are matched on err.code /
+ * err.name / message patterns; the message itself is never echoed.
+ */
+export function classifyCliError(err: unknown): string {
+  const name = String((err as Error)?.name ?? "");
+  if (name === "EmbeddingUnavailableError") return "embedding_unavailable";
+  if (name === "EmbeddingModelMismatchError") return "embedding_model_mismatch";
+  const code = String((err as { code?: unknown })?.code ?? "");
+  const message = String((err as Error)?.message ?? "");
+  if (code === "ECONNREFUSED" || message.includes("ECONNREFUSED")) {
+    return "db_unreachable";
+  }
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return "db_unreachable";
+  if (
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    message.includes("ENOTFOUND") ||
+    message.includes("EAI_AGAIN")
+  ) {
+    return "db_host_unresolved";
+  }
+  if (code === "ETIMEDOUT") return "db_timeout";
+  if (code === "ECONNRESET") return "db_connection_reset";
+  if (code === "28P01" || /password authentication failed/i.test(message)) {
+    return "db_auth_failed";
+  }
+  if (code === "3D000" || /database .* does not exist/i.test(message)) {
+    return "db_missing";
+  }
+  return "internal_error";
+}
+
 /** Render one status line (no secrets: agent id + counts + status only). */
 export function renderStatusLine(line: StatusLine): string {
   const base =
@@ -116,8 +153,9 @@ async function collectStatusLine(
       );
     });
   } catch (err) {
-    // Operational-only reason (the registry's wrap); never a DSN.
-    line.reason = String((err as Error)?.message ?? err).slice(0, 120);
+    // Stable reason code only (classifyCliError): a raw driver message can
+    // carry topology or the username — never echoed, even sliced.
+    line.reason = classifyCliError(err);
   }
   return line;
 }
@@ -272,12 +310,10 @@ export function registerMemoryCli(params: {
           });
           log(`agent=${agentId} reembedded=${n} (batch<=${limit})`);
         } catch (err) {
-          // Clean failure: the pending rows simply stay pending; never a
-          // DSN, never a stack in the output.
-          log(
-            `agent=${agentId} index skipped: embedding service unavailable ` +
-              `(${String((err as Error)?.message ?? err).slice(0, 80)})`
-          );
+          // Clean failure: the pending rows simply stay pending; the output
+          // carries the stable reason code only — never a DSN, a stack, or
+          // a raw driver message (classifyCliError).
+          log(`agent=${agentId} index skipped reason=${classifyCliError(err)}`);
         }
       }
       if (agents.length === 0) {

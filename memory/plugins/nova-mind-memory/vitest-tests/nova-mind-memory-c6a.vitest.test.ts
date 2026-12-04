@@ -315,3 +315,26 @@ describe("nova-mind-memory C6a: memory_get (TC-430-093/094/095/098/099/100/102)"
     }
   });
 });
+
+describe("C5-verify LOW finding: string parameter maxLength bounds", () => {
+  it("oversized query and path are rejected before any I/O", async () => {
+    const { createMemorySearchTool, createMemoryGetTool } = await import("../src/tools.js");
+    const { pool, queries } = getPool({});
+    const registry = makeRegistry(pool);
+    const search = createMemorySearchTool({ registry, config: normalizePluginConfig({}) });
+    // 2001 chars — one over the documented bound.
+    const oversized = "x".repeat(2001);
+    const searchResult = (await search.execute("t", { query: oversized })) as Record<string, unknown>;
+    expect(String(searchResult.warning)).toMatch(/exceeds 2000 characters/);
+
+    const got = createMemoryGetTool({ registry });
+    const longPath = `lesson:${"y".repeat(300)}`;
+    const getResult = (await got.execute("t", { path: longPath })) as Record<string, unknown>;
+    expect(getResult.status).toBe("error");
+    expect(String(getResult.error)).toMatch(/exceeds 200 characters|does not address/);
+
+    // ZERO queries issued: both rejections fired before any pool I/O
+    // (parseMemoryPath's 200-char class check and the tool-side bound).
+    expect(queries.length).toBe(0);
+  });
+});

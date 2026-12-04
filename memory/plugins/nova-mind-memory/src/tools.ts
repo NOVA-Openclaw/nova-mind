@@ -25,11 +25,19 @@ import { resolveReadScope, type MemoryCallerAuthority } from "./audience.js";
 import { searchMemory, MAX_RESULTS_CAP } from "./search.js";
 import { getMemoryRecord } from "./get.js";
 
-/** MemorySearchSchema (host contract) + hard maxResults cap. */
+/** MemorySearchSchema (host contract) + hard caps (C5-verify LOW finding).
+ * maxLength derivations: 2000 chars for a search query is far beyond any
+ * legitimate keyword/semantic lookup yet small enough that a caller
+ * cannot smuggle a whole document into the embedder or the tsquery;
+ * 200 for a get path matches parseMemoryPath's existing bound (the
+ * strict two-component shape cannot legitimately be longer). */
+const QUERY_MAX_CHARS = 2000;
+const PATH_MAX_CHARS = 200;
+
 const MEMORY_SEARCH_PARAMETERS = {
   type: "object",
   properties: {
-    query: { type: "string" },
+    query: { type: "string", maxLength: QUERY_MAX_CHARS },
     maxResults: { type: "integer", minimum: 1, maximum: MAX_RESULTS_CAP },
     minScore: { type: "number" },
     corpus: { type: "string", enum: ["memory", "wiki", "all", "sessions"] },
@@ -42,7 +50,7 @@ const MEMORY_SEARCH_PARAMETERS = {
 const MEMORY_GET_PARAMETERS = {
   type: "object",
   properties: {
-    path: { type: "string" },
+    path: { type: "string", maxLength: PATH_MAX_CHARS },
     from: { type: "integer", minimum: 1 },
     lines: { type: "integer", minimum: 1 },
     corpus: { type: "string", enum: ["memory", "wiki", "all"] },
@@ -61,6 +69,12 @@ function readSearchParams(raw: unknown): {
   const params = (raw ?? {}) as Record<string, unknown>;
   if (typeof params.query !== "string" || params.query.trim().length === 0) {
     throw new Error("memory_search requires a non-empty 'query' string");
+  }
+  // Oversized input is rejected BEFORE any I/O (no pool, no embed call).
+  if (params.query.length > QUERY_MAX_CHARS) {
+    throw new Error(
+      `memory_search: query exceeds ${QUERY_MAX_CHARS} characters (got ${params.query.length})`
+    );
   }
   // Unknown fields are rejected, not ignored: additionalProperties false is
   // enforced here as well as declared in the schema (defence in depth).
@@ -187,6 +201,11 @@ function readGetParams(raw: unknown): {
   const params = (raw ?? {}) as Record<string, unknown>;
   if (typeof params.path !== "string" || params.path.trim().length === 0) {
     throw new Error("memory_get requires a non-empty 'path' string");
+  }
+  if (params.path.length > PATH_MAX_CHARS) {
+    throw new Error(
+      `memory_get: path exceeds ${PATH_MAX_CHARS} characters (got ${params.path.length})`
+    );
   }
   const allowed = new Set(["path", "from", "lines", "corpus"]);
   for (const key of Object.keys(params)) {

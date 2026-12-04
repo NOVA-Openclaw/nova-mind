@@ -115,9 +115,18 @@ export async function createPool(
   // Dynamic import so per-test module mocks for 'pg' are picked up.
   const { Pool } = await import("pg");
   const pgConfig = loadPgConfig();
+  // WHY the filter: a spread of {host: undefined, ...} would OVERWRITE the
+  // loader-resolved value with undefined (object spread copies explicit
+  // undefined too), silently dropping a postgres.json host/user/port the
+  // moment a caller passes an optional key it did not set.  Callers (the
+  // C3 registry) routinely build override objects with optional keys left
+  // undefined, so only keys the caller actually SET may win.
+  const explicitOverrides = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined)
+  );
   const created = new Pool({
     ...pgConfig,
-    ...overrides,
+    ...explicitOverrides,
     max: 5,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,

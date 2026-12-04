@@ -1,5 +1,5 @@
 /**
- * Maintenance passes 2-3 for nova-mind-memory (C9a).
+ * Maintenance passes 2-4 for nova-mind-memory (C9a passes 2-3, C9b pass 4).
  *
  * Pass 2 (dedupe/consolidate): merge ONLY value-equivalent entity_facts
  * through a merge_facts()-equivalent primitive (migration 072: sum
@@ -23,25 +23,30 @@ import { MAINTENANCE_BATCH_LIMIT } from "./maintenance.js";
 /**
  * The near-identical boundary (TC-430-104): two facts are
  * value-equivalent when their VALUES normalize to the same
- * whitespace-collapsed, lowercased, punctuation-trimmed string.
- * This is deterministic and repeatable — not a semantic judgment.
+ * whitespace-collapsed, punctuation-trimmed string — CASE-SENSITIVE.
+ *
+ * C9b normalization re-check (review directive): the v1 lowercase fold
+ * could wrongly merge case-only pairs like 'US' (the country) vs 'us'
+ * (the pronoun) or 'May' (the month) vs 'may' (the modal verb).  No
+ * deterministic rule can distinguish acronym-case from typography-case
+ * (that judgment is semantic, i.e. LLM-shaped, and the boundary must
+ * NEVER be), so the fold is REMOVED: case differences are treated as
+ * meaningful.  The safe direction — the merge set only shrinks, and a
+ * skipped merge merely leaves a redundant row (pass 2 runs nightly),
+ * while a wrong merge destroys testimony ("facts are testimony").
+ *
+ * What still normalizes (provably content-free): trailing punctuation
+ * ('works at Acme Corp' == 'works at Acme Corp.') and whitespace runs.
  *
  * "works at Acme Corp" vs "works at Acme Corporation" — different
- * strings, NOT near-identical under this rule (the boundary is strict).
- * "works at Acme Corp" vs "Works at Acme Corp." — same after
- * normalization, near-identical, merge.
- *
- * WHY not fuzzy: a fuzzy boundary is nondeterministic (LLM or
- * embedding-similarity threshold), and the directive is that
- * contradicting facts BOTH persist.  A strict normalization is the
- * only boundary that can never accidentally merge a contradiction.
+ * strings, NOT near-identical (the boundary stays strict).
+ * 'US' vs 'us', 'May' vs 'may' — NOT near-identical anymore.
  */
 export function normalizeFactValue(value: string): string {
   return value
     .replace(/[.,;:!?]+$/g, "")  // trailing punctuation
     .replace(/\s+/g, " ")         // collapse whitespace
-    .trim()
-    .toLowerCase();
+    .trim();                      // CASE-SENSITIVE (see above)
 }
 
 /**
@@ -200,6 +205,11 @@ export function extractThemes(
  * and audience, with the cycle_id unique constraint making double-runs
  * verified no-ops (TC-430-108).
  */
+/** TC-430-108: a theme is reflected at most once per window (24h) —
+ * back-to-back cycles (or a re-run with a fresh cycle_id) must not
+ * stack duplicate reflection rows.  Daily cadence => 24h covers it. */
+export const REFLECT_DEDUPE_WINDOW_HOURS = 24;
+
 export async function runReflectPass(params: {
   registry: AgentDbRegistry;
   agentId: string;
@@ -224,8 +234,26 @@ export async function runReflectPass(params: {
   });
 
   const themes = extractThemes(facts);
+
+  // TC-430-108 reflection dedupe: themes already reflected for this
+  // agent+audience inside the dedupe window are skipped (a re-run with a
+  // fresh cycle_id would otherwise stack a near-duplicate row).
+  const recentlyReflected = await params.registry.withAgent(
+    params.agentId,
+    async (pool: AgentPoolLike) => {
+      const result = await pool.query(
+        `SELECT theme FROM nova_reflections
+         WHERE agent_id = $1 AND audience_scope = 'agent-wide'
+           AND created_at >= NOW() - INTERVAL '24 hours'`,
+        [params.agentId]
+      );
+      return new Set((result.rows ?? []).map((row) => String(row.theme)));
+    }
+  );
+  const themesToRecord = themes.filter((t) => !recentlyReflected.has(t.theme));
+
   let recorded = 0;
-  for (const cluster of themes) {
+  for (const cluster of themesToRecord) {
     // Build the deterministic reflection text (v1: a summary sentence;
     // LLM-optional later behind a config flag).
     const reflection = `Recurring theme "${cluster.theme}" across ${cluster.recurrenceCount} recent facts (${cluster.keywords.slice(0, 4).join(", ")}).`;
@@ -251,5 +279,176 @@ export async function runReflectPass(params: {
       /* a single failed insert never blocks the rest */
     }
   }
-  return `reflected ${recorded} themes from ${facts.length} facts`;
+  const skipped = themes.length - themesToRecord.length;
+  return `reflected ${recorded} themes from ${facts.length} facts (skipped ${skipped} recently-reflected)`;
+}
+
+// ── Pass 4: promotion (C9b) ──
+
+/**
+ * Promotion threshold (documented, deterministic): a reflection theme is
+ * promoted only when its recurrence_count >= 2 — the same recurrence bar
+ * pass 3 already requires, so only genuinely recurring themes ever
+ * reach lessons.  (LLM judgment never gates this.)
+ */
+export const PROMOTION_MIN_RECURRENCE = 2;
+
+/**
+ * Confidence is promoted by a small bounded step, never above 1.0
+ * (the chk_confidence constraint range).  Deterministic: no model.
+ */
+export const PROMOTION_CONFIDENCE_STEP = 0.05;
+
+/** The deterministic lesson text for a promoted theme. */
+export function lessonTextForTheme(
+  theme: string,
+  keywords: string[],
+  recurrenceCount: number
+): string {
+  return `Recurring theme "${theme}" (${recurrenceCount} corroborating facts: ${keywords.slice(0, 4).join(", ")}).`;
+}
+
+/**
+ * Pass 4 body (TC-430-055/106/107/108): promote durable themes.
+ *
+ * MAY  (TC-430-107a): adjust promotion metadata on EXISTING facts —
+ *   durability -> 'long_term' (never downgrading 'permanent'),
+ *   confidence +step (bounded <= 1.0), last_confirmed_at = now().
+ *   extraction_count is NOT touched: it counts real extraction events
+ *   and promotion must never fabricate one.
+ * MAY  (TC-430-107b): create new rows in `lessons` — the ONLY content
+ *   creation pass 4 performs.
+ * NEVER (TC-430-106/107c): create a new key/value entity_facts row —
+ *   entity_facts creation is solely the extraction pipeline's job
+ *   (the plugin registers no agent-facing write surface for facts).
+ * NEVER (TC-430-107d): alter an existing fact's `value`.
+ * NEVER (TC-430-107e): alter visibility/privacy_scope.
+ *
+ * TC-430-108 idempotency: lessons are deduped against existing rows by
+ * normalized text (fetch-and-compare, the C8 pattern) and merged by
+ * weight (reinforced_at + bounded confidence step) instead of inserting
+ * near-duplicates; already-promoted facts converge (capped confidence)
+ * instead of re-promoting rows.
+ */
+export async function runPromotePass(params: {
+  registry: AgentDbRegistry;
+  agentId: string;
+  batchLimit?: number;
+}): Promise<string> {
+  const limit = params.batchLimit ?? MAINTENANCE_BATCH_LIMIT;
+
+  // Corpus: recent reflections for this agent that clear the promotion
+  // threshold (deterministic — recurrence_count is pass 3's count).
+  const reflections = await params.registry.withAgent(
+    params.agentId,
+    async (pool: AgentPoolLike) => {
+      const result = await pool.query(
+        `SELECT theme, keywords::text AS keywords, source_fact_ids::text AS source_fact_ids,
+                recurrence_count
+         FROM nova_reflections
+         WHERE agent_id = $1 AND audience_scope = 'agent-wide'
+           AND recurrence_count >= $2
+           AND created_at >= NOW() - INTERVAL '7 days'
+         ORDER BY id
+         LIMIT $3`,
+        [params.agentId, PROMOTION_MIN_RECURRENCE, limit]
+      );
+      return (result.rows ?? []).map((row) => ({
+        theme: String(row.theme),
+        keywords: JSON.parse(String(row.keywords ?? "[]")) as string[],
+        factIds: JSON.parse(String(row.source_fact_ids ?? "[]")) as number[],
+        recurrenceCount: Number(row.recurrence_count ?? 0),
+      }));
+    }
+  );
+
+  // Existing lessons for the dedupe (fetch-and-compare in JS: the
+  // normalization is deterministic but non-trivial in SQL).
+  const lessons = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+    const result = await pool.query(`SELECT id, lesson FROM lessons ORDER BY id LIMIT $1`, [limit]);
+    return (result.rows ?? []).map((row) => ({
+      id: Number(row.id),
+      lesson: String(row.lesson),
+      normalized: normalizeFactValue(String(row.lesson)),
+    }));
+  });
+
+  let promotedFacts = 0;
+  let createdLessons = 0;
+  let mergedLessons = 0;
+
+  // Defense in depth: the SQL filters recurrence_count >= threshold, but
+  // the boundary is a named constant of THIS pass — enforce it in code
+  // too, so no pool/fake/sql regression can slip a sub-threshold theme
+  // into a write path.
+  const qualifying = reflections.filter(
+    (r) => r.recurrenceCount >= PROMOTION_MIN_RECURRENCE
+  );
+
+  for (const reflection of qualifying) {
+    // (a) Metadata-only promotion on the EXISTING source facts.  The
+    // SET list is exhaustive and fixed: durability/confidence/
+    // last_confirmed_at.  `value`, `key`, visibility, privacy_scope and
+    // extraction_count never appear (TC-430-107d/e).
+    if (reflection.factIds.length > 0) {
+      const updated = await params.registry.withAgent(
+        params.agentId,
+        async (pool: AgentPoolLike) => {
+          const result = await pool.query(
+            `UPDATE entity_facts SET
+               durability = CASE WHEN durability IN ('long_term', 'permanent')
+                                 THEN durability ELSE 'long_term' END,
+               confidence = LEAST(1.0, confidence + $2::double precision),
+               last_confirmed_at = NOW()
+             WHERE id = ANY($1::int[])`,
+            [reflection.factIds, PROMOTION_CONFIDENCE_STEP]
+          );
+          // AgentPoolLike's query result types `rows` only; rowCount is
+          // the pg driver field the real pool always returns (cast, not
+          // re-modeled — the live tests run this against real pg).
+          return Number((result as { rowCount?: number | null }).rowCount ?? 0);
+        }
+      );
+      promotedFacts += Number(updated);
+    }
+
+    // (b) Lesson promotion, deduped by normalized text: merge into the
+    // existing lesson (weight = reinforced_at + bounded confidence)
+    // instead of inserting a near-duplicate (TC-430-108).
+    const lesson = lessonTextForTheme(
+      reflection.theme,
+      reflection.keywords,
+      reflection.recurrenceCount
+    );
+    const normalized = normalizeFactValue(lesson);
+    const existing = lessons.find((l) => l.normalized === normalized);
+    if (existing) {
+      await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        await pool.query(
+          `UPDATE lessons SET
+             reinforced_at = NOW(),
+             confidence = LEAST(1.0, confidence + $2::double precision)
+           WHERE id = $1`,
+          [existing.id, PROMOTION_CONFIDENCE_STEP]
+        );
+      });
+      mergedLessons++;
+      continue;
+    }
+    // Genuinely new lesson (the ONLY content creation in pass 4).
+    await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+      await pool.query(
+        `INSERT INTO lessons (lesson, context, source, confidence)
+         VALUES ($1, $2, 'nova-mind-memory', $3)`,
+        [
+          lesson,
+          reflection.keywords.slice(0, 8).join(", "),
+          Math.min(1.0, 0.5 + reflection.recurrenceCount * PROMOTION_CONFIDENCE_STEP),
+        ]
+      );
+    });
+    createdLessons++;
+    lessons.push({ id: -1, lesson, normalized });
+  }
+  return `promoted ${promotedFacts} fact-metadata, lessons created ${createdLessons} merged ${mergedLessons}`;
 }

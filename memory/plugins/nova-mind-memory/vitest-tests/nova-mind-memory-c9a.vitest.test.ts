@@ -71,15 +71,37 @@ describe("nova-mind-memory C9a: pass 2 (dedupe) + pass 3 (reflection) unit", () 
   beforeEach(() => vi.clearAllMocks());
 
   // ── TC-430-104: the near-identical boundary is deterministic ──
-  it("normalizeFactValue strips trailing punctuation, collapses whitespace, lowercases", () => {
-    expect(normalizeFactValue("Works at Acme Corp.")).toBe("works at acme corp");
-    expect(normalizeFactValue("works at Acme Corp")).toBe("works at acme corp");
-    expect(normalizeFactValue("  WORKS   AT   Acme Corp  ")).toBe("works at acme corp");
+  // C9b normalization re-check: the lowercase fold was REMOVED (case is
+  // meaningful — see passes.ts); these assertions were updated with it.
+  it("normalizeFactValue strips trailing punctuation and collapses whitespace, CASE-SENSITIVE", () => {
+    expect(normalizeFactValue("works at Acme Corp.")).toBe("works at Acme Corp");
+    expect(normalizeFactValue("works at Acme Corp")).toBe("works at Acme Corp");
+    expect(normalizeFactValue("  works   at   Acme Corp  ")).toBe("works at Acme Corp");
+    // Case is PRESERVED mid-string and at the start (no folding).
+    expect(normalizeFactValue("Works at Acme Corp.")).toBe("Works at Acme Corp");
+    expect(normalizeFactValue("  WORKS   AT   Acme Corp  ")).toBe("WORKS AT Acme Corp");
   });
 
-  it("TC-430-104: value-equivalent pairs merge; semantically-different pairs do not", () => {
-    // Merge: case + trailing punctuation only.
-    expect(isValueEquivalent("works at Acme Corp", "Works at Acme Corp.")).toBe(true);
+  it("C9b narrowing: case-only pairs are NOT value-equivalent ('US' vs 'us', 'May' vs 'may')", () => {
+    // The review examples: acronym vs pronoun, month vs modal verb.
+    // Under v1's lowercase fold these would have wrongly merged.
+    expect(isValueEquivalent("US", "us")).toBe(false);
+    expect(isValueEquivalent("May", "may")).toBe(false);
+    expect(isValueEquivalent("BLUE", "blue")).toBe(false);
+    // Sentence-initial capitalization no longer merges either — the
+    // deterministic boundary cannot tell typography from acronyms, so
+    // it treats every case difference as meaningful (safe direction:
+    // a skipped merge leaves a redundant row; a wrong merge destroys
+    // testimony).
+    expect(isValueEquivalent("works at Acme Corp", "Works at Acme Corp")).toBe(false);
+  });
+
+  it("TC-430-104: punctuation/whitespace-only pairs merge; everything else does not", () => {
+    // Merge: trailing punctuation + whitespace runs (provably content-free).
+    expect(isValueEquivalent("works at Acme Corp", "works at Acme Corp.")).toBe(true);
+    expect(isValueEquivalent("works at Acme Corp", "  works at   Acme Corp  ")).toBe(true);
+    // Do NOT merge: case-only (the C9b narrowing).
+    expect(isValueEquivalent("works at Acme Corp", "Works at Acme Corp.")).toBe(false);
     expect(isValueEquivalent("lives in Seattle", "Lives in Seattle, WA")).toBe(false);
     // Do NOT merge: semantic difference despite overlap.
     expect(isValueEquivalent("works at Acme Corp", "used to work at Acme Corp")).toBe(false);
@@ -90,8 +112,9 @@ describe("nova-mind-memory C9a: pass 2 (dedupe) + pass 3 (reflection) unit", () 
     const mergeCalls: Array<[number, number]> = [];
     const pool = makePool({
       factCandidates: [
-        // Near-identical: merge (survivor 1 absorbs 2).
-        { survivor_id: 1, absorbed_id: 2, entity_id: 10, key: "employer", survivor_value: "works at Acme Corp", absorbed_value: "Works at Acme Corp." },
+        // Near-identical (punctuation-only under the C9b narrowed rule):
+        // merge (survivor 1 absorbs 2).
+        { survivor_id: 1, absorbed_id: 2, entity_id: 10, key: "employer", survivor_value: "works at Acme Corp", absorbed_value: "works at Acme Corp." },
         // Contradicting: favorite_color blue vs green — NEVER merge.
         { survivor_id: 3, absorbed_id: 4, entity_id: 10, key: "favorite_color", survivor_value: "blue", absorbed_value: "green" },
         // Semantically different: never merge.

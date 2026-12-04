@@ -52,7 +52,7 @@ import {
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
 import { runSweepPass } from "./sweep.js";
-import { runDedupePass, runReflectPass } from "./passes.js";
+import { runDedupePass, runPromotePass, runReflectPass } from "./passes.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -251,6 +251,10 @@ export default function register(api: PluginApi): void {
                 agentId,
                 cycleId: `cycle-${Date.now()}`,
               }),
+            // Pass 4 (C9b): promotion — metadata-only adjustments on
+            // EXISTING facts + lessons creation; NEVER new entity_facts
+            // and NEVER a value mutation (TC-430-106/107).
+            promote: () => runPromotePass({ registry, agentId }),
           },
         },
       });
@@ -508,10 +512,15 @@ export {
 } from "./sweep.js";
 export {
   runDedupePass,
+  runPromotePass,
   runReflectPass,
   extractThemes,
   normalizeFactValue,
   isValueEquivalent,
+  lessonTextForTheme,
+  PROMOTION_MIN_RECURRENCE,
+  PROMOTION_CONFIDENCE_STEP,
+  REFLECT_DEDUPE_WINDOW_HOURS,
   type ThemeCluster,
   type DedupeCandidate,
 } from "./passes.js";

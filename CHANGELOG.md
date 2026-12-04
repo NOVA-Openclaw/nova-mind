@@ -1,5 +1,46 @@
 # Changelog
 
+### nova-mind-memory: C9b — pass 4 (promotion) + the fact-judgement boundary (nova-mind#430, SE #1509)
+
+#### Pass 2 normalization re-check (review directive)
+- The lowercase fold is REMOVED from `normalizeFactValue`: case-only
+  pairs like 'US'/'us' or 'May'/'may' could wrongly merge (acronym vs
+  pronoun, month vs modal — a semantic distinction no deterministic
+  rule can make, and the boundary must never be).  Whitespace collapse
+  and trailing-punctuation strip stay (provably content-free).  Safe
+  direction: the merge set only shrinks; a skipped merge leaves a
+  redundant row (nightly re-run catches it), a wrong merge destroys
+  testimony.  Disclosed assertion updates in the c9a unit + live suites.
+
+#### Pass 3 (TC-430-108 reflection dedupe)
+- `REFLECT_DEDUPE_WINDOW_HOURS = 24`: a theme already reflected for the
+  agent inside the window is skipped, so back-to-back full cycles
+  stack no duplicate reflections (cycle_id uniqueness alone only
+  covered same-cycle re-runs).
+
+#### Pass 4 — promotion (TC-430-055/106/107/108)
+- `runPromotePass`: corpus = recent reflections with
+  `recurrence_count >= PROMOTION_MIN_RECURRENCE` (2 — the same bar pass 3
+  already requires; enforced in SQL AND in code, defense in depth).
+- MAY (107a): metadata-only promotion on EXISTING source facts —
+  durability -> 'long_term' (never downgrading 'permanent'), confidence
+  +0.05 bounded <= 1.0 (chk_confidence), last_confirmed_at = now().
+  extraction_count untouched (it counts real extraction events).
+- MAY (107b): create one `lessons` row per qualifying theme (the ONLY
+  content creation in pass 4) — deterministic text, keywords context,
+  source='nova-mind-memory', recurrence-scaled confidence.
+- NEVER (106/107c/d/e): no INSERT INTO entity_facts anywhere in pass 4;
+  SET list is exactly durability/confidence/last_confirmed_at — never
+  value/key/visibility/privacy_scope.  Unit tests assert the negative
+  over every emitted SQL text; the live TC-106 drives every registered
+  tool surface (memory_search, memory_get, intent create/list) and
+  proves the key/value snapshot byte-identical, with the intent tool's
+  adjacent write landing in nova_intents (the distinguishing clause).
+- TC-430-108: lessons dedupe by normalized text (fetch-and-compare) —
+  merge by weight (reinforced_at + bounded confidence) instead of
+  near-duplicate inserts; second back-to-back full cycle verified:
+  zero new lessons, zero fact-value changes, zero new reflections.
+
 ### nova-mind-memory: C8 fix loop — sweep dead-letter constraint (HIGH) + /dreaming wiring (LOW) (nova-mind#430, SE #1509)
 
 Independent verification of 700712f returned FAIL; two fixes, one named

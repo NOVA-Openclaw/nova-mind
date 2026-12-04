@@ -138,7 +138,9 @@ describe("nova-mind-memory C9a live: passes 2-3 against real DDL", () => {
       await pool.query(`INSERT INTO entities (id, name, type) VALUES (42, 'Test Entity', 'person') ON CONFLICT DO NOTHING`);
       // Value-equivalent pair: "works at Acme Corp" / "Works at Acme Corp."
       await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'employer', 'works at Acme Corp')`);
-      const dup = await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'employer', 'Works at Acme Corp.') RETURNING id`);
+      // Punctuation-only variant (the C9b narrowed rule is case-SENSITIVE;
+      // 'Works...' would no longer be value-equivalent — disclosed).
+      const dup = await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'employer', 'works at Acme Corp.') RETURNING id`);
       const dupId = Number(dup.rows?.[0]?.id);
       // Contradicting pair: blue vs green.
       await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'favorite_color', 'blue')`);

@@ -1,0 +1,375 @@
+/**
+ * C9b LIVE tests: pass 4 (promotion) + the write boundary against the
+ * REAL DDL — on throwaway nova_mind_430_c9_* DBs built entirely from
+ * database/schema.sql statements + real migration files (the shared
+ * real-ddl helper; no hand-written CREATE TABLE anywhere — the C9b
+ * fixture-conversion commit).
+ *
+ * Covered here:
+ * - TC-430-055 (live): qualifying reflections promote fact METADATA
+ *   (durability/confidence/last_confirmed_at) and create a lesson.
+ * - TC-430-106/107 (live negative): pass 4 and EVERY agent-facing tool
+ *   surface (memory_search, memory_get, intent) leave entity_facts
+ *   key/value pairs byte-identical — no new facts, no value mutation;
+ *   the intent tool's adjacent write goes to nova_intents, a different
+ *   table (the TC-430-106 distinction).
+ * - TC-430-108 (live): two back-to-back full cycles produce zero
+ *   duplicate lessons, fact changes or reflections.
+ *
+ * Fixture-value derivations (all literals explained):
+ * - Entity 42 'Test Entity' (person): synthetic, not a production row.
+ * - Three "telescope" facts with distinct keys: the shared keyword
+ *   drives a recurrence-3 theme (>= PROMOTION_MIN_RECURRENCE 2).
+ * - durability='short_term' + confidence=0.5 seeded EXPLICITLY so the
+ *   promotion (long_term, +0.05 bounded) is observable.
+ * - The blue/green pair: the never-delete contradiction witness.
+ */
+
+import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
+import * as os from "os";
+import { join } from "path";
+import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
+import {
+  AgentDbRegistry,
+  normalizePluginConfig,
+  createPool,
+  runPromotePass,
+  runReflectPass,
+  type AgentPoolLike,
+  type PoolFactory,
+} from "../src/index.ts";
+import register, { type PluginApi } from "../src/index.ts";
+
+const SOCKET_HOST = "/var/run/postgresql";
+const PREFIX = `nova_mind_430_c9_${process.pid.toString(36)}${Date.now().toString(36).slice(-4)}`;
+const DB_NAME = `${PREFIX}_nova`;
+
+let adminPool: AgentPoolLike;
+const seedPools: AgentPoolLike[] = [];
+const registries: AgentDbRegistry[] = [];
+
+async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
+  const result = await adminPool.query(sql);
+  return result.rows ?? [];
+}
+
+beforeAll(async () => {
+  adminPool = (await createPool({
+    database: "postgres",
+    host: SOCKET_HOST,
+    user: os.userInfo().username,
+  })) as unknown as AgentPoolLike;
+  const leftovers = await adminQuery(
+    `SELECT datname FROM pg_database WHERE datname LIKE 'nova_mind_430_c9_%'`
+  );
+  for (const row of leftovers) {
+    await adminQuery(`DROP DATABASE IF EXISTS "${row.datname}" WITH (FORCE)`);
+  }
+  await adminQuery(`CREATE DATABASE "${DB_NAME}"`);
+  const pool = (await createPool({
+    database: DB_NAME,
+    host: SOCKET_HOST,
+    user: os.userInfo().username,
+  })) as unknown as AgentPoolLike;
+  seedPools.push(pool);
+
+  // REAL DDL: enum types, entities (with the REAL type/CHECK
+  // constraints), channel tables, entity_facts + sources, lessons +
+  // the agents table + current_agent_id() function (lessons.learned_by
+  // DEFAULT), all extracted from database/schema.sql, then the real
+  // migration files: 072 merge_facts (gateway memory migrations), 091
+  // nova_intents (the intent tool's adjacent write target), 093
+  // nova_reflections — applied via psql.
+  await applyRealDdl({
+    database: DB_NAME,
+    host: SOCKET_HOST,
+    objects: [
+      "assertion_intent_enum",
+      "mutability_class_enum",
+      "current_agent_id",
+      "agents",
+      "entities",
+      "channel_sessions",
+      "channel_transcripts",
+      "entity_facts",
+      "entity_fact_sources",
+      "lessons",
+    ],
+    migrations: [
+      "memory/migrations/072_merge_facts_function.sql",
+      "091_nova_intents.sql",
+      "093_maintenance_passes.sql",
+    ],
+  });
+}, 180_000);
+
+afterEach(async () => {
+  for (const registry of registries) await registry.closeAll();
+  registries.length = 0;
+});
+
+afterAll(async () => {
+  for (const pool of seedPools) await pool.end();
+  await adminQuery(`DROP DATABASE IF EXISTS "${DB_NAME}" WITH (FORCE)`);
+  const rows = await adminQuery(
+    `SELECT count(*)::int AS n FROM pg_database WHERE datname LIKE 'nova_mind_430_c9_%'`
+  );
+  await adminPool.end();
+  expect(Number(rows[0]?.n ?? -1)).toBe(0);
+}, 120_000);
+
+function makeRegistry(): AgentDbRegistry {
+  const factory: PoolFactory = async (overrides) =>
+    (await createPool(overrides)) as unknown as AgentPoolLike;
+  const registry = new AgentDbRegistry({
+    config: normalizePluginConfig({
+      databaseDefaults: { host: SOCKET_HOST },
+      agentDatabases: { nova: { database: DB_NAME } },
+    }),
+    poolFactory: factory,
+    logger: { warn: vi.fn(), debug: vi.fn() },
+  });
+  registries.push(registry);
+  return registry;
+}
+
+/** The full entity_facts key/value snapshot (the boundary witness). */
+async function factSnapshot(
+  pool: AgentPoolLike
+): Promise<Array<{ id: number; entity_id: number | null; key: string; value: string }>> {
+  const result = await pool.query(
+    `SELECT id, entity_id, key, value FROM entity_facts ORDER BY id`
+  );
+  return (result.rows ?? []).map((row) => ({
+    id: Number(row.id),
+    entity_id: row.entity_id === null ? null : Number(row.entity_id),
+    key: String(row.key),
+    value: String(row.value),
+  }));
+}
+
+const TELESCOPE_FACTS = [
+  { key: "interest_1", value: "maintains the telescope calibration schedule" },
+  { key: "project_2", value: "the telescope mirror alignment is complete" },
+  { key: "hobby_3", value: "telescope observations on weekends" },
+];
+
+async function seedFixture(pool: AgentPoolLike): Promise<void> {
+  await pool.query(
+    `INSERT INTO entities (id, name, type) VALUES (42, 'Test Entity', 'person') ON CONFLICT DO NOTHING`
+  );
+  // Theme facts: durability EXPLICITLY short_term + confidence 0.5 so the
+  // promotion (-> long_term, +0.05 bounded) is observable (TC-430-055).
+  for (const fact of TELESCOPE_FACTS) {
+    await pool.query(
+      `INSERT INTO entity_facts (entity_id, key, value, durability, confidence)
+       VALUES (42, $1, $2, 'short_term', 0.5)`,
+      [fact.key, fact.value]
+    );
+  }
+  // The never-delete contradiction witness (TC-430-103).
+  await pool.query(
+    `INSERT INTO entity_facts (entity_id, key, value, durability, confidence)
+     VALUES (42, 'favorite_color', 'blue', 'short_term', 0.5)`
+  );
+  await pool.query(
+    `INSERT INTO entity_facts (entity_id, key, value, durability, confidence)
+     VALUES (42, 'favorite_color', 'green', 'short_term', 0.5)`
+  );
+}
+
+describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against real DDL", () => {
+  it(
+    "TC-430-055 (live): a qualifying reflection promotes fact METADATA and creates a lesson; values byte-identical",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      await seedFixture(pool);
+
+      // Pass 3 first (the promotion corpus is its output).
+      await runReflectPass({ registry, agentId: "nova", cycleId: "cycle-A" });
+      const before = await factSnapshot(pool);
+
+      const detail = await runPromotePass({ registry, agentId: "nova" });
+      expect(detail).toMatch(/promoted \d+ fact-metadata/);
+      expect(detail).toMatch(/lessons created 1 merged 0/);
+
+      // (a) Metadata promotion on the EXISTING theme facts.
+      const themed = await pool.query(
+        `SELECT durability, confidence, last_confirmed_at IS NOT NULL AS confirmed, value
+         FROM entity_facts WHERE entity_id = 42 AND key IN ('interest_1', 'project_2', 'hobby_3')`
+      );
+      const rows = themed.rows ?? [];
+      for (const row of rows) {
+        expect(String(row.durability)).toBe("long_term");
+        // +step bounded (0.5 -> 0.55), never above 1.0.
+        expect(Number(row.confidence)).toBeCloseTo(0.55, 4);
+        expect(row.confirmed).toBe(true);
+      }
+      // The contradicting pair ALSO gets metadata promotion (it is a
+      // source fact? no — it is NOT in the theme), so its durability
+      // must stay short_term: the promotion corpus is the reflection's
+      // source_fact_ids, never the whole table.
+      const colors = await pool.query(
+        `SELECT durability FROM entity_facts WHERE entity_id = 42 AND key = 'favorite_color' ORDER BY value`
+      );
+      expect((colors.rows ?? []).every((r) => String(r.durability) === "short_term")).toBe(true);
+
+      // (b) The lesson row (real lessons schema: lesson/context/source/
+      // confidence; learned_by defaults current_agent_id() -> NULL here).
+      const lessons = await pool.query(
+        `SELECT lesson, context, source, confidence FROM lessons ORDER BY id`
+      );
+      expect(lessons.rows?.length).toBe(1);
+      const lesson = lessons.rows![0] as Record<string, unknown>;
+      expect(String(lesson.source)).toBe("nova-mind-memory");
+      expect(String(lesson.lesson)).toMatch(/^Recurring theme "telescope"/);
+      expect(String(lesson.context)).toContain("telescope");
+      expect(Number(lesson.confidence)).toBeGreaterThan(0);
+
+      // TC-430-107c (live negative): no new facts — same ids, same
+      // key/value pairs, byte-identical (metadata is NOT in the snapshot).
+      const after = await factSnapshot(pool);
+      expect(after).toEqual(before);
+    },
+    60_000
+  );
+
+  it(
+    "TC-430-106/107 (live negative): every agent-facing tool surface leaves entity_facts key/value pairs untouched; intent writes land in nova_intents",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      const before = await factSnapshot(pool);
+
+      // Drive the REAL register() and capture every registered tool
+      // factory (the agent-facing surfaces this plugin exposes).
+      const toolFactories: Array<{
+        name: string;
+        make: (ctx: Record<string, unknown>) => { name: string; execute: (id: string, raw: unknown) => Promise<unknown> };
+      }> = [];
+      const api = {
+        logger: {
+          debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
+        },
+        pluginConfig: {
+          agentDatabases: { nova: { database: DB_NAME } },
+          databaseDefaults: { host: SOCKET_HOST },
+        },
+        registerMemoryCapability: vi.fn(),
+        registerTool: (
+          factory: (ctx: Record<string, unknown>) => { name: string; execute: (id: string, raw: unknown) => Promise<unknown> },
+          meta: { names?: string[] }
+        ) => {
+          toolFactories.push({ name: (meta.names ?? [])[0] ?? "unknown", make: factory });
+        },
+        registerService: vi.fn(),
+        registerCommand: vi.fn(),
+        on: vi.fn(),
+      } as unknown as PluginApi;
+      register(api);
+      expect(toolFactories.length).toBe(3);
+
+      const ctx = {
+        agentId: "nova",
+        sessionKey: "agent:nova:discord:channel:C9B",
+        channelId: "channel:C9B",
+        senderId: "tester",
+      };
+      // Drive each tool with maximal-write-intent inputs.
+      for (const { name, make } of toolFactories) {
+        const tool = make(ctx);
+        expect(tool.name).toBeTruthy();
+        if (name === "memory_search" || tool.name === "memory_search") {
+          await tool.execute("t-search", { query: "telescope calibration" });
+        } else if (name === "memory_get" || tool.name === "memory_get") {
+          await tool.execute("t-get", { path: "entity_facts:1" });
+        } else {
+          // intent: create + list + cancel (the TC-430-106 adjacent
+          // write — it must land in nova_intents, NEVER entity_facts).
+          await tool.execute("t-intent-create", {
+            action: "create",
+            description: "c9b boundary probe intent",
+            triggerKeywords: ["c9b-probe"],
+            scope: "channel",
+          });
+          await tool.execute("t-intent-list", { action: "list" });
+        }
+      }
+
+      // The boundary witness: identical key/value pairs after every
+      // agent-facing surface ran (TC-430-106: no proactive entity_facts
+      // creation; TC-430-107d: no value mutation).
+      const after = await factSnapshot(pool);
+      expect(after).toEqual(before);
+
+      // The distinction clause: the intent tool DID write — to
+      // nova_intents (migration 091), a different table.
+      const intents = await pool.query(
+        `SELECT count(*)::int AS n FROM nova_intents WHERE description = 'c9b boundary probe intent'`
+      );
+      expect(Number((intents.rows ?? [])[0]?.n ?? 0)).toBeGreaterThanOrEqual(1);
+    },
+    60_000
+  );
+
+  it(
+    "TC-430-108 (live): a second back-to-back full cycle creates zero duplicate lessons, fact changes or reflections",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      // (The previous two tests left one theme reflected + one lesson.)
+      const factsBefore = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM entity_facts`)).rows?.[0]?.n ?? -1
+      );
+      const lessonsBefore = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM lessons`)).rows?.[0]?.n ?? -1
+      );
+      const reflectionsBefore = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM nova_reflections`)).rows?.[0]?.n ?? -1
+      );
+      const factValuesBefore = await factSnapshot(pool);
+
+      // Full second cycle: reflect (fresh cycle_id, but inside the 24h
+      // dedupe window => zero new reflections) + promote (merges into
+      // the existing lesson, promotes metadata only).
+      const reflectDetail = await runReflectPass({
+        registry,
+        agentId: "nova",
+        cycleId: "cycle-B",
+      });
+      expect(reflectDetail).toMatch(/reflected 0 themes/);
+      expect(reflectDetail).toMatch(/skipped 1 recently-reflected/);
+      const promoteDetail = await runPromotePass({ registry, agentId: "nova" });
+      expect(promoteDetail).toMatch(/lessons created 0 merged 1/);
+
+      // Row counts identical (TC-430-108's pass condition).
+      const factsAfter = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM entity_facts`)).rows?.[0]?.n ?? -1
+      );
+      const lessonsAfter = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM lessons`)).rows?.[0]?.n ?? -1
+      );
+      const reflectionsAfter = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM nova_reflections`)).rows?.[0]?.n ?? -1
+      );
+      expect(factsAfter).toBe(factsBefore);
+      expect(lessonsAfter).toBe(lessonsBefore);
+      expect(reflectionsAfter).toBe(reflectionsBefore);
+
+      // Key/value pairs STILL byte-identical (metadata-only convergence).
+      const factValuesAfter = await factSnapshot(pool);
+      expect(factValuesAfter).toEqual(factValuesBefore);
+
+      // The merge is real: reinforced_at set, confidence still <= 1.0.
+      const lesson = await pool.query(
+        `SELECT reinforced_at IS NOT NULL AS reinforced, confidence FROM lessons`
+      );
+      const row = (lesson.rows ?? [])[0] as Record<string, unknown> | undefined;
+      expect(row?.reinforced).toBe(true);
+      expect(Number(row?.confidence ?? 0)).toBeLessThanOrEqual(1.0);
+    },
+    60_000
+  );
+});

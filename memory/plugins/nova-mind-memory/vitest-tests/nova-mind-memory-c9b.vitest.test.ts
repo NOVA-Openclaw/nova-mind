@@ -1,0 +1,217 @@
+/**
+ * nova-mind-memory C9b unit tests (hermetic fakes): pass 4 (promotion)
+ * write boundary + the C9b normalization narrowing.
+ *
+ * TC-430-055 (unit half): qualifying reflections promote fact METADATA
+ * and create a lesson.
+ * TC-430-106/107 (unit half): pass 4 NEVER issues an INSERT INTO
+ * entity_facts, NEVER touches `value`/`key`/visibility/privacy_scope/
+ * extraction_count, and content creation happens ONLY in `lessons`.
+ * TC-430-108 (unit half): lesson dedupe merges into the existing row.
+ *
+ * Live halves (real DDL, real constraints) live in
+ * nova-mind-memory-c9b-live.vitest.test.ts.
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import {
+  normalizeFactValue,
+  isValueEquivalent,
+  runPromotePass,
+  runReflectPass,
+  PROMOTION_MIN_RECURRENCE,
+  lessonTextForTheme,
+} from "../src/passes.js";
+import { normalizePluginConfig } from "../src/config.js";
+import { AgentDbRegistry, type AgentPoolLike, type PoolFactory } from "../src/agent-db.js";
+
+/** Capture every SQL text pass 4 emits, plus canned responses. */
+function makePromotePool(options: {
+  reflections?: Array<Record<string, unknown>>;
+  lessons?: Array<Record<string, unknown>>;
+  emitted?: string[];
+}): AgentPoolLike {
+  const emitted = (options.emitted ??= []);
+  const q = vi.fn(async (text: string) => {
+    emitted.push(text);
+    if (text.includes("pg_control_system")) {
+      // The registry's capability probe (pgvector check) — the c9a fake's
+      // shape.
+      return { rows: [{ database: "x", system_identifier: "1", database_oid: "1", vector_ext: 1 }] };
+    }
+    if (text.includes("FROM nova_reflections")) {
+      return { rows: (options.reflections ?? []).map((r) => ({ ...r })) };
+    }
+    if (text.includes("FROM lessons")) {
+      return { rows: (options.lessons ?? []).map((l) => ({ ...l })) };
+    }
+    if (text.includes("UPDATE entity_facts")) {
+      return { rows: [], rowCount: 2 };
+    }
+    return { rows: [] };
+  });
+  return { query: q, end: vi.fn(async () => undefined) } as unknown as AgentPoolLike;
+}
+
+function makeRegistry(pool: AgentPoolLike): AgentDbRegistry {
+  const factory: PoolFactory = async () => pool;
+  return new AgentDbRegistry({
+    config: normalizePluginConfig({ agentDatabases: { nova: { database: "nova_memory" } } }),
+    poolFactory: factory,
+    logger: { warn: vi.fn(), debug: vi.fn() },
+  });
+}
+
+describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("TC-430-055 (unit): a qualifying reflection promotes fact metadata and creates one lesson", async () => {
+    const emitted: string[] = [];
+    const pool = makePromotePool({
+      reflections: [
+        {
+          theme: "telescope",
+          keywords: '["telescope","calibration"]',
+          source_fact_ids: "[1,2]",
+          recurrence_count: 3,
+        },
+      ],
+      lessons: [],
+      emitted,
+    });
+    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+
+    // Detail line: two fact rows promoted (the fake UPDATE rowCount=2),
+    // one lesson created, zero merged.
+    expect(result).toBe("promoted 2 fact-metadata, lessons created 1 merged 0");
+
+    // Fact metadata promotion: durability CASE, bounded confidence,
+    // last_confirmed_at — the full SET list (TC-430-107a).
+    const factUpdate = emitted.find((t) => t.includes("UPDATE entity_facts"));
+    expect(factUpdate).toBeDefined();
+    expect(factUpdate).toMatch(/durability = CASE/);
+    expect(factUpdate).toMatch(/last_confirmed_at = NOW\(\)/);
+    expect(factUpdate).toMatch(/LEAST\(1\.0, confidence/);
+
+    // Lesson created with the deterministic text, keywords context,
+    // source marker, recurrence-scaled confidence.
+    const lessonInsert = emitted.find((t) => t.includes("INSERT INTO lessons"));
+    expect(lessonInsert).toBeDefined();
+    expect(lessonInsert).toContain("source, confidence");
+    expect(lessonTextForTheme("telescope", ["telescope", "calibration"], 3)).toBe(
+      `Recurring theme "telescope" (3 corroborating facts: telescope, calibration).`
+    );
+  });
+
+  it("TC-430-106/107c (unit): pass 4 NEVER emits INSERT INTO entity_facts and NEVER touches value/key/visibility/privacy_scope/extraction_count", async () => {
+    const emitted: string[] = [];
+    const pool = makePromotePool({
+      reflections: [
+        {
+          theme: "telescope",
+          keywords: "[]",
+          source_fact_ids: "[1]",
+          recurrence_count: 2,
+        },
+      ],
+      lessons: [],
+      emitted,
+    });
+    await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+
+    expect(emitted.some((t) => t.includes("INSERT INTO entity_facts"))).toBe(false);
+    expect(emitted.some((t) => t.includes("INSERT INTO entity_facts"))).toBe(false);
+    for (const text of emitted) {
+      if (text.includes("UPDATE entity_facts")) {
+        // TC-430-107d/e: the SET list is exactly durability/confidence/
+        // last_confirmed_at — never the content or privacy columns.
+        expect(text).not.toMatch(/\bvalue\s*=/);
+        expect(text).not.toMatch(/\bkey\s*=/);
+        expect(text).not.toMatch(/\bvisibility\s*=/);
+        expect(text).not.toMatch(/privacy_scope/);
+        expect(text).not.toMatch(/extraction_count/);
+      }
+    }
+  });
+
+  it("TC-430-108 (unit): an existing value-equivalent lesson MERGES instead of inserting a near-duplicate", async () => {
+    const emitted: string[] = [];
+    const lesson = lessonTextForTheme("telescope", ["telescope"], 2);
+    const pool = makePromotePool({
+      reflections: [
+        { theme: "telescope", keywords: '["telescope"]', source_fact_ids: "[1]", recurrence_count: 2 },
+      ],
+      lessons: [{ id: 7, lesson }],
+      emitted,
+    });
+    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+
+    expect(result).toBe("promoted 2 fact-metadata, lessons created 0 merged 1");
+    expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
+    const merge = emitted.find((t) => t.includes("UPDATE lessons"));
+    expect(merge).toBeDefined();
+    // Merge by weight: reinforced_at + bounded confidence bump.
+    expect(merge).toMatch(/reinforced_at = NOW\(\)/);
+    expect(merge).toMatch(/LEAST\(1\.0, confidence/);
+  });
+
+  it("TC-430-055 (unit): below-threshold reflections (recurrence < PROMOTION_MIN_RECURRENCE) promote nothing", async () => {
+    const emitted: string[] = [];
+    const pool = makePromotePool({
+      reflections: [
+        { theme: "one-off", keywords: "[]", source_fact_ids: "[9]", recurrence_count: 1 },
+      ],
+      lessons: [],
+      emitted,
+    });
+    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+    // The threshold query filters recurrence_count >= 2 BEFORE any write,
+    // so a recurrence-1 reflection reaches no write path at all.
+    expect(result).toBe("promoted 0 fact-metadata, lessons created 0 merged 0");
+    expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
+    expect(emitted.some((t) => t.includes("UPDATE entity_facts"))).toBe(false);
+    expect(PROMOTION_MIN_RECURRENCE).toBe(2);
+  });
+
+  it("TC-430-108 (unit): pass 3 skips themes already reflected inside the dedupe window", async () => {
+    const emitted: string[] = [];
+    const pool = {
+      query: vi.fn(async (text: string) => {
+        emitted.push(text);
+        if (text.includes("pg_control_system")) {
+          return { rows: [{ database: "x", system_identifier: "1", database_oid: "1", vector_ext: 1 }] };
+        }
+        if (text.includes("7 days")) {
+          return {
+            rows: [
+              { id: 1, key: "interest", value: "telescope calibration" },
+              { id: 2, key: "hobby", value: "telescope observations" },
+            ],
+          };
+        }
+        if (text.includes("FROM nova_reflections")) {
+          // A reflection for this theme exists within 24h → skipped.
+          return { rows: [{ theme: "telescope" }] };
+        }
+        return { rows: [] };
+      }),
+      end: vi.fn(async () => undefined),
+    } as unknown as AgentPoolLike;
+    const detail = await runReflectPass({
+      registry: makeRegistry(pool as AgentPoolLike),
+      agentId: "nova",
+      cycleId: "cycle-B",
+    });
+    expect(detail).toMatch(/reflected 0 themes/);
+    expect(detail).toMatch(/skipped 1 recently-reflected/);
+    expect(emitted.some((t) => t.includes("INSERT INTO nova_reflections"))).toBe(false);
+  });
+
+  // ── C9b normalization narrowing (unit, direct) ──
+  it("C9b narrowing: normalizeFactValue is case-sensitive; case-only pairs never merge", () => {
+    expect(normalizeFactValue("works at Acme Corp.")).toBe("works at Acme Corp");
+    expect(isValueEquivalent("US", "us")).toBe(false);
+    expect(isValueEquivalent("May", "may")).toBe(false);
+    expect(isValueEquivalent("works at Acme Corp", "works at Acme Corp.")).toBe(true);
+  });
+});

@@ -144,12 +144,29 @@ export interface PluginApi {
    * (src/cli/command-catalog.ts:661-679 — pluginRegistry scope memory),
    * which under the deployed config is this plugin.
    */
-  registerCli: (registrar: (ctx: {
-    program: unknown;
-    config: Record<string, unknown>;
-    workspaceDir?: string;
-    logger: PluginLogger;
-  }) => void | Promise<void>) => void;
+  registerCli: (
+    registrar: (ctx: {
+      program: unknown;
+      config: Record<string, unknown>;
+      workspaceDir?: string;
+      logger: PluginLogger;
+    }) => void | Promise<void>,
+    /**
+     * C12a static-audit fix: the REAL registrar requires explicit
+     * commands metadata (src/cli/program/command-descriptor-utils.ts:90-93
+     * "cli registration missing explicit commands metadata") or the
+     * registration is DROPPED (registry-registrars-operations.ts:126-130).
+     */
+    opts?: {
+      parentPath?: readonly string[];
+      commands?: readonly string[];
+      descriptors?: readonly {
+        name: string;
+        description: string;
+        hasSubcommands?: boolean;
+      }[];
+    }
+  ) => void;
   registerMemoryCapability: (capability: MemoryPluginCapability) => void;
   registerTool: (
     create: (ctx: Record<string, unknown>) => AnyAgentTool | null,

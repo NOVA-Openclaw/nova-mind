@@ -118,14 +118,22 @@ export default function register(api: PluginApi): void {
   //    path routes to the memory slot owner (command-catalog.ts:661-679),
   //    so with the deployed config (memory-core unloaded) our
   //    registration is the one the host serves.  ──
-  api.registerCli((ctx) => {
-    registerMemoryCli({
-      program: ctx.program as unknown as CliCommandNode,
-      config,
-      registry,
-      log: (line) => api.logger.info(line),
-    });
-  });
+  api.registerCli(
+    (ctx) => {
+      registerMemoryCli({
+        program: ctx.program as unknown as CliCommandNode,
+        config,
+        registry,
+        log: (line) => api.logger.info(line),
+      });
+    },
+    {
+      // Declared commands metadata: the REAL registrar drops a CLI
+      // registration without it (command-descriptor-utils.ts:90-93).
+      // Matches the manifest's cliCommands entry ("memory").
+      commands: ["memory"],
+    }
+  );
 
   // ── The eight-key capability payload (ruling C: every key own-enumerable,
   //    so no field can fall through to a memory-core sidecar value). ──

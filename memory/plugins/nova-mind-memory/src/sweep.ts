@@ -112,6 +112,27 @@ export async function readMissedWindow(params: {
             `ON sn.current_session_id = te.session_id ` +
             `WHERE te.message_role IN ('user','assistant') ` +
             `AND te.created_at >= ? ` +
+            // NOTE (C8c review item: DM gap investigation, 2026-12-04):
+            // dmScope defaults to "main" (session-key.ts:193), so I)ruid's
+            // DMs route into agent:nova:main.  The transcript store CANNOT
+            // reliably distinguish DM turns from system traffic there:
+            //   * senderIsOwner=true marks owner DMs, but only 4 such
+            //     events exist in the 7d window (sparse), 165 more have
+            //     no senderIsOwner value at all, and NO transport/channel
+            //     metadata is present to identify which DM conversation
+            //     a main-session event belongs to.
+            //   * modelPromptProjection exists on BOTH DM and cron events.
+            //   * Mapping a main-session event to the correct
+            //     channel_sessions row is impossible without channel
+            //     identity — the dedupe would break.
+            //   * null/unmapped events (1966/7d) are orphaned session_ids
+            //     with no session_nodes entry at all.
+            // CONCLUSION: DM sweeping from the transcript store requires
+            // either (a) setting dmScope to per-peer/per-channel-peer in
+            // the config (so DMs get their own session keys), or (b) a
+            // C12 harness investigation with live delivery data.  The
+            // filter as-is correctly excludes main and null sessions.
+            //
             // CHANNEL CONVERSATIONS ONLY — INVERTED FILTER (C8c review
             // item 1): exclude the KNOWN non-conversation kinds, then
             // require a positive peer-kind match so unknown automation

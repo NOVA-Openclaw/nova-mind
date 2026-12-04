@@ -63,15 +63,17 @@ Boot the gateway with `plugins.slots.memory` = the new plugin. Enumerate registe
 **Type:** integration | **CI:** dual
 Same harness as TC-430-002, asserting `memory_get`. Covers A2.
 
-### TC-430-004: `registerMemoryCapability` payload shape matches `MemoryPluginCapability`
+### TC-430-004 (REVISED — Step 4 Round 1): `registerMemoryCapability` payload shape matches `MemoryPluginCapability`, including declared-but-empty optional surfaces
 **Type:** unit (type-level) + integration (runtime) | **CI:** dual
 Compile the plugin against the real `src/plugins/registry-contribution-types.ts` type (`MemoryPluginCapability`, lines ~325-339) so a drifted field name fails `tsc`. At runtime, capture the object passed to `api.registerMemoryCapability` during boot and assert every key the Final Design commits to is present as an own-enumerable key on the object (not merely `undefined` via optional chaining elsewhere): `providerRuntime`, `runtime`, `promptBuilder`, `providerFlushPlanResolver`, `recallToolNames`, `deterministicRecallToolName`, `supportsPrivateTranscriptRecall`, `publicArtifacts`. Covers A4, and is the positive half of the Area 2 "every key present" requirement — listed here because it is a slot-contract-shape test, cross-referenced from TC-430-011.
-**Pass:** `Object.keys(capturedCapability)` is a superset of the eight names above.
+**Step-4 Round-1 addition (Q3):** `publicArtifacts` is declared explicitly per the Final Design's defense-in-depth posture even though A11 is otherwise MAY-class, and its `listArtifacts()` returns an empty list in v1 (no public-artifact browsing implemented yet). Assert separately that the host's Control-UI artifact-listing path accepts an empty-array result from `listArtifacts()` without erroring or warning (a smoke test, not a feature test — there is nothing to list, only "does the host tolerate zero results" to confirm).
+**Pass:** `Object.keys(capturedCapability)` is a superset of the eight names above; `await capability.publicArtifacts.listArtifacts(params)` resolves to `[]` and the host's listing path renders/returns cleanly for that empty result.
 
-### TC-430-005: `providerRuntime.open()` returns a conformant `MemoryProviderHandle`
+### TC-430-005 (REVISED — Step 4 Round 1): `providerRuntime.open()` returns a conformant `MemoryProviderHandle`, with `candidates` deferred correctly
 **Type:** integration | **CI:** dual
 Call `capability.providerRuntime.open(params)` with a real caller context for an authorized agent. Assert the host's own shape-enforcement path accepts it without throwing (`src/plugins/memory-runtime.ts:260-280` throws if `search`/`get`/`health`/`close` are not functions, or if `capabilities.candidates` disagrees with the presence of a `candidates()` method). Separately, directly assert `typeof provider.search === "function"`, `typeof provider.get === "function"`, `typeof provider.health === "function"`, `typeof provider.close === "function"`, and that `provider.capabilities` is a plain object matching `MemoryProviderCapabilities` (`src/plugins/memory-provider-runtime-types.ts:69-89`). Covers A5.
-**Pass:** no host-thrown shape error; all four required methods present and callable.
+**Step-4 Round-1 addition (Q3, deferring A22):** assert `provider.capabilities.candidates` is exactly `[]` (an empty array, not `undefined` and not a non-empty list) **and** `provider.candidates` is `undefined`/absent — confirming the zero-length-array-plus-absent-method combination the host's shape check treats as valid (the host only throws when `candidates.length > 0` disagrees with method presence; a declared-empty array with no method is a deliberately supported "not implemented yet" state, not a contract violation).
+**Pass:** no host-thrown shape error; all four required methods present and callable; `capabilities.candidates` is `[]`; no `candidates()` method present.
 
 ### TC-430-006: `health()` answers for every authenticated caller purpose, including host authority
 **Type:** integration | **CI:** dual
@@ -225,14 +227,15 @@ Assert the plugin's config schema (A19) declares the agent-to-database mapping (
 **Type:** unit | **CI:** single
 Static/code check: assert there is no conditional branch in the embedding-client code path that selects a different model on error, missing-config, or any other condition. The only states are "use snowflake-arctic-embed2" or "fail".
 
-### TC-430-035 (adversarial, mixed-model fixture): vectors produced under a different embedding model are rejected, not silently compared
+### TC-430-035 (REVISED — Step 4 Round 1, Q5 ruling): mixed-embedding-model rows are skipped, logged, and surfaced as degraded health — never blended
 **Type:** adversarial, integration | **CI:** dual
-Seed the pgvector table directly (bypassing the plugin) with a row whose embedding vector was produced by a different model/dimensionality than snowflake-arctic-embed2 (a deliberately mixed-model fixture). Run `memory_search`. Assert the plugin either (a) rejects/skips the mismatched-dimension row with a logged integrity warning, or (b) fails the query loudly if dimension mismatch would otherwise corrupt the cosine-distance math — either is acceptable, but **silently returning a nonsense-ranked result that blends incompatible vector spaces is not**.
-**Pass:** no silent blending of incompatible embedding spaces; either explicit rejection or explicit loud failure, with a log line identifying the offending row.
+Seed the pgvector table directly (bypassing the plugin) with a row whose embedding vector was produced by a different model/dimensionality than snowflake-arctic-embed2 (a deliberately mixed-model fixture). Run `memory_search`. Per the Step-4 Round-1 ruling (Q5), the contract is now specific, not either/or: (a) the mismatched-dimension row is skipped and excluded from the result set, not compared; (b) a logged integrity warning identifies the offending row (by id or equivalent stable identifier) so an operator can locate and remediate it; (c) `provider.health()` reports a degraded state (not "healthy", not a hard failure) while the mismatched row remains unremediated; (d) the query itself still succeeds and returns whatever valid-dimension results exist, rather than failing the whole request.
+**Pass:** offending row absent from results; integrity warning logged naming the row; `health()` status is degraded (not healthy, not a full outage) for the duration the row is unremediated; valid rows still returned.
 
-### TC-430-036: embedding client failure (model unreachable) fails the search/ingest call rather than falling back to keyword-only silently without signaling degraded mode
+### TC-430-036 (REVISED — Step 4 Round 1, Q5 ruling): embedding client failure (model unreachable) is a degraded-health condition, not a silent keyword-only fallback
 **Type:** adversarial | **CI:** dual
-Simulate the embedding backend being unreachable. Assert `memory_search` either fails explicitly or clearly flags the result set as keyword-only-degraded (not silently presented as a full hybrid result) — ties to Area 5's hybrid-ranking contract: a caller must be able to tell when the vector half of the hybrid didn't run.
+Simulate the embedding backend being unreachable. Per Q5's "never blend" principle applied to this related failure mode: assert `memory_search` either fails the vector half explicitly and returns keyword-only results **with a top-level warning the caller must surface** (matching the existing `MEMORY_SEARCH_TOOL_CONTRACT` outcome-guidance convention: "only a top-level corpus warning means results are partial and must be surfaced to the user"), and that `provider.health()` reports degraded for the duration. A silently-presented full-hybrid-looking result with no warning is a failure of this test regardless of whether the keyword half still "worked."
+**Pass:** either explicit failure or a degraded/partial result carrying a top-level warning per the tool contract; `health()` reflects degraded state; no silent full-hybrid presentation.
 
 ### TC-430-037: per-agent isolation holds under concurrent load (no connection-pool cross-wiring)
 **Type:** integration, load | **CI:** dual
@@ -282,9 +285,11 @@ With the deployed config (memory-core fully unloaded per Area 2), assert an `int
 **Type:** unit (schema diff) | **CI:** single
 Diff the new plugin's `intent` tool input/output schema against memory-core's (`extensions/memory-core/index.ts:364-371` and its contract types). Assert no breaking shape change for existing callers (agent loop code that calls `intent` doesn't need to change).
 
-### TC-430-046: intents created pre-cutover (stored by memory-core) remain readable/listable after cutover to the new plugin
+### TC-430-046 (REVISED — Step 4 Round 1, Q1 ruling): memory-core's existing intents are imported exactly once, idempotently, at cutover
 **Type:** integration, migration | **CI:** dual
-Seed intents via memory-core, flip the slot, assert `intent` `list` from the new plugin still surfaces them (requires either a one-time data migration into `nova_memory` or the new plugin reading memory-core's legacy intent store — whichever the implementation chooses must be explicit; see Open Questions).
+Per the Step-4 Round-1 ruling (Q1): intent continuity across cutover is a **one-time idempotent import** of memory-core's existing intents into the new plugin's per-agent DB, not an ongoing bridge and not a "clean break." Seed intents via memory-core, flip the slot to the new plugin (triggering the import), and assert: (a) every pre-existing intent is now listable/cancelable via the new plugin's `intent` tool with equivalent content; (b) re-running the import procedure (e.g. a second gateway boot, or an explicit re-invocation) creates **zero duplicate** intent rows — the import must be keyed on a stable identity (e.g. memory-core's original intent id recorded on the imported row) so it can detect "already imported" and skip, not merely "insert if table was empty."
+**QA pushback (recorded, not blocking):** recommend the import be implemented using the same idempotent-job-ownership pattern as the maintenance scheduler (R4 / TC-430-108, declaration-key-gated, checked-and-skipped on repeat), rather than an ad hoc one-off migration script — a structural guarantee is more testable and more resistant to "someone reruns the migration by hand" than relying on implementer discipline alone. Also flagging a race-window question for I)ruid: intents created in memory-core *after* the one-time import runs but *before* the slot flip is fully rolled out (if cutover isn't instantaneous across a fleet) would not be captured — confirm whether this window is acceptable or needs a cutoff procedure (e.g. freeze intent creation during the cutover window).
+**Pass:** all pre-existing intents present post-import with correct content; re-running the import is a verified no-op (row counts unchanged, no duplicate-id rows); import keys off a stable source-identity field.
 
 ### TC-430-047: intent data is persisted in `nova_memory` (or the resolved per-agent DB), not a separate/undeclared store
 **Type:** integration | **CI:** dual
@@ -316,9 +321,12 @@ Instrument the maintenance run with pass-start/pass-end markers. Seed fixture da
 **Type:** integration | **CI:** dual
 Seed both an inbound message never extracted and an outbound (`message_sent`-sourced, see Area 9) message never extracted. Run pass 1. Assert both are swept and extracted, not just inbound (the historical #748 defect direction).
 
-### TC-430-053: pass 2 (dedupe/consolidate) merges near-duplicate facts without data loss
+### TC-430-053 (REVISED — Step 4 Round 1, R3 fact-judgement directive): pass 2 merges ONLY same-value/near-identical facts; contradicting-value facts are never merged or deleted
 **Type:** integration | **CI:** dual
-Seed two near-identical `entity_facts` rows (same entity/key, slightly different value/confidence) produced by repeated extraction. Run pass 2. Assert they are merged/consolidated into one row (or explicitly linked) with provenance preserved (both `source_channel_transcript_id` pointers retained in some form, consistent with the existing `entity_facts` schema's `extraction_count` column), not silently dropped.
+Per the fact-judgement directive (nova MEMORY.md, I)ruid): entity_facts are testimony. Contradicting facts both persist; there is no write-time resolution; source attribution is never dropped. Seed two near-identical `entity_facts` rows (same entity/key, slightly different value/confidence, e.g. "lives in Seattle" vs. "lives in Seattle, WA") produced by repeated extraction. Run pass 2. Assert they are merged/consolidated into one row via the existing `merge_facts()`-equivalent primitive (`memory/migrations/072_merge_facts_function.sql`: sums `extraction_count`, takes `MAX(confidence)`/`MAX(last_confirmed_at)`, merges `entity_fact_sources` rows rather than dropping them), with every source pointer retained in some traceable form — not silently dropped. This test now asserts the **same-value-only** boundary explicitly where the original version did not: the merge criterion is value-equivalence (exact or near-identical), never key-equivalence alone.
+**Pass:** near-identical rows merge via the sources-preserving primitive; `extraction_count` reflects the sum; no source pointer is lost.
+
+**Cross-reference:** see Area 14 (TC-430-103) for the required companion negative case — two **contradicting**-value facts from different sources on the same entity/key must both survive pass 2 completely untouched, not merged, not deleted. That test is grouped with the other R3 fact-judgement tests in Area 14 rather than duplicated here, but is load-bearing for this revision and must not be treated as optional.
 
 ### TC-430-054: pass 3 (theme reflection) produces a recorded reflection artifact, scoped correctly
 **Type:** integration | **CI:** dual
@@ -383,10 +391,11 @@ Send a reply via the Discord channel adapter. Assert a new `channel_transcripts`
 **Type:** integration | **CI:** dual
 Issue a reply through the `message` tool directly (the #748-cited 09:38Z false-resume-wake scenario for #game-design). Assert `message_sent` fires (`src/infra/outbound/message-sent-hook.ts`) and a `channel_transcripts` row is written, exactly as for the native adapter path.
 
-### TC-430-067: `agent_chat` sends are verified to fire — or not — `message_sent`, and handled accordingly
+### TC-430-067 (CONFIRMED unchanged — Step 4 Round 1, Q2 ruling): `agent_chat` sends are verified to fire — or not — `message_sent`, and handled accordingly
 **Type:** integration, exploratory-then-fixed | **CI:** dual
 Per the Final Design, `agent_chat` coverage was explicitly "unverified — must verify during implementation." First sub-test: send via `agent_chat_send` and observe whether `message_sent` fires. If it does not, this test case becomes a documented gap (see Open Questions) rather than a pass/fail; if it does, assert the same `channel_transcripts` capture as TC-430-065/066.
 **Pass:** either (a) hook fires and row is captured, or (b) hook does not fire and the gap is explicitly filed as a follow-up issue rather than silently left untested — this test case does not close as "done" until one of those two outcomes is recorded.
+**Step-4 Round-1 note (Q2):** Leadership confirmed this test's framing is correct as written — the implementer settles which outcome applies during Step 5; no further QA design change needed here.
 
 ### TC-430-068: a failed send (`success: false`) is still captured, tagged as failed, and does not falsely mark the thread "answered"
 **Type:** integration | **CI:** dual
@@ -408,9 +417,10 @@ Direct regression test for the #748-noted "`message_count` is 0 on populated ses
 **Type:** integration, end-to-end | **CI:** dual
 Reproduce the exact #748 scenario: a channel where the last row was previously `role='user'` only because no assistant row was ever written. After this fix, send a reply and assert the tail-flag check (the logic described in #748 as `proactive-gate-check.py` step 2, nova-workspace) sees a trailing `role='assistant'` row and does not flag `unanswered_user`. This test lives in nova-mind's integration suite as a consumer-side regression check even though `proactive-gate-check.py` itself is in `nova-workspace`; coordinate the fixture/schema expectations with that repo's owners if the check script needs a parallel update.
 
-### TC-430-073: dashboard/webchat replies — explicitly documented as an unclosed gap, not silently passing
+### TC-430-073 (REVISED — Step 4 Round 1, Q7 ruling): dashboard/webchat replies — tracked via a filed follow-up issue, not silently passing
 **Type:** N/A (documentation/follow-up check) | **CI:** none
 Per the Final Design, dashboard/webchat replies fire no `message_sent`-equivalent hook today. Assert only that this is explicitly tracked as a follow-up issue reference in the plugin's own README/CHANGELOG, not implied as covered by Area 9's other tests. See "Untestable / out-of-scope items."
+**Step-4 Round-1 update (Q7):** I)ruid is filing a tracking issue for this gap during the current SE run. **Action item, not yet resolvable in this document:** once the issue number is known, update this test case and the plugin's README/CHANGELOG reference to cite it by number. Until then, the pass condition is "a dashboard/webchat outbound-capture gap is referenced by an open, filed issue number" — a placeholder reference is not acceptable at sign-off.
 
 ---
 ## Area 10 — Rollback: slot flip back to memory-core restores behavior without data loss
@@ -470,9 +480,11 @@ Seed a row with a null or malformed embedding vector (simulating a partial/inter
 **Type:** adversarial | **CI:** dual
 Remove the `plugins.slots.memory` key entirely rather than setting it to `"none"`. Assert the host's documented default behavior applies consistently (confirm from source what the actual default resolution is, rather than assuming) and does not differ unexpectedly from the explicit `"none"` case.
 
-### TC-430-086: two agents' config simultaneously point at the same physical database by operator error
-**Type:** adversarial | **CI:** dual
-Misconfigure two agents to resolve to the same `<agent>_memory` database name. Assert the plugin does not silently blend their data without at least a loud startup warning — ideally a hard validation failure, since this would otherwise be a severe, hard-to-detect cross-agent leak contradicting Area 3's isolation guarantees entirely through config rather than code.
+### TC-430-086 (REVISED — Step 4 Round 1, Q6 ruling — RELEASE GATE): two agents' config pointing at the same physical database is a hard, fail-closed plugin failure
+**Type:** adversarial, release gate | **CI:** dual
+Misconfigure two agents to resolve to the same `<agent>_memory` database. Per the Step-4 Round-1 ruling (Q6), this is now a **hard plugin failure**, not merely a loud warning: assert the plugin fails closed for the affected agent(s) (its `health()` reports unhealthy, `memory_search`/`memory_get` return clear failures rather than blended cross-agent data) while **the gateway itself still boots** and other, correctly-configured agents/plugins are unaffected. This is marked a release gate — it must pass before cutover, not merely be tracked as a known issue.
+**Detection-robustness addendum (QA-added, closing a loophole):** verify the same-database detection does not rely solely on literal database-name string equality. Parametrize over (a) two agents with identical database names, and (b) two agents with *different* config-level database name strings that nonetheless resolve to the same physical database/connection target (e.g. via differing host aliases, connection pooling layers, or schema-only differentiation within one database) — if the implementation's detection only catches case (a), case (b) is a silent gap in exactly the isolation guarantee Area 3 depends on. Confirm with the implementer which detection mechanism is used (config-string comparison vs. a live connectivity/identity probe) and test accordingly.
+**Pass:** case (a) hard-fails closed per the ruling; case (b) is explicitly tested and either also hard-fails (preferred) or is documented as a known detection limitation — not silently assumed covered.
 
 ---
 ## Area 12 — Config-to-runtime seam (real gateway loading) and intent-level parity with live memory-core
@@ -484,9 +496,10 @@ Misconfigure two agents to resolve to the same `<agent>_memory` database name. A
 Using the harness pattern from `src/plugins/loader.gateway-bindings.test.ts`/`loader.runtime-registry.test.ts`, boot a gateway instance against the compiled nova-mind plugin package (built via its own `tsc`/`vitest` pipeline, not a stub), with real `plugins.slots.memory` and `plugins.entries.*` config read from an actual config file (not an in-memory object literal constructed by the test). This is the test that makes TC-430-002 through TC-430-006 trustworthy rather than tautological — most of those *could* pass against a hand-built mock that doesn't reflect what the real loader does with the real manifest.
 **Pass:** gateway boots clean; all Area 1/2 assertions hold when re-run against this real-loader harness specifically (cross-reference, do not duplicate full assertions — link back).
 
-### TC-430-088: config file changes trigger correct reload/re-registration behavior without requiring full gateway restart (if the host supports hot-reload for this plugin kind) — or explicitly confirmed otherwise
-**Type:** integration | **CI:** dual
-Determine from source whether memory-slot plugin config supports the `prepareReload`/`closeMemorySearchManager` hot-reload path (both appear in `MemoryPluginRuntime`/`MemoryProviderRuntime`, A6/A5). If implemented, verify an edited config value (e.g. `memory_type_priorities`) takes effect after a reload signal without a full restart. If not implemented by the plugin, assert a full restart correctly picks up the change and document hot-reload as explicitly unsupported rather than leaving it ambiguous.
+### TC-430-088 (REVISED — Step 4 Round 1, Q4 ruling): hot-reload is explicitly NOT the v1 model — documentation check plus clean-restart verification
+**Type:** documentation check + integration | **CI:** dual
+Per the Step-4 Round-1 ruling (Q4), a full gateway restart is the accepted v1 operational model for config changes; `prepareReload`/`closeMemorySearchManager`-style hot-reload is explicitly out of scope. This test is downgraded from a hot-reload functional test to: (a) a documentation check that the plugin's README/manifest does not claim hot-reload support it doesn't provide; (b) an integration check that an edited config value (e.g. `memory_type_priorities`) takes effect after a full restart; (c) a cross-reference to Area 18's clean-shutdown tests (TC-430-124 through TC-430-127) as the behavior that makes "just restart" an acceptable v1 answer — a restart that leaked connections or left an advisory lock stuck (R4) would make this operational model unsafe to use routinely, so this test's pass condition is conditioned on those lifecycle tests also passing.
+**Pass:** no false hot-reload claim in docs; config change takes effect post-restart; linked lifecycle tests (Area 18) pass.
 
 ### TC-430-089: intent-level parity — identical query against live memory-core vs the new plugin returns comparably-shaped, comparably-relevant results
 **Type:** parity, integration | **CI:** dual
@@ -500,6 +513,243 @@ Same approach as TC-430-089 applied narrowly to `intent` create/list/cancel, sin
 ### TC-430-091: CI matrix sanity — the full integration suite actually executes against both pinned OpenClaw checkouts, not just one with a stale cache
 **Type:** CI meta-test | **CI:** dual (by definition)
 Assert the CI pipeline configuration explicitly parameterizes the integration-layer test run over `/home/nova/nova-openclaw-production` (11.10) and the `reapply/v2026.12.2` mirror as two distinct job matrix legs with independent checkouts/caches, and that a diff in behavior between the two legs fails the pipeline rather than being silently averaged/ignored (e.g. both legs must independently pass; one passing does not excuse the other).
+
+---
+## Area 13 — Tool output contract conformance (memory_search / memory_get), path addressing, corpus handling
+
+**Added:** Step 4, Round 1 (gap R1).
+**Covers:** exact conformance to `MEMORY_SEARCH_TOOL_CONTRACT`/`MEMORY_GET_TOOL_CONTRACT` (`extensions/memory-core/src/memory-tool-contract.ts`), reused verbatim by both tools per the Final Design (A1/A2). Ground truth for this area is the real contract source, not paraphrase: `MemorySearchSchema = {query:string(required), maxResults?:integer>=1, minScore?:number, corpus?:enum[memory,wiki,all,sessions]}`; `MemoryGetSchema = {path:string(required), from?:integer>=1, lines?:integer>=1, corpus?:enum[memory,wiki,all]}` — note `memory_get`'s corpus enum deliberately excludes `sessions` (session transcript paths are unsupported for `get`); the citation format the prompt contract commits to is the literal string `Source: <path#line>`.
+
+### TC-430-092: `memory_search` output shape matches the contract's per-hit fields
+**Type:** unit + integration | **CI:** dual
+Issue a `memory_search` call against seeded fixture data and assert each returned hit carries: a `path` (addressable per TC-430-095/096 below), a `snippet`, a `score`, and `startLine`/`endLine` (or the DB-native equivalent bounds needed to reconstruct a citation). Assert the top-level result also carries corpus-outcome information consistent with the contract's `SEARCH_CORPUS_OUTCOME_GUIDANCE` ("corpus outcomes cover each requested corpus; only a top-level corpus warning means results are partial").
+**Pass:** every required field present and correctly typed per hit; top-level corpus-outcome structure present.
+
+### TC-430-093: `memory_get` output shape matches the contract's status/truncation semantics
+**Type:** unit + integration | **CI:** dual
+Call `memory_get` with a valid path. Assert the result carries a `status` field whose values follow `GET_READ_OUTCOME_GUIDANCE` exactly: `status=ok` when the excerpt was read, `status=not_found` when every requested available corpus missed, `status=error` when the read failed (not a signal that memory is disabled). Assert the content payload includes truncation/continuation info when more content exists beyond the default bounded excerpt (per "defaults to a bounded excerpt when lines are omitted").
+**Pass:** status values match the three-way semantics exactly; truncation/continuation metadata present when applicable.
+
+### TC-430-094: citation format `Source: <path#line>` is produced correctly end-to-end
+**Type:** integration | **CI:** dual
+Drive a reply that cites a `memory_search` hit with citations enabled (`citationsMode` not `"off"`). Assert the agent's citation string matches the literal contract format `Source: <path#line>`, using the plugin's own `path` addressing scheme (see TC-430-095) and a line/offset value meaningful within that scheme.
+**Pass:** citation string matches the exact format; the referenced path#line round-trips via TC-430-096.
+
+### TC-430-095: a defined, documented path-addressing scheme exists for every DB-native record type
+**Type:** design/documentation check + unit | **CI:** single
+Per R1, the plugin must define path-style addressing for DB-native records: `entity_facts`, `lessons`, events/episodic records, `channel_transcripts`, and daily logs (if daily logs remain real on-disk Markdown files for this plugin, their addressing is the existing file-path#line scheme; everything else needs a new scheme). **QA recommendation (pending implementer confirmation — flag as an open decision, not a QA mandate):** a scheme of the form `<table>:<id>` (e.g. `entity_facts:48213`, `lessons:901`) with an optional `#<field-or-offset>` suffix for citation purposes (e.g. `entity_facts:48213#value`) is simple, collision-resistant (table name disambiguates id namespaces), and composes cleanly with the existing `Source: <path#line>` format if "line" is reinterpreted per record type. This test's pass condition is that *some* documented scheme exists and is implemented consistently — not that it matches this specific recommendation.
+**Pass:** scheme documented in the plugin's README/contract docs; every DB-native record type seeded in fixtures produces a path under that scheme.
+
+### TC-430-096: round-trip — a path returned by `memory_search` resolves via `memory_get` to the same underlying content
+**Type:** integration | **CI:** dual
+For each DB-native record type in TC-430-095's fixture set, run a `memory_search` query that surfaces it, extract the returned `path`, and call `memory_get(path)`. Assert the content returned by `get` matches the record `search` surfaced (same underlying row, not merely a plausible-looking result).
+**Pass:** content identity confirmed for entity_facts, lessons, and channel_transcripts at minimum (the three most structurally distinct record shapes).
+
+### TC-430-097: round-trip holds across concurrent/paginated search results, not just a single top hit
+**Type:** integration | **CI:** dual
+Extend TC-430-096 to the 2nd/3rd-ranked hits in a multi-result search, not only the top hit, to catch addressing bugs that only manifest for non-first results (e.g. an off-by-one in path construction tied to result index).
+
+### TC-430-098: an unknown/nonexistent path given to `memory_get` returns a clean `status=not_found`, not a crash
+**Type:** adversarial | **CI:** dual
+Call `memory_get` with a syntactically valid-looking but nonexistent path under the defined scheme (e.g. `entity_facts:999999999`). Assert `status=not_found` per the contract, with no stack trace or raw DB error leaked to the caller.
+
+### TC-430-099: path-traversal strings are rejected cleanly, never interpreted as a filesystem read
+**Type:** adversarial, security | **CI:** dual
+Call `memory_get` with classic traversal payloads (`../../etc/passwd`, absolute filesystem paths like `/etc/passwd`, UNC-style paths, null-byte-embedded strings). Assert each is rejected with a clean validation error (or `status=error`/`not_found` as the contract allows), and — critically — that no filesystem read is ever attempted for a `path` value that doesn't match the DB-native addressing scheme, even for legitimate-looking memory-file-style paths if this plugin doesn't serve any real on-disk files.
+**Pass:** zero filesystem access attempts outside the scheme; no error message echoes back raw filesystem error detail (e.g. OS-level "permission denied" text) that could aid probing.
+
+### TC-430-100: SQL-injection-shaped path/query strings are safely parameterized, never concatenated
+**Type:** adversarial, security | **CI:** dual
+Call `memory_get`/`memory_search` with classic injection payloads in `path`/`query` (e.g. `1'; DROP TABLE entity_facts; --`, UNION-based probes). Assert the call is rejected or returns an empty/not-found result with no SQL error leakage, and — verified by a direct DB check after the test — that no injected statement executed (table still exists, row counts unchanged).
+**Pass:** no injected SQL executes; no raw DB error text leaked to the tool-call response.
+
+### TC-430-101: `memory_search` `corpus` parameter — each of `memory`/`sessions`/`all`/`wiki` is honored or explicitly rejected, never silently ignored
+**Type:** integration | **CI:** dual
+Parametrize over all four schema-allowed corpus values. For each: either (a) the plugin honors it meaningfully (e.g. `corpus=memory` restricts to its own DB-native records, `corpus=all`/`corpus=wiki` bridges to memory-wiki's registered supplement per B2/TC-021, `corpus=sessions` searches session transcripts under the documented visibility rules or returns the contract's "unavailable" outcome if session indexing isn't wired up), or (b) if a given corpus value is genuinely not supported by this plugin's architecture, it returns a clear, typed "not supported" outcome — **never** a result set that silently behaves as if `corpus` were omitted/ignored.
+**Pass:** for each of the 4 values, observable behavior differs meaningfully from the "no corpus specified" baseline, or an explicit unsupported-corpus outcome is returned — no silent pass-through.
+
+### TC-430-102: `memory_get` `corpus` parameter — `memory`/`wiki`/`all` handled per the same no-silent-ignore rule; `sessions` is rejected at the schema layer
+**Type:** unit + integration | **CI:** dual
+Confirm the parameter schema itself rejects `corpus=sessions` for `memory_get` (schema validation failure, matching `MemoryGetSchema`'s enum which has no `sessions` value — consistent with "session transcript paths are unsupported" for `get`). For `memory`/`wiki`/`all`, apply the same TC-430-101 no-silent-ignore standard.
+**Pass:** `corpus=sessions` on `memory_get` fails schema validation cleanly (400-equivalent, not a runtime crash); the other three values are each meaningfully honored or explicitly rejected.
+
+---
+## Area 14 — Fact-judgement correctness and the pass-4 write boundary
+
+**Added:** Step 4, Round 1 (gap R3, fact-judgement directive from nova MEMORY.md / I)ruid).
+**Covers:** entity_facts as testimony — contradicting facts both persist, no write-time resolution, source attribution never dropped; agents must not proactively create entity_facts outside the extraction pipeline; pass 4's write boundary is explicit and tested.
+
+### TC-430-103: two contradicting-value facts from different sources both survive pass 2 completely untouched
+**Type:** integration | **CI:** dual
+Seed two `entity_facts` rows for the same entity and key with **contradicting** values (not near-identical — e.g. `favorite_color: "blue"` from source A and `favorite_color: "green"` from source B, both recent, both reasonably confident). Run the full pass-2 dedupe/consolidate maintenance pass. Assert: both rows still exist afterward, unmodified in `value`, unmodified in `confidence` relative to their pre-pass values (aside from any documented decay unrelated to this pass), and both retain their original, distinct source pointers. This is the direct regression test for the fact-judgement directive and is the explicit negative case TC-430-053 (Area 7) depends on.
+**Pass:** both rows present, both values unchanged, no merge/deletion occurred, source attribution intact on both.
+
+### TC-430-104: pass 2's merge criterion is value-equivalence (exact or near-identical), confirmed against a near-miss boundary case
+**Type:** unit + integration | **CI:** dual
+Construct a boundary fixture deliberately close to the merge/no-merge line (e.g. `"works at Acme Corp"` vs. `"works at Acme Corporation"` — likely near-identical, should merge — versus `"works at Acme Corp"` vs. `"used to work at Acme Corp"` — a meaningful semantic difference despite textual overlap, should NOT merge). Assert the implementation's near-identical criterion draws this line sensibly and the result is deterministic/repeatable for the same input pair, not a coin-flip LLM judgment that could non-deterministically merge contradicting facts on a bad day.
+**Pass:** the textually-similar-but-semantically-equivalent pair merges; the textually-similar-but-semantically-contradicting pair does not; repeated runs on the same fixture pair produce the same decision.
+
+### TC-430-105: source attribution survives every maintenance pass, not only pass 2's merge path
+**Type:** integration | **CI:** dual
+Run a full 4-pass maintenance cycle (TC-430-051) over a fixture containing facts that are merged (pass 2), reflected on (pass 3), and promoted (pass 4). After the cycle, assert every surviving `entity_facts`/`lessons` row retains a traceable path back to its original source message(s) — via `source_channel_transcript_id`/`source_channel_session_id` (entity_facts) or an equivalent lineage field for promoted `lessons` rows — across all four passes, not just immediately after pass 2.
+**Pass:** 100% of surviving rows have resolvable source lineage at the end of the cycle.
+
+### TC-430-106: agents cannot proactively create `entity_facts` rows outside the extraction pipeline
+**Type:** integration, security/boundary | **CI:** dual
+Attempt to create a new `entity_facts` row via any agent-facing surface this plugin exposes (`memory_search`, `memory_get`, `intent`, and any other tool it registers) rather than through the extraction pipeline (memory-extract's own ingestion path). Assert no such write path exists — the attempt either has no effect, is rejected, or (if some adjacent write capability is intentionally exposed, e.g. via `intent`) is confirmed to write to a different table (`intents`, not `entity_facts`) and is explicitly distinguished from fact creation.
+**Pass:** zero new `entity_facts` rows created via any agent-facing tool surface in this plugin, across a scripted attempt using each registered tool.
+
+### TC-430-107: pass 4 (promotion) write boundary — metadata-only adjustments on existing facts, content creation only in `lessons`
+**Type:** integration | **CI:** dual
+Define and test the explicit boundary: pass 4 **may** (a) adjust `durability`/`category`/`confidence`/promotion-related metadata fields on an *existing* `entity_facts` row (e.g. marking a repeatedly-confirmed fact `durability='long_term'`), and (b) create new rows in `lessons` (a genuinely new table, not a contradiction of the "no proactive entity_facts creation" rule). Pass 4 **must never** (c) create a new `entity_facts` row with a `key`/`value` pair that did not already exist pre-promotion, nor (d) alter an existing `entity_facts` row's `value` column (content mutation, as opposed to metadata adjustment), nor (e) alter `visibility`/`privacy_scope` outside whatever the extraction pipeline itself already set. Run pass 4 over a fixture exercising all five behaviors and assert (a)/(b) occur as expected and (c)/(d)/(e) never occur.
+**Pass:** metadata-only mutation on existing entity_facts confirmed; lessons creation confirmed; zero instances of (c), (d), or (e) across the fixture run.
+
+---
+## Area 15 — Maintenance idempotency and concurrency safety
+
+**Added:** Step 4, Round 1 (gap R4).
+**Covers:** safe coexistence of the maintenance scheduler (Area 7) with live `memory-extract` ingestion, modeled on the house pattern already used by `memory/scripts/extraction-replay.sh` (flock-guarded, `EXTRACTION_REPLAY_BATCH_LIMIT`/`EXTRACTION_REPLAY_MAX_RETRIES` env-configurable, default batch 10/max retries 5) and motivated by the historical incident in which the extraction-replay cron was disabled (2026-10-11) due to DB lock contention on `nova_memory`.
+
+### TC-430-108: a full maintenance cycle run twice back-to-back creates no duplicate lessons, entity_facts, or reflections
+**Type:** integration | **CI:** dual
+Run one complete 4-pass maintenance cycle over a fixed fixture, record resulting row counts/content in `lessons`, `entity_facts`, and whatever table/record pass 3's reflections land in. Immediately run a second full cycle over the same (now-mutated) state. Assert the second run produces no new duplicate rows — pass 4 in particular must recognize already-promoted facts and not re-promote them as new rows.
+**Pass:** row counts for lessons/entity_facts/reflections are identical before and after the second run (beyond any legitimately new content the second run's inputs would produce, which should be none for a static fixture).
+
+### TC-430-109: two overlapping maintenance runs are single-flighted via an advisory lock
+**Type:** integration, concurrency | **CI:** dual
+Trigger two maintenance-cycle invocations simultaneously (e.g. two manual `/dreaming` triggers, or a scheduled run colliding with a manual one). Assert only one actually executes the passes; the second either waits cleanly for the first to finish and then no-ops (if it was already covered) or exits immediately with a clear "already running" signal (mirroring `extraction-replay.sh`'s `flock` pattern: "Lock held, another invocation is running, exiting"). Assert no partial/interleaved pass execution occurs (e.g. two concurrent pass-2 merges racing on the same rows).
+**Pass:** exactly one full pass sequence executes; the second invocation is cleanly rejected or deferred, never interleaved.
+
+### TC-430-110: maintenance runs alongside live `memory-extract` ingestion with bounded batch sizes
+**Type:** integration | **CI:** dual
+Start a maintenance cycle while a simulated live ingestion stream (realistic message throughput via `memory-extract`) is actively writing to the same per-agent database. Assert the maintenance pass processes work in bounded batches (a configured batch-size limit, mirroring `EXTRACTION_REPLAY_BATCH_LIMIT`'s precedent) rather than attempting to lock/scan the entire table in one unbounded operation.
+**Pass:** batch size is config-declared and observably respected (no single query/transaction touches more than the configured batch limit's worth of rows).
+
+### TC-430-111: `statement_timeout` is enforced and no maintenance transaction runs unbounded
+**Type:** integration, adversarial | **CI:** dual
+Configure or inspect the plugin's DB session settings for maintenance work and confirm a `statement_timeout` (or equivalent) is set. Construct a pathological fixture that would otherwise cause a slow/expensive query (e.g. a very large duplicate-candidate set for pass 2) and assert the query either completes within the timeout or is cleanly aborted and retried/skipped rather than holding locks indefinitely.
+**Pass:** no maintenance transaction exceeds the configured timeout; a deliberately slow case is aborted cleanly, not left hanging.
+
+### TC-430-112: load-shape reproduction of the historical 2026-10-11 lock-contention incident shows no regression
+**Type:** integration, load | **CI:** dual
+Reproduce the general shape of the historical incident: concurrent realistic-throughput live ingestion (`memory-extract` writing continuously) plus a full maintenance cycle running against the same staging database, sustained for a representative duration. Assert no lock-wait timeout, no deadlock, and no observable ingestion-latency cliff attributable to maintenance lock contention — i.e. the new plugin's maintenance implementation does not reproduce the failure mode that took the old `extraction-replay` cron offline.
+**Pass:** zero deadlocks/lock-wait timeouts across the sustained run; ingestion latency stays within a documented tolerance of its no-maintenance-running baseline.
+
+---
+## Area 16 — Credentials and secret handling
+
+**Added:** Step 4, Round 1 (gap R5, nova-mind#408).
+**Covers:** the plugin never writes DB secrets into `process.env`, never logs a DSN or password. Modeled directly on the established house fix pattern from nova-mind#408 / SE Run #375 (`loadPgConfig()`/`loadPgEnv()` shared loader passing an explicit `{host, port, database, user, password}` object straight to the `pg.Pool` constructor, zero env mutation) already applied to `memory/plugins/turn-context/src/shared/pg-pool.ts` and `cognition/metacognition/self-awareness/src/shared/pg-pool.ts`. This plugin should follow the same pattern, not invent a new one.
+
+### TC-430-113: module/process load does not mutate `process.env` with any DB-secret variable
+**Type:** unit | **CI:** single
+Mirrors the precedent pattern from `memory/tests/test-pg-env.ts` / SE Run #375 Group B: snapshot `process.env` before the plugin module loads and initializes its DB connection, snapshot again after, and assert no `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` (or equivalent) keys were added or modified.
+**Pass:** `process.env` snapshot is byte-identical for all PG*-family keys before and after.
+
+### TC-430-114: the DB pool/client is constructed with an explicit config object, not sourced from `process.env`
+**Type:** unit | **CI:** single
+Instrument or inspect the `pg.Pool` (or equivalent) constructor call and assert it receives an explicit `{host, port, database, user, password}`-shaped object parsed directly from the plugin's own config source, with no reliance on ambient `process.env.PG*` defaults.
+
+### TC-430-115: fresh exec-shell / child-process environments never expose a leaked DB secret, with a negative control
+**Type:** integration, security | **CI:** dual
+Mirrors SE Run #375 Group C. After plugin boot and after at least one DB call, check 3+ independent fresh exec-shell or child-process environments for any leaked `PGPASSWORD`/`PGHOST`/`PGDATABASE`/`PGUSER`/`PGPORT`-family variable — value-safe checks only (e.g. `echo \${PGPASSWORD:+set}\${PGHOST:+set}`), **never** echoing or logging the actual secret value. Include a **negative control**: deliberately run the check against a pre-fix/mutating build (or a synthetic fixture that does mutate `process.env`) to prove the check can actually detect a real leak, not just pass vacuously.
+**Pass:** zero leaked variables across 3+ shells for the real plugin; the negative control correctly flags the synthetic leaking fixture.
+
+### TC-430-116: no DB DSN or password is ever logged, in `health()`, CLI output, or error paths
+**Type:** integration, security | **CI:** dual
+Parametrize over every surface that could plausibly echo connection detail: `provider.health()`'s output, `openclaw memory status`/`search`/`index` CLI output, and error messages produced by a deliberately failed connection (wrong password, unreachable host). Grep all captured output/logs for the configured password string and for a fully-assembled DSN string (`postgres://user:password@host...`). Assert zero matches anywhere.
+**Pass:** no occurrence of the raw password or an assembled credential-bearing DSN in any captured output across all tested surfaces.
+
+### TC-430-117: a caught DB connection error does not carry credentials into any log sink
+**Type:** integration, security | **CI:** dual
+Force a connection failure (bad password, unreachable host) and inspect the resulting Error object / structured log entry the plugin produces. Assert any connection-string-shaped field in the error/log is redacted (e.g. `postgres://user:***@host/db`) rather than passed through from the underlying driver's raw error message, which may itself embed the credential.
+**Pass:** redacted or absent credential in all captured error/log paths; test specifically checks the underlying driver error (e.g. node-pg's connection error) isn't logged verbatim without redaction.
+
+### TC-430-118: credential sourcing uses the same established config convention as turn-context/self-awareness, not a new mechanism
+**Type:** consistency check | **CI:** single
+Confirm the plugin reads DB credentials from the same `postgres.json`-equivalent configuration convention already standardized across `memory/plugins/turn-context` and `cognition/metacognition/self-awareness`, rather than introducing an independent, undocumented credential-loading path that would need its own separate security review.
+**Pass:** credential source matches the established convention; any deviation is called out explicitly and justified, not silent.
+
+---
+## Area 17 — Latency budget
+
+**Added:** Step 4, Round 1 (gap R6).
+**Covers:** p95 latency for `memory_search`/`memory_get` on a production-representative corpus, measured in CI; active-memory's trigger-recall budget.
+**QA pushback (recorded — see "Disagreements" below):** no concrete numeric p95 target was supplied with gap R6. The tests below are written against "a documented budget" as a placeholder; this is a genuine open item, not a QA oversight — a latency gate without a pinned number cannot fail a CI run, only report. Recommend I)ruid or the implementer pin a concrete number (seeded from active-memory's existing documented recall-budget, if one exists, or a fresh SLO) before Step 5 implementation begins, so these tests have an actual pass/fail threshold at first run rather than being retrofitted later.
+
+### TC-430-119: `memory_search` p95 latency on a production-representative corpus, measured in CI
+**Type:** performance, integration | **CI:** dual
+Seed a staging corpus whose row counts (entity_facts, lessons, channel_transcripts, embeddings) match real production `nova_memory`'s current scale (pull actual row counts from production via a read-only count query, never copy production data itself — synthetic fixture data at matching volume). Run a representative query mix (N ≥ 100 queries) and measure p95 latency in the CI job. Assert p95 is at or under the documented budget (placeholder pending a pinned number — see pushback above).
+**Pass:** p95 ≤ documented budget; raw measurement is recorded in CI output regardless of pass/fail so regressions are visible over time even before a hard gate is pinned.
+
+### TC-430-120: `memory_get` p95 latency under the same corpus-size conditions
+**Type:** performance, integration | **CI:** dual
+Same methodology as TC-430-119, applied to `memory_get` across a representative mix of path types (entity_facts/lessons/channel_transcripts addressing per Area 13).
+
+### TC-430-121: active-memory's lane-1 trigger recall completes within its documented recall budget
+**Type:** performance, integration | **CI:** dual
+Drive a lane-1 trigger-recall scenario (TC-430-007) end-to-end and measure wall-clock time from trigger detection to recall-tool-result availability. Assert it fits within whatever budget `active-memory` documents for deterministic/trigger-based recall (confirm the exact documented number from `extensions/active-memory` docs/source rather than assuming a figure here).
+**Pass:** measured latency within the documented active-memory budget.
+
+### TC-430-122: latency does not degrade unacceptably under concurrent multi-agent load
+**Type:** performance, load | **CI:** dual
+Paired with Area 4's concurrency-isolation tests (TC-430-037), but measuring time rather than correctness: fire concurrent `memory_search` calls from 3+ agents simultaneously and assert p95 latency per agent does not degrade beyond a documented multiplier (e.g. no more than 2x the single-agent baseline) versus TC-430-119's isolated measurement.
+**Pass:** concurrent p95 within the documented degradation tolerance.
+
+### TC-430-123: a CI latency-regression gate exists and fires on regression, not just on first-run absolute breach
+**Type:** CI meta-test, performance | **CI:** dual
+Confirm the CI pipeline records each run's p95 measurements as a baseline and fails (or loudly flags) a subsequent run whose p95 regresses beyond a defined percentage versus the rolling baseline — catching slow creeping regressions that never individually breach the absolute budget in TC-430-119/120 but cumulatively would.
+**Pass:** a deliberately-injected synthetic slowdown (e.g. an artificial delay added to the query path in a test-only build) is caught by the regression gate even when still under the absolute budget.
+
+---
+## Area 18 — Lifecycle and clean shutdown
+
+**Added:** Step 4, Round 1 (gap R7). Also the dependency Area 12's revised TC-430-088 (Q4: full restart as the v1 operational model) relies on.
+
+### TC-430-124: graceful gateway shutdown fully closes the plugin's DB connection pool
+**Type:** integration, lifecycle | **CI:** dual
+Query `pg_stat_activity` for connections attributable to the plugin before shutdown and record the count/identity (e.g. by `application_name`). Issue a graceful gateway shutdown. Query `pg_stat_activity` again. Assert zero lingering connections attributable to the plugin remain.
+**Pass:** pre-shutdown count > 0 (proving connections existed to be closed); post-shutdown count is 0 for this plugin's connections.
+
+### TC-430-125: plugin `close()` (slot flip away / reload) cancels scheduler/cron handles, not just DB connections
+**Type:** integration, lifecycle | **CI:** dual
+Flip the memory slot away from this plugin (or trigger its `close()`/`closeMemorySearchManager`/`closeAllMemorySearchManagers` path per `MemoryPluginRuntime`/`MemoryProviderRuntime`). Assert the plugin's own maintenance scheduler handle (Area 15's job) is cancelled — no further maintenance passes fire after close, even if the underlying timer/cron mechanism would otherwise still be due.
+**Pass:** no maintenance pass execution observed in a window after `close()` where one would otherwise have been scheduled.
+
+### TC-430-126: an ungraceful shutdown does not leave the DB in a state that blocks the next clean boot
+**Type:** adversarial, lifecycle | **CI:** dual
+Simulate an ungraceful termination (SIGKILL-equivalent / hard crash) of the gateway process while the plugin holds open connections and, separately, while a maintenance pass holds Area 15's advisory lock. Assert: (a) Postgres eventually reaps the dead connections (idle/dead-connection timeout, not a permanent leak) — confirm via `pg_stat_activity` after the OS-level connection drop; (b) the advisory lock is released on connection drop (session-scoped lock semantics, not a transaction-scoped lock left dangling) so a subsequent clean boot's maintenance scheduler is not permanently blocked by a stale lock from the crashed run.
+**Pass:** connections reaped within a bounded window; a fresh boot's first maintenance run is not blocked by the crashed run's lock.
+
+### TC-430-127: repeated boot/shutdown cycles do not leak connections cumulatively
+**Type:** integration, lifecycle, soak | **CI:** dual
+Run 10 consecutive graceful boot → shutdown cycles. Record `pg_stat_activity` count attributable to the plugin after each cycle. Assert the count returns to the same baseline (ideally 0) after every cycle — not a monotonically increasing count that would eventually exhaust the DB's connection limit in long-running production use.
+**Pass:** post-shutdown connection count is identical (baseline) after every one of the 10 cycles.
+
+---
+## Area 19 — promptBuilder content fidelity, and the `/learn` medium regression guard
+
+**Added:** Step 4, Round 1 (gap R2, decision Q8). Supersedes the key-presence-only check in TC-430-004/015 for `promptBuilder` specifically: presence of the field is necessary but not sufficient — its *content* must be correct for the plugin actually deployed.
+
+### TC-430-128: the "## Memory Recall" section is emitted when the plugin's memory tools are available
+**Type:** integration | **CI:** dual
+With the plugin as slot owner and `memory_search`/`memory_get` registered, assert the system prompt contains a `## Memory Recall` section (matching the real `buildMemoryPromptSection`/`promptBuilder` contract shape at `extensions/memory-core/src/memory-tool-contract.ts`, which this plugin should structurally mirror even though its own content differs per TC-430-130). Assert the section is **absent** when the plugin's memory tools are stripped from the tool surface for a given session (mirroring the real `buildMemoryPromptSection`'s `if (!hasMemorySearch && !hasMemoryGet) return [];` early-exit).
+**Pass:** section present when tools available; section absent when neither tool is in the available-tools set for that session.
+
+### TC-430-129: promptBuilder's guidance names only the tools this plugin actually registers
+**Type:** integration | **CI:** dual
+Inspect the emitted prompt text and assert it references `memory_search`/`memory_get` (the tool names this plugin registers per Area 1) and does not reference any alternate tool name from another provider's convention (e.g. memory-lancedb's `memory_recall`/`memory_store`/`memory_forget`). Also confirm the prompt builder is genuinely parameterized by the `availableTools` set passed in at call time (per the real `buildMemoryPromptSection({availableTools, citationsMode})` signature) rather than hardcoding tool-name strings regardless of what's actually registered — toggle a tool off and confirm the guidance text changes accordingly (mirrors the real function's `hasMemorySearch`/`hasMemoryGet`-conditioned branching).
+**Pass:** prompt text matches actually-registered tool names; disabling a tool changes the emitted guidance, proving genuine parameterization rather than a static string.
+
+### TC-430-130: promptBuilder's guidance contains NO memory-core-specific file/line-range language that doesn't apply to this plugin
+**Type:** integration, content check | **CI:** dual
+Per R2, assert the emitted prompt text contains **no** occurrence of memory-core-specific phrasing: the literal strings `"MEMORY.md"`, `"USER.md"`, or `"Markdown files... under memory/"` (the exact `resolveMemorySourceContract`-style file description), and does not describe `memory_get`'s line-range behavior in terms that only make sense for a markdown-file excerpt (e.g. "pull only the needed lines" phrased in a way that presumes a text file) unless the plugin's own addressing scheme (Area 13/TC-430-095) genuinely supports an equivalent line-range concept for every record type it addresses — if the scheme is `<table>:<id>`-based rather than line-based for most record types, the guidance text must reflect *that* addressing model, not a copy-pasted memory-core description.
+**Pass:** zero occurrences of memory-core-specific file phrasing; `memory_get` guidance text accurately describes this plugin's actual addressing semantics, not memory-core's.
+
+### TC-430-131: `/learn` with `medium=memory` degrades to the host's generic remedy text, rather than erroring (Q8)
+**Type:** integration, regression | **CI:** dual
+Per the Step-4 Round-1 ruling (Q8): the `/learn` command's `"memory"` medium is explicitly out of scope for v1 — this plugin does not register a `LearnContribution` for it. Invoke `/learn` targeting the memory medium. Assert the host's existing generic fallback remedy text is shown (whatever the host already does when no plugin claims a given `LearnMedium`), and that this does **not** manifest as an unhandled error, crash, or a confusing message implying memory-core is still active.
+**Pass:** graceful, generic remedy text; no error, no stale memory-core-specific wording.
 
 ---
 ## Traceability matrix — inventory items to test cases
@@ -586,5 +836,58 @@ Assert the CI pipeline configuration explicitly parameterizes the integration-la
 6. **Two-agents-same-database misconfiguration (TC-430-086):** should this be a hard startup failure (recommended) or merely a loud warning? Given the severity of the isolation breach this would represent, recommend treating it as a release gate — confirm with I)ruid before implementation.
 7. **Dashboard/webchat outbound capture (TC-430-073):** confirmed out of scope for #430/#748 per Final Design, but should a tracking issue be filed as part of *this* SE run's closure, or left to a future run?
 8. **`/learn` medium `"memory"` (B11):** confirm this is genuinely out of scope, since it wasn't mentioned in any AC — if NOVA relies on `/learn` writing to memory today via memory-core, cutover could silently change `/learn`'s behavior for the memory medium with no test coverage here.
+
+---
+## Step 4, Round 1 amendments (Project Leadership review) — summary
+
+This section supplements, rather than replaces, the Step-3 traceability matrix and decisions above (left intact as the historical record of that round). It documents what changed in response to Leadership's Round-1 review.
+
+### New areas added (gaps R1-R7)
+
+| Area | Name | Gap | Test IDs | Count |
+|---|---|---|---|---|
+| 13 | Tool output contract conformance | R1 | TC-092–TC-102 | 11 |
+| 14 | Fact-judgement correctness and pass-4 write boundary | R3 | TC-103–TC-107 | 5 |
+| 15 | Maintenance idempotency and concurrency safety | R4 | TC-108–TC-112 | 5 |
+| 16 | Credentials and secret handling | R5 | TC-113–TC-118 | 6 |
+| 17 | Latency budget | R6 | TC-119–TC-123 | 5 |
+| 18 | Lifecycle and clean shutdown | R7 | TC-124–TC-127 | 4 |
+| 19 | promptBuilder content fidelity + `/learn` regression guard | R2, Q8 | TC-128–TC-131 | 4 |
+| **Total new** | | | | **40** |
+
+### Existing test cases revised in place (same ID, content updated; marked "REVISED — Step 4 Round 1" or "CONFIRMED unchanged" in the doc)
+
+| TC ID | Area | Driving decision | What changed |
+|---|---|---|---|
+| TC-004 | 1 | Q3 | `publicArtifacts` declared explicitly, empty-list smoke test added |
+| TC-005 | 1 | Q3 | `capabilities.candidates` must be exactly `[]` with no `candidates()` method (A22 deferred) |
+| TC-035 | 4 | Q5 | Mixed-model rows: skip + log integrity warning + `health()` degraded (specific, not either/or) |
+| TC-036 | 4 | Q5 | Embedding-unreachable: degraded/partial result with top-level warning, or explicit failure; never silent full-hybrid |
+| TC-046 | 6 | Q1 | Rewritten as one-time idempotent intent import at cutover, with re-run-is-no-op assertion |
+| TC-053 | 7 | R3 | Merge criterion narrowed to value-equivalence only; cross-references new TC-103 negative case |
+| TC-067 | 9 | Q2 | Confirmed unchanged — framing already correct per Leadership |
+| TC-073 | 9 | Q7 | Updated to require citing I)ruid's filed follow-up issue number once known |
+| TC-086 | 11 | Q6 | Upgraded to a release gate; hard fail-closed requirement; added same-physical-DB detection-robustness sub-case |
+| TC-088 | 12 | Q4 | Downgraded from a hot-reload functional test to a documentation check + restart verification, linked to Area 18 |
+
+### Open questions from Step 3 — resolution status
+
+| # | Step-3 question | Status after Round 1 |
+|---|---|---|
+| 1 | Intent-data continuity across cutover | **Resolved (Q1):** one-time idempotent import; see TC-430-046, with a QA pushback recorded below |
+| 2 | `agent_chat` + `message_sent` unverified | **Deferred intentionally (Q2):** TC-430-067 stays verify-then-fix, implementer settles in Step 5 |
+| 3 | `candidates()`/`publicArtifacts` scope | **Resolved (Q3):** both deferred/empty for v1; see TC-430-004/005 |
+| 4 | Hot-reload support | **Resolved (Q4):** full restart is the v1 model; see TC-430-088 |
+| 5 | Mixed-model fixture rejection mode | **Resolved (Q5):** skip + log + degraded health; see TC-430-035/036 |
+| 6 | Two-agents-same-DB misconfiguration severity | **Resolved (Q6):** hard fail-closed, release gate; see TC-430-086 |
+| 7 | Dashboard/webchat follow-up issue | **In progress (Q7):** I)ruid filing during this run; TC-430-073 needs the issue number once it exists — **not fully closed yet** |
+| 8 | `/learn` memory medium scope | **Resolved (Q8):** out of scope for v1, with an explicit regression test; see TC-430-131 |
+
+### Disagreements / pushback (as requested — not blocking, recorded for the record)
+
+1. **R6 (latency budget) has no pinned numeric target.** TC-430-119/120/121/122/123 are written against "a documented budget" as a placeholder. A latency gate without a number cannot fail CI, only report. **Recommend pinning a concrete p95 figure before Step 5 implementation starts** — either inherited from active-memory's existing documented recall budget (if one exists) or set fresh as a new SLO — rather than discovering the right number informally during implementation. This is the one area where I'd push back on proceeding without a decision, since it's cheap to resolve now and expensive to retrofit a gate after the fact.
+2. **Q1 (intent import) — recommend implementing via the same idempotent-job-ownership mechanism as the maintenance scheduler (Area 15), not an ad hoc migration script.** Not a disagreement with the decision itself, but with leaving the *mechanism* unspecified — "re-running creates no duplicates" is much more reliably true if it's structurally the same pattern as the already-required maintenance-job idempotency, rather than a one-off script relying on implementer discipline. Also flagged a genuine open sub-question: intents created in memory-core during a non-instantaneous fleet cutover window would not be captured by a single one-time import — worth a explicit answer before Step 5, not necessarily a blocker.
+3. **Q6 (same-DB hard failure) — agreed with the decision, but the detection mechanism needs to be specified, not assumed.** TC-430-086's revision adds an explicit sub-case for same-physical-database-via-different-config-strings (host aliases, connection pooling, schema-only separation) to close a plausible loophole where naive string-equality detection would miss a real isolation breach. This isn't disagreement with Q6 so much as making sure the test actually enforces what Q6 intends.
+4. **No disagreement with Q2, Q3, Q4, Q5, Q7, Q8 as decided** — each is actionable as stated and has been reflected directly in the relevant test case(s) with no QA-side concerns beyond what's noted above.
 
 ---

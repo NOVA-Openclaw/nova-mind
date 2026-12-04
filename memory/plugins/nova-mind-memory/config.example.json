@@ -22,6 +22,9 @@
             "entity_fact": 1.0,
             "episodic": 0.5
           },
+          "maintenance": {
+            "promoteLessons": false
+          },
           "embedding": {
             "model": "snowflake-arctic-embed2"
           }

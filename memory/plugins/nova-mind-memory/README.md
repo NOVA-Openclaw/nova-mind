@@ -92,6 +92,7 @@ are constants).
 | `memory_type_priorities` | Per-type ranking weights multiplied into hybrid relevance. Omitted types rank at the documented default **1.0** — never excluded (TC-430-043). |
 | `dreaming` | Maintenance settings. `enabled` must be `false` in the deployed config (see above); `frequency` configures the plugin's own maintenance job (lands with C8). |
 | `embedding` | `model` accepts only `snowflake-arctic-embed2` (single model, no fallback — AC1); `apiKey` is a declared secret input. |
+| `maintenance` | Pass-4 settings. `promoteLessons` defaults **false**: lesson creation from pass-3 reflection themes is opt-in (I)ruid ruling 2026-11-12 — merge, weight by count, fewer and better). Fact **metadata** promotion (durability, `last_confirmed_at` — never confidence, never content) runs regardless of the flag. |
 
 Wrong-typed values are rejected at load time with actionable errors, both by
 the manifest schema (host gate) and the plugin's own normalizer (TC-430-079).

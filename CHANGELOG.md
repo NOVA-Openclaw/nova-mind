@@ -1,5 +1,20 @@
 # Changelog
 
+### nova-mind-memory: pass-4 lesson creation is OPT-IN — maintenance.promoteLessons, default false (review adjustment 1, nova-mind#430)
+
+Pass 3 is a deterministic keyword-co-occurrence v1; its themes
+auto-creating lessons rows was exactly the "lessons filed too fast and
+too many" failure I)ruid ruled against (2026-11-12: merge, weight by
+count, fewer and better). Lesson creation/merging now sits behind
+`maintenance.promoteLessons` (default false) — with the flag off, pass 4
+touches the lessons table not at all, not even a read; fact METADATA
+promotion (durability, last_confirmed_at — never confidence, never
+content) runs regardless. Config schema (openclaw.plugin.json),
+config.example.json, README keys table and the config normalizer in the
+same commit. Tests cover both flag states (unit: default emits zero
+lessons SQL incl. the fetch; live: flag-off run leaves count AND
+reinforced state byte-identical).
+
 ### nova-mind-memory: SQLite fixtures build from the host's canonical schema (C8 re-verify follow-up, nova-mind#430)
 
 Every remaining hand-written SQLite DDL block in the suites is replaced by

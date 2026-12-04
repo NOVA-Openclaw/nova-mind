@@ -79,7 +79,13 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       lessons: [],
       emitted,
     });
-    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+    const result = await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      // promoteLessons: true — the opt-in flag (review directive: lesson
+      // creation is OFF by default); the default-off test is below.
+      promoteLessons: true,
+    });
 
     // Detail line: two fact rows promoted (the fake UPDATE rowCount=2),
     // one lesson created, zero merged.
@@ -117,7 +123,11 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       lessons: [],
       emitted,
     });
-    await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+    await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      promoteLessons: true, // exercise every write path incl. lessons
+    });
 
     expect(emitted.some((t) => t.includes("INSERT INTO entity_facts"))).toBe(false);
     expect(emitted.some((t) => t.includes("INSERT INTO entity_facts"))).toBe(false);
@@ -144,7 +154,11 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       lessons: [{ id: 7, lesson }],
       emitted,
     });
-    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
+    const result = await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      promoteLessons: true, // merging is lessons work — flag on
+    });
 
     expect(result).toBe("promoted 2 fact-metadata, lessons created 0 merged 1");
     expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
@@ -164,13 +178,43 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       lessons: [],
       emitted,
     });
-    const result = await runPromotePass({ registry: makeRegistry(pool), agentId: "nova" });
-    // The threshold query filters recurrence_count >= 2 BEFORE any write,
-    // so a recurrence-1 reflection reaches no write path at all.
+    const result = await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      promoteLessons: true,
+    });
+    // The threshold filter (SQL + code) drops recurrence-1 BEFORE the
+    // flag check even fires: no write path at all.
     expect(result).toBe("promoted 0 fact-metadata, lessons created 0 merged 0");
     expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
     expect(emitted.some((t) => t.includes("UPDATE entity_facts"))).toBe(false);
     expect(PROMOTION_MIN_RECURRENCE).toBe(2);
+  });
+
+  it("maintenance.promoteLessons DEFAULT OFF: no lessons SQL emitted; fact metadata promotion still runs", async () => {
+    const emitted: string[] = [];
+    const pool = makePromotePool({
+      reflections: [
+        {
+          theme: "telescope",
+          keywords: '["telescope"]',
+          source_fact_ids: "[1]",
+          recurrence_count: 3,
+        },
+      ],
+      lessons: [],
+      emitted,
+    });
+    const result = await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      // promoteLessons OMITTED: the default (false) must apply.
+    });
+    // Metadata promotion ran (the UPDATE entity_facts is emitted)...
+    expect(emitted.some((t) => t.includes("UPDATE entity_facts"))).toBe(true);
+    // ...but zero lessons SQL of any kind — no INSERT, no UPDATE.
+    expect(emitted.some((t) => t.includes("lessons"))).toBe(false);
+    expect(result).toBe("promoted 2 fact-metadata, lessons created 0 merged 0");
   });
 
   it("TC-430-108 (unit): pass 3 skips themes already reflected inside the dedupe window", async () => {

@@ -334,8 +334,17 @@ export async function runPromotePass(params: {
   registry: AgentDbRegistry;
   agentId: string;
   batchLimit?: number;
+  /**
+   * LESSON CREATION IS OPT-IN (default false): pass 3's themes auto-creating
+   * lessons is the "filed too fast and too many" failure I)ruid ruled
+   * against (2026-11-12). The config flag maintenance.promoteLessons
+   * (config.example.json/README) turns it on; fact METADATA promotion
+   * stays on regardless.
+   */
+  promoteLessons?: boolean;
 }): Promise<string> {
   const limit = params.batchLimit ?? MAINTENANCE_BATCH_LIMIT;
+  const promoteLessons = params.promoteLessons ?? false;
 
   // Corpus: recent reflections for this agent that clear the promotion
   // threshold (deterministic — recurrence_count is pass 3's count).
@@ -363,15 +372,22 @@ export async function runPromotePass(params: {
   );
 
   // Existing lessons for the dedupe (fetch-and-compare in JS: the
-  // normalization is deterministic but non-trivial in SQL).
-  const lessons = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
-    const result = await pool.query(`SELECT id, lesson FROM lessons ORDER BY id LIMIT $1`, [limit]);
-    return (result.rows ?? []).map((row) => ({
-      id: Number(row.id),
-      lesson: String(row.lesson),
-      normalized: normalizeFactValue(String(row.lesson)),
-    }));
-  });
+  // normalization is deterministic but non-trivial in SQL).  ONLY behind
+  // promoteLessons — with the flag off (the default) pass 4 touches the
+  // lessons table not at all, not even a read.
+  const lessons = promoteLessons
+    ? await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        const result = await pool.query(
+          `SELECT id, lesson FROM lessons ORDER BY id LIMIT $1`,
+          [limit]
+        );
+        return (result.rows ?? []).map((row) => ({
+          id: Number(row.id),
+          lesson: String(row.lesson),
+          normalized: normalizeFactValue(String(row.lesson)),
+        }));
+      })
+    : [];
 
   let promotedFacts = 0;
   let createdLessons = 0;
@@ -412,9 +428,11 @@ export async function runPromotePass(params: {
       promotedFacts += Number(updated);
     }
 
-    // (b) Lesson promotion, deduped by normalized text: merge into the
-    // existing lesson (weight = reinforced_at + bounded confidence)
-    // instead of inserting a near-duplicate (TC-430-108).
+    // (b) Lesson promotion — ONLY behind maintenance.promoteLessons
+    // (default false; the review directive). Deduped by normalized text:
+    // merge into the existing lesson by weight (reinforced_at) instead
+    // of inserting a near-duplicate (TC-430-108).
+    if (!promoteLessons) continue;
     const lesson = lessonTextForTheme(
       reflection.theme,
       reflection.keywords,

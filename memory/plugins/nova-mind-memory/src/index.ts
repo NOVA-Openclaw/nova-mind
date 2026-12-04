@@ -254,7 +254,14 @@ export default function register(api: PluginApi): void {
             // Pass 4 (C9b): promotion — metadata-only adjustments on
             // EXISTING facts + lessons creation; NEVER new entity_facts
             // and NEVER a value mutation (TC-430-106/107).
-            promote: () => runPromotePass({ registry, agentId }),
+            // promoteLessons defaults false in config (pass-4 lesson
+            // creation is opt-in; metadata promotion always runs).
+            promote: () =>
+              runPromotePass({
+                registry,
+                agentId,
+                promoteLessons: config.maintenance.promoteLessons,
+              }),
           },
         },
       });

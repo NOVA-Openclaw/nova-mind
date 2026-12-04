@@ -191,7 +191,13 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       await runReflectPass({ registry, agentId: "nova", cycleId: "cycle-A" });
       const before = await factSnapshot(pool);
 
-      const detail = await runPromotePass({ registry, agentId: "nova" });
+      // promoteLessons: true — the OPT-IN flag (default false); the
+      // default-off live assertion closes this test.
+      const detail = await runPromotePass({
+        registry,
+        agentId: "nova",
+        promoteLessons: true,
+      });
       expect(detail).toMatch(/promoted \d+ fact-metadata/);
       expect(detail).toMatch(/lessons created 1 merged 0/);
 
@@ -232,6 +238,60 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       // key/value pairs, byte-identical (metadata is NOT in the snapshot).
       const after = await factSnapshot(pool);
       expect(after).toEqual(before);
+    },
+    60_000
+  );
+
+  it(
+    "maintenance.promoteLessons DEFAULT OFF (live): promote writes no lessons rows; fact metadata promotion still runs",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      // (The earlier flag-on tests left exactly one lesson.)
+      const lessonsBefore = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM lessons`)).rows?.[0]?.n ?? -1
+      );
+      expect(lessonsBefore).toBeGreaterThanOrEqual(1);
+      const reinforcedBefore = Number(
+        (
+          await pool.query(
+            `SELECT count(*)::int AS n FROM lessons WHERE reinforced_at IS NOT NULL`
+          )
+        ).rows?.[0]?.n ?? -1
+      );
+      const themesBefore = Number(
+        (
+          await pool.query(
+            `SELECT count(*)::int AS n FROM nova_reflections WHERE agent_id = 'nova'`
+          )
+        ).rows?.[0]?.n ?? -1
+      );
+
+      // Flag OMITTED: the config default (false) applies.
+      const detail = await runPromotePass({ registry, agentId: "nova" });
+      expect(detail).toMatch(/promoted \d+ fact-metadata/);
+      expect(detail).toMatch(/lessons created 0 merged 0/);
+
+      // Lessons table untouched — count AND reinforced state unchanged
+      // (a merge would bump reinforced_at; the flag-off run must not).
+      const lessonsAfter = Number(
+        (await pool.query(`SELECT count(*)::int AS n FROM lessons`)).rows?.[0]?.n ?? -1
+      );
+      expect(lessonsAfter).toBe(lessonsBefore);
+      const reinforcedAfter = await pool.query(
+        `SELECT count(*)::int AS n FROM lessons WHERE reinforced_at IS NOT NULL`
+      );
+      expect(Number(reinforcedAfter.rows?.[0]?.n ?? 0)).toBe(reinforcedBefore);
+
+      // Reflections untouched by promote either way.
+      const themesAfter = Number(
+        (
+          await pool.query(
+            `SELECT count(*)::int AS n FROM nova_reflections WHERE agent_id = 'nova'`
+          )
+        ).rows?.[0]?.n ?? -1
+      );
+      expect(themesAfter).toBe(themesBefore);
     },
     60_000
   );
@@ -341,7 +401,11 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       });
       expect(reflectDetail).toMatch(/reflected 0 themes/);
       expect(reflectDetail).toMatch(/skipped 1 recently-reflected/);
-      const promoteDetail = await runPromotePass({ registry, agentId: "nova" });
+      const promoteDetail = await runPromotePass({
+        registry,
+        agentId: "nova",
+        promoteLessons: true, // merging is lessons work — flag on
+      });
       expect(promoteDetail).toMatch(/lessons created 0 merged 1/);
 
       // Row counts identical (TC-430-108's pass condition).

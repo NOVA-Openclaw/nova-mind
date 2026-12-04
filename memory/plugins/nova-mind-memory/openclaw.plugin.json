@@ -68,6 +68,14 @@
           "model": { "type": "string", "enum": ["snowflake-arctic-embed2"], "default": "snowflake-arctic-embed2" },
           "apiKey": { "type": "string" }
         }
+      },
+      "maintenance": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Maintenance pass-4 settings. promoteLessons defaults false: lesson creation from pass-3 reflection themes is opt-in (I)ruid ruling 2026-11-12 - merge, weight by count, fewer and better). Fact metadata promotion (durability, last_confirmed_at - never confidence, never content) runs regardless of this flag.",
+        "properties": {
+          "promoteLessons": { "type": "boolean", "default": false, "description": "When true, pass 4 also creates/merges rows in the lessons table from recurring reflection themes. Default false: no lesson content is ever written by maintenance." }
+        }
       }
     }
   },

@@ -42,6 +42,15 @@ export interface NormalizedPluginConfig {
   memoryTypePriorities: Record<string, number>;
   /** Maintenance settings. Deployed config must set enabled=false (ruling A). */
   dreaming: { enabled: boolean; frequency?: string };
+  /**
+   * Maintenance pass-4 settings. promoteLessons defaults FALSE: pass 3 is
+   * a deterministic keyword-co-occurrence v1, and auto-creating lessons
+   * from its themes is exactly the "lessons filed too fast and too
+   * many" failure I)ruid ruled against (2026-11-12: merge, weight by
+   * count, fewer and better). Fact METADATA promotion (durability,
+   * last_confirmed_at — never confidence, never content) stays on.
+   */
+  maintenance: { promoteLessons: boolean };
   /** Embedding settings; model is pinned to snowflake-arctic-embed2. */
   embedding: { model: string; apiKey?: string };
 }
@@ -202,7 +211,13 @@ export function normalizePluginConfig(raw: unknown): NormalizedPluginConfig {
     apiKey: typeof embeddingRaw.apiKey === "string" ? embeddingRaw.apiKey : undefined,
   };
 
-  return { agentDatabases, databaseDefaults, memoryTypePriorities, dreaming, embedding };
+  // ── maintenance: pass-4 lesson creation is OPT-IN (default false) ──
+  const maintenanceRaw = readOptionalRecord(root, "maintenance");
+  const maintenance: NormalizedPluginConfig["maintenance"] = {
+    promoteLessons: readOptionalBoolean(maintenanceRaw, "maintenance", "promoteLessons", false),
+  };
+
+  return { agentDatabases, databaseDefaults, memoryTypePriorities, dreaming, maintenance, embedding };
 }
 
 /**

@@ -102,6 +102,21 @@ export async function readMissedWindow(params: {
     try {
       // ONE bounded SELECT: recent message events in CHANNEL sessions only.
       // created_at is epoch MILLISECONDS (verified on the live store).
+      //
+      // KEY HISTORY (C12b-2 item 5, read-only investigation 2026-12-04):
+      // the join is on session_nodes.current_session_id — a session key's
+      // id CHANGES across rotations, so in principle old-generation events
+      // would stop joining.  Measured on the live store: this CANNOT miss
+      // channel events, because the host's rotation path ARCHIVES the old
+      // generation AND removes its live rows (483 archived sessions, 0 of
+      // them still hold transcript_events; 0 channel-conversation events
+      // orphaned by rotation; 37/37 live channel sessions join).  Channel
+      // keys rotate at most once per archive record (0 channel keys with
+      // >1 archived generation; only 5 agent_chat/main-shaped keys have
+      // multi-generation archives).  DEPENDENCY: if the host ever changes
+      // rotation to KEEP old-generation rows live, this join would
+      // silently drop them — the counts are recorded in
+      // se-runs/1509/c12b2-item4-counts.md (item 5 section).
       const rows = db
         .prepare(
           `SELECT te.event_json AS event_json, sn.session_key AS session_key ` +

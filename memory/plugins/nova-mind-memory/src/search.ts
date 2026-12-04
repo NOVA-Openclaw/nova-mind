@@ -254,8 +254,8 @@ export async function searchMemory(params: {
       `SELECT ` +
         `(SELECT count(*)::int FROM memory_embeddings ` +
         ` WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1) AS n, ` +
-        `(SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') ` +
-        ` FROM (SELECT id FROM memory_embeddings ` +
+        `(SELECT coalesce(string_agg(coalesce(source_id, id::text), ',' ORDER BY id), '') ` +
+        ` FROM (SELECT id, source_id FROM memory_embeddings ` +
         `  WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1 ` +
         `  ORDER BY id LIMIT 5) s) AS sample_ids`,
       [SUPPORTED_EMBEDDING_MODEL]

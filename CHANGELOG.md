@@ -1,5 +1,47 @@
 # Changelog
 
+### nova-mind-memory: live engine verification + verified backfill (nova-mind#430, SE #1509 C5b)
+
+C5b closes the split, plus the four ruling items:
+
+#### Ruling items
+- **Migration 090 rewritten (own commit)**: the backfill now verifies each
+  row's dimension via vector_dims() = 1024 instead of trusting blindly;
+  any other dimensionality stays NULL (unattributed, skipped, counted).
+  Bounded 5000-row batches in a DO loop that COMMITs per batch, rows taken
+  FOR UPDATE SKIP LOCKED — no long-held lock against live ingestion (the
+  2026-10-11 lesson).  Idempotent, re-runnable.  Production distribution
+  (read-only, 2026-12-04): all 119,795 embedded rows are 1024-dim, none
+  NULL, none other — recorded in the migration header.
+- **Agent-wide concurrency restored (item 2)**: the C4b contract change
+  had left the memory_embeddings path unexercised under concurrency;
+  C5b's live suite runs 3 agents x 5 concurrent rounds through the full
+  stack (provider handle -> engine -> real Ollama -> per-agent pools)
+  with zero cross-agent rows.
+- **corpus=sessions is C5c** (announced): serving it from channel_transcripts
+  (keyword always, vector when transcript embeddings exist, audience-scoped)
+  is a separate chunk.
+- **README documents the two v1 behaviour decisions** (conversation
+  audiences read no memory corpus; conversationRecall parsed, admits
+  nothing) as open QA questions.
+
+#### Live coverage (real DDL + real Ollama, throwaway nova_mind_430_c5_*)
+- Migration 090 applied via the psql CLI exactly as deployments do; the
+  verified backfill labels a genuine pre-migration row live.
+- TC-430-034: real client, 1024 dims, single model.  TC-430-035: a
+  foreign-model row (real 1024-dim vector, foreign label) never surfaces,
+  the integrity warning names its source_id, health degrades.
+- TC-430-036: dead embedding endpoint via a temp override config —
+  keyword-only partial results + top-level warning + degraded health.
+- TC-430-040/041: keyword-only and vector-only fixtures (content vs vector
+  deliberately mismatched / no shared stems) both surface.
+- TC-430-084: null-embedding row surfaces via the keyword half.
+- TC-430-092: full hit shape live.  TC-430-042 (live): identical-content
+  rows under two source types flip order with live config weights.
+- TC-430-101 (live): corpus outcomes against the live engine.
+- Guardrails as C3b (pre-sweep + afterAll drop + count=0 + psql proof,
+  statement_timeout, no template/role changes, no production writes).
+
 ### nova-mind-memory: hybrid memory_search engine (nova-mind#430, SE #1509 C5a)
 
 C5 split at the named seam.  C5a: the engine + hermetic unit tests.  C5b

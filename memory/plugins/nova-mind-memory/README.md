@@ -170,16 +170,23 @@ cd nova-mind/memory/plugins/nova-mind-memory
 ./harness/run-host-harness.sh ~/.openclaw/workspace/se-runs/1509/host-122
 ```
 
-Two offline installs plus a build are the full setup (no credentials; the
-only network the plugin clone's install may need is public npm tarballs
-missing from the shared pnpm store — `pnpm store add <pkg>@<ver>` primes
-them once, then everything runs offline):
+Setup is two installs plus a build (no credentials; offline works after
+`npm cache`/the pnpm store is primed — public npm tarballs only):
 
 ```
 cd <host-worktree> && pnpm install --frozen-lockfile --offline
 cd <clone>/memory/plugins/nova-mind-memory
-pnpm install --frozen-lockfile --offline && pnpm run build   # loader prefers dist/
+npm ci --no-audit --no-fund && npm run build   # loader prefers dist/
 ```
+
+Lockfile convention: **package-lock.json is the source of truth** — the
+gateway's plugin installer uses npm (`src/infra/install-package-dir.ts`
+→ `src/infra/npm-command.ts:7,22` resolves the bundled npm CLI), so the
+harness installs with `npm ci`.  pnpm 11 users are supported too:
+`pnpm-workspace.yaml` carries the `allowBuilds`/`onlyBuiltDependencies`
+approval pnpm ≥11 requires (its `[WARN] the "pnpm" field in
+package.json is no longer read` — the pnpm-lock.yaml was removed to
+keep ONE lockfile convention).
 
 The script cds into the host worktree (so its node_modules resolves bare
 workspace specifiers natively), exports `OPENCLAW_HOST_SRC_OVERRIDE` and

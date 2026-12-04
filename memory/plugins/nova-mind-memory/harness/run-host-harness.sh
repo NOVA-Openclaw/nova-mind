@@ -11,7 +11,7 @@
 # Creates NOTHING outside the se-runs tree: the harness state dirs are
 # mkdtemp'd by the tests themselves under ~/.openclaw/workspace/se-runs/
 # 1509/harness/.  The host worktree must already be installed (an offline
-# `pnpm install --frozen-lockfile` inside it is fine) — this script never
+# `npm ci`/`pnpm install` inside it is fine) — this script never
 # installs, never builds the host, and never touches the production
 # checkout.  Fails fast with a clear message on any wrong path.
 set -euo pipefail
@@ -36,7 +36,7 @@ if [ ! -d "$PLUGIN_ROOT/vitest-tests-c12a" ]; then
 fi
 if [ ! -d "$PLUGIN_ROOT/node_modules" ]; then
   echo "[se1509-harness] plugin clone not installed: $PLUGIN_ROOT" >&2
-  echo "  run:  cd $PLUGIN_ROOT && pnpm install --frozen-lockfile --offline" >&2
+  echo "  run:  cd $PLUGIN_ROOT && npm ci --no-audit --no-fund" >&2
   exit 2
 fi
 if [ ! -f "$PLUGIN_ROOT/dist/index.js" ]; then

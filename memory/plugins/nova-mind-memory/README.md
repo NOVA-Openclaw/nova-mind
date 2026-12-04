@@ -170,11 +170,15 @@ cd nova-mind/memory/plugins/nova-mind-memory
 ./harness/run-host-harness.sh ~/.openclaw/workspace/se-runs/1509/host-122
 ```
 
-Two offline installs are the full setup (nothing else, no network):
+Two offline installs plus a build are the full setup (no credentials; the
+only network the plugin clone's install may need is public npm tarballs
+missing from the shared pnpm store — `pnpm store add <pkg>@<ver>` primes
+them once, then everything runs offline):
 
 ```
 cd <host-worktree> && pnpm install --frozen-lockfile --offline
-cd <clone>/memory/plugins/nova-mind-memory && pnpm install --frozen-lockfile --offline
+cd <clone>/memory/plugins/nova-mind-memory
+pnpm install --frozen-lockfile --offline && pnpm run build   # loader prefers dist/
 ```
 
 The script cds into the host worktree (so its node_modules resolves bare

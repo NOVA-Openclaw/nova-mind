@@ -38,6 +38,11 @@ if [ ! -d "$PLUGIN_ROOT/node_modules" ]; then
   echo "  run:  cd $PLUGIN_ROOT && pnpm install --frozen-lockfile --offline" >&2
   exit 2
 fi
+if [ ! -f "$PLUGIN_ROOT/dist/index.js" ]; then
+  echo "[se1509-harness] plugin not built (the loader prefers dist/index.js): $PLUGIN_ROOT" >&2
+  echo "  run:  cd $PLUGIN_ROOT && pnpm run build" >&2
+  exit 2
+fi
 
 # The host source override selects the host tree for BOTH the config's
 # alias generation and the test files' own host imports.

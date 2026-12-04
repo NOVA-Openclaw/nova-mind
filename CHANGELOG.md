@@ -1,5 +1,52 @@
 # Changelog
 
+### nova-mind-memory: C11a — CLI `openclaw memory status|search|index` (nova-mind#430)
+
+api.registerCli wiring (register → registrar(ctx) with the host's
+Commander program; routing per src/cli/command-catalog.ts:661-679 — the
+`["memory"]` path carries pluginRegistry scope memory, so the SLOT
+OWNER serves it; registrar ctx per
+plugin-registration.types.ts:142-156):
+- status: per-agent DB health + counts (parity with memory-core
+  cli-status.runtime.ts:182-191's provider labelling; `--agent`,
+  `--json`; bounded by CLI_AGENT_CAP).
+- search: positional query or --query, --agent, --max-results (capped),
+  --json; hit lines mirror cli-search-output.ts:46-47
+  (`score path:startLine-endLine` + muted snippet); missing query throws
+  memory-core cli.ts:197's message shape.
+- index (DB-backed semantics, stated): re-embeds PENDING nova_flush_notes
+  rows (NULL embedding from an embedding outage) in a bounded batch —
+  tsvector + ivfflat are live Postgres indices; clean report when none
+  pending; embedding outage reported cleanly.
+- NO secrets in ANY output incl. error paths: no DSN/host/password, and
+  per the C3 convention no database NAMES either — agents by id, counts
+  by number.  Intent list output aligned with memory-core's StandingIntent
+  (standing-intents-model.ts:11-27): channelScope/senderScope/
+  creatorSender/sourceSessionId added (triggerEmbedding always null — 091
+  has no embedding column); `origin` stays our extension.
+
+TCs: 017/018 (unit: wiring + output discipline; live on real DDL:
+plugin identity + per-agent health, pgvector-sourced search with
+<type>:<id> paths, never file paths).
+
+### nova-mind-memory: C11b — promptBuilder fidelity + /learn regression (nova-mind#430)
+
+TC-430-128/129/130: the "## Memory Recall" section (capability.ts
+buildPromptSection; host consumer memory-state.ts:271-289
+buildSynchronousMemoryPromptSection) is conditioned on availableTools —
+present with memory_search/memory_get, early-exit [] without them
+(memory-core's buildMemoryPromptSection parity); guidance names exactly
+our two tools (no memory_recall/memory_store/memory_forget), genuinely
+parameterized (toggling a tool changes the text); ZERO memory-core
+file phrasing (no MEMORY.md/USER.md/"Markdown files"/"under memory/"),
+and memory_get guidance describes OUR path-based addressing
+(<source_type>:<id>, TC-430-095), not a markdown line-range excerpt.
+
+TC-430-131 (Q8 ruling): register() registers NO LearnContribution —
+/learn medium=memory degrades to the host's generic remedy text
+(registry-contribution-types.ts:346 LearnMedium, :369-412
+LearnContribution), never an error.
+
 ### nova-mind-memory: C10a — the pre-compaction flush, tools arm (nova-mind#430)
 
 The C2 null stub is replaced by the real MemoryFlushToolsPlan

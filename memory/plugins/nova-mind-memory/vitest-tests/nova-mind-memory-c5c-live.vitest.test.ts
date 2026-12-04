@@ -4,6 +4,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
 
 /**
  * C5c LIVE tests: corpus=sessions served from channel_transcripts against
@@ -52,37 +53,6 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
   return result.rows ?? [];
 }
 
-/** migration-067 channel DDL, sliced at the entity_facts marker (C4b). */
-function channelDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "migrations", "067_channel_sessions_transcripts.sql"),
-    "utf8"
-  );
-  const cut = sql.indexOf("entity_facts:");
-  if (cut < 0) throw new Error("migration 067 marker not found");
-  return sql
-    .slice(0, cut)
-    .split("\n")
-    .filter(
-      (line) =>
-        !line.includes("sender_entity_id") &&
-        !line.includes("idx_channel_transcripts_sender_entity")
-    )
-    .join("\n");
-}
-
-/** memory_embeddings DDL from database/schema.sql (C5b slice). */
-function memoryEmbeddingsDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
-    "utf8"
-  );
-  const start = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings");
-  const end = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings_archive");
-  if (start < 0 || end < 0) throw new Error("memory_embeddings markers not found");
-  return sql.slice(start, end);
-}
-
 beforeAll(async () => {
   adminPool = (await createPool({
     database: "postgres",
@@ -103,8 +73,12 @@ beforeAll(async () => {
   })) as unknown as AgentPoolLike;
   seedPools.push(pool);
 
-  await pool.query(memoryEmbeddingsDdl());
-  await pool.query(channelDdl());
+  // REAL channel + entities + memory_embeddings DDL from
+  // database/schema.sql, applied via psql (the C9b conversion).
+  await applyRealDdl({
+    database: DB_NAME,
+    objects: ["channel_sessions", "channel_transcripts", "entities", "memory_embeddings"],
+  });
   // Migration 090 via the psql CLI — agent-install.sh:1027's exact pattern.
   await execFileAsync("psql", [
     `host=${SOCKET_HOST} dbname=${DB_NAME}`,

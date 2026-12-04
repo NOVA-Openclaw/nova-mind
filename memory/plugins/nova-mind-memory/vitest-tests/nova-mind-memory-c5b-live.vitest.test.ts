@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
 
 /**
  * C5b LIVE tests: the hybrid engine against the REAL memory_embeddings DDL
@@ -67,27 +68,6 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
 /** Real embed through the canonical client + the real local Ollama. */
 async function realEmbed(text: string): Promise<number[]> {
   return embedQuery(text);
-}
-
-/**
- * The REAL memory_embeddings DDL from database/schema.sql, sliced between
- * the table's CREATE and the archive table's CREATE (table + three
- * indexes).  Applied verbatim so schema drift shows up here first — the
- * dc8d81d lesson.
- */
-function memoryEmbeddingsDdl(): string {
-  const sql = readFileSync(
-    // vitest-tests -> plugin -> plugins -> memory -> repo root, then
-    // database/schema.sql (the pinned product schema).
-    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
-    "utf8"
-  );
-  const start = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings");
-  const end = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings_archive");
-  if (start < 0 || end < 0 || end <= start) {
-    throw new Error("memory_embeddings DDL markers not found in schema.sql");
-  }
-  return sql.slice(start, end);
 }
 
 /**
@@ -172,7 +152,9 @@ beforeAll(async () => {
       user: os.userInfo().username,
     })) as unknown as AgentPoolLike;
     seedPools.push(pool);
-    await pool.query(memoryEmbeddingsDdl());
+    // REAL memory_embeddings DDL (table + indexes) from database/schema.sql,
+    // applied via psql — the C9b conversion (no hand-written DDL anywhere).
+    await applyRealDdl({ database: name, objects: ["memory_embeddings"] });
     if (name === DB.nova) {
       // Pre-migration row: no embedding_model column exists yet; the
       // verified backfill must label it after migration 090 runs.

@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import * as os from "os";
-import { readFileSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
 
 /**
  * C6b LIVE tests: memory_get round-trips against the REAL DDL
@@ -49,35 +49,6 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
   return result.rows ?? [];
 }
 
-function channelDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "migrations", "067_channel_sessions_transcripts.sql"),
-    "utf8"
-  );
-  const cut = sql.indexOf("entity_facts:");
-  if (cut < 0) throw new Error("migration 067 marker not found");
-  return sql
-    .slice(0, cut)
-    .split("\n")
-    .filter(
-      (line) =>
-        !line.includes("sender_entity_id") &&
-        !line.includes("idx_channel_transcripts_sender_entity")
-    )
-    .join("\n");
-}
-
-function memoryEmbeddingsDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
-    "utf8"
-  );
-  const start = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings");
-  const end = sql.indexOf("CREATE TABLE IF NOT EXISTS memory_embeddings_archive");
-  if (start < 0 || end < 0) throw new Error("memory_embeddings markers not found");
-  return sql.slice(start, end);
-}
-
 /** Seeded memory rows: distinct contents, shared stem "calibration". */
 const MEMORY_SEED = [
   { source_type: "lesson", source_id: "L-1", content: "calibration of the radio telescope primary mirror" },
@@ -105,8 +76,14 @@ beforeAll(async () => {
   })) as unknown as AgentPoolLike;
   seedPools.push(pool);
 
-  await pool.query(memoryEmbeddingsDdl());
-  await pool.query(channelDdl());
+  // REAL channel + entities + memory_embeddings DDL from database/
+  // schema.sql, extracted programmatically and applied via psql (the
+  // C9b conversion: no hand-written CREATE TABLE, no 067 slice with
+  // hand-dropped sender_entity_id).
+  await applyRealDdl({
+    database: DB_NAME,
+    objects: ["channel_sessions", "channel_transcripts", "entities", "memory_embeddings"],
+  });
   await execFileAsync("psql", [
     `host=${SOCKET_HOST} dbname=${DB_NAME}`,
     "-v",

@@ -4,6 +4,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
 
 /**
  * C9a LIVE tests: passes 2-3 against the REAL DDL — entity_facts +
@@ -48,56 +49,6 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
   return result.rows ?? [];
 }
 
-/** The channel tables DDL (migration 067 slice — the c8c pattern). */
-function channelDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "migrations", "067_channel_sessions_transcripts.sql"),
-    "utf8"
-  );
-  const cut = sql.indexOf("entity_facts:");
-  return sql
-    .slice(0, cut)
-    .split("\n")
-    .filter(
-      (line) =>
-        !line.includes("sender_entity_id") &&
-        !line.includes("idx_channel_transcripts_sender_entity")
-    )
-    .join("\n");
-}
-
-/** Slice the entity_facts + entity_fact_sources + merge_facts DDL from
- * database/schema.sql. */
-function entityFactsDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
-    "utf8"
-  );
-  const start = sql.indexOf("CREATE TABLE IF NOT EXISTS entity_facts (");
-  const end = sql.indexOf("CREATE TABLE IF NOT EXISTS entity_facts_archive");
-  if (start < 0 || end < 0) throw new Error("entity_facts markers not found");
-  let ddl = sql.slice(start, end);
-  // Prepend ALL custom enum types entity_facts references (the schema
-  // slice starts at the CREATE TABLE line, but the table's columns
-  // reference types defined earlier).
-  const typeDefs = [];
-  for (const typeName of ["assertion_intent_enum", "mutability_class_enum"]) {
-    const ts = sql.indexOf(`CREATE TYPE ${typeName}`);
-    if (ts >= 0) {
-      const te = sql.indexOf(");", ts) + 2;
-      typeDefs.push(sql.slice(ts, te));
-    }
-  }
-  ddl = typeDefs.join("\n") + "\n" + ddl;
-  // Add merge_facts from migration 072 (the function body).
-  const mergeSql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "migrations", "072_merge_facts_function.sql"),
-    "utf8"
-  );
-  ddl += "\n" + mergeSql;
-  return ddl;
-}
-
 beforeAll(async () => {
   adminPool = (await createPool({
     database: "postgres",
@@ -118,19 +69,31 @@ beforeAll(async () => {
   })) as unknown as AgentPoolLike;
   seedPools.push(pool);
 
-  // entities FIRST (FK target for entity_facts.entity_id).
-  await pool.query(`CREATE TABLE IF NOT EXISTS entities (id SERIAL PRIMARY KEY, name TEXT)`);
-  // channel tables (FK targets for entity_facts source columns).
-  await pool.query(channelDdl());
-  // Then the entity_facts + merge_facts DDL, then migration 093.
-  await pool.query(entityFactsDdl());
-  await execFileAsync("psql", [
-    `host=${SOCKET_HOST} dbname=${DB_NAME}`,
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-f",
-    join(import.meta.dirname, "..", "database", "migrations", "093_maintenance_passes.sql"),
-  ]);
+  // REAL DDL (the C9b conversion this commit exists for): every
+  // Postgres object this fixture touches — entities (with the REAL
+  // type/CHECK constraints, replacing the former two-column stand-in),
+  // channel tables (sender_entity_id column restored; the 067 slice
+  // dropped it by hand), entity_facts + entity_fact_sources with their
+  // custom enum types — extracted programmatically from
+  // database/schema.sql, plus the real migration files 072 (merge_facts)
+  // and 093 (maintenance passes), all applied via psql like the
+  // installer.  No hand-written CREATE TABLE, no slices, no retyped DDL.
+  await applyRealDdl({
+    database: DB_NAME,
+    host: SOCKET_HOST,
+    objects: [
+      "assertion_intent_enum",
+      "mutability_class_enum",
+      "entities",
+      "channel_sessions",
+      "channel_transcripts",
+      "entity_facts",
+      "entity_fact_sources",
+    ],
+    // 072 lives in the GATEWAY memory migrations (memory/migrations) —
+    // resolved via the repo-root form so the plugin never duplicates it.
+    migrations: ["memory/migrations/072_merge_facts_function.sql", "093_maintenance_passes.sql"],
+  });
 }, 180_000);
 
 afterEach(async () => {
@@ -170,7 +133,9 @@ describe("nova-mind-memory C9a live: passes 2-3 against real DDL", () => {
       const registry = makeRegistry();
       const pool = seedPools[0];
       // Create entity + facts.
-      await pool.query(`INSERT INTO entities (id, name) VALUES (42, 'Test Entity') ON CONFLICT DO NOTHING`);
+      // Disclosure: the REAL entities DDL (schema.sql) requires `type` NOT
+      // NULL with a CHECK — the old two-column stand-in never saw it.
+      await pool.query(`INSERT INTO entities (id, name, type) VALUES (42, 'Test Entity', 'person') ON CONFLICT DO NOTHING`);
       // Value-equivalent pair: "works at Acme Corp" / "Works at Acme Corp."
       await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'employer', 'works at Acme Corp')`);
       const dup = await pool.query(`INSERT INTO entity_facts (entity_id, key, value) VALUES (42, 'employer', 'Works at Acme Corp.') RETURNING id`);
@@ -182,7 +147,7 @@ describe("nova-mind-memory C9a live: passes 2-3 against real DDL", () => {
       await pool.query(`INSERT INTO entity_fact_sources (fact_id, source_entity_id, source_citation) VALUES ((SELECT id FROM entity_facts WHERE key='employer' AND value='works at Acme Corp'), 42, 'source A')`);
       // Use a SECOND entity (id 43) as the second source so both source
       // pointers are distinct (entity_fact_sources FK to entities).
-      await pool.query(`INSERT INTO entities (id, name) VALUES (43, 'Second Entity') ON CONFLICT DO NOTHING`);
+      await pool.query(`INSERT INTO entities (id, name, type) VALUES (43, 'Second Entity', 'person') ON CONFLICT DO NOTHING`);
       await pool.query(`INSERT INTO entity_fact_sources (fact_id, source_entity_id, source_citation) VALUES ($1, 43, 'source B')`, [dupId]);
 
       const result = await runDedupePass({ registry, agentId: "nova" });

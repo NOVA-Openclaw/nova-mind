@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { applyRealDdl } from "./helpers/real-ddl.js";
 
 /**
  * C8c LIVE tests: the maintenance scheduler, sweep, and durable state
@@ -63,23 +64,6 @@ async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
   return result.rows ?? [];
 }
 
-function channelDdl(): string {
-  const sql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "migrations", "067_channel_sessions_transcripts.sql"),
-    "utf8"
-  );
-  const cut = sql.indexOf("entity_facts:");
-  return sql
-    .slice(0, cut)
-    .split("\n")
-    .filter(
-      (line) =>
-        !line.includes("sender_entity_id") &&
-        !line.includes("idx_channel_transcripts_sender_entity")
-    )
-    .join("\n");
-}
-
 beforeAll(async () => {
   adminPool = (await createPool({
     database: "postgres",
@@ -100,36 +84,23 @@ beforeAll(async () => {
   })) as unknown as AgentPoolLike;
   seedPools.push(pool);
 
-  // Channel tables (migration 067 DDL) + migration 091 (intents) + 092
-  // (durable state) via psql, exactly as the installer does.
-  await pool.query(channelDdl());
-  for (const migration of ["091_nova_intents.sql", "092_maintenance_state.sql"]) {
-    await execFileAsync("psql", [
-      `host=${SOCKET_HOST} dbname=${DB_NAME}`,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-f",
-      join(import.meta.dirname, "..", "database", "migrations", migration),
-    ]);
-  }
-  // extraction_failures from the REAL schema DDL (the C8 fix lesson:
-  // the hand-written fixture missed the CHECK constraint that the
-  // sweep-enqueued reason violated).  Slice from database/schema.sql.
-  const schemaSql = readFileSync(
-    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
-    "utf8"
-  );
-  const efStart = schemaSql.indexOf("CREATE TABLE IF NOT EXISTS extraction_failures (");
-  const efEnd = schemaSql.indexOf(");", efStart) + 2;
-  await pool.query(schemaSql.slice(efStart, efEnd));
-  // Migration 094: the dedicated sweep queue.
-  await execFileAsync("psql", [
-    `host=${SOCKET_HOST} dbname=${DB_NAME}`,
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-f",
-    join(import.meta.dirname, "..", "database", "migrations", "094_sweep_extraction_queue.sql"),
-  ]);
+  // REAL DDL (C9b conversion): channel tables, entities (FK target of
+  // channel_transcripts.sender_entity_id — the 067 slice used to DROP
+  // that column by hand), and extraction_failures (carrying the REAL
+  // CHECK constraint the C8 fix loop proved matters) all extracted
+  // programmatically from database/schema.sql, then the real migration
+  // files 091/092/094 — everything applied via psql, exactly as the
+  // installer does.  No hand-written CREATE TABLE anywhere.
+  await applyRealDdl({
+    database: DB_NAME,
+    host: SOCKET_HOST,
+    objects: ["channel_sessions", "channel_transcripts", "entities", "extraction_failures"],
+    migrations: [
+      "091_nova_intents.sql",
+      "092_maintenance_state.sql",
+      "094_sweep_extraction_queue.sql",
+    ],
+  });
 }, 180_000);
 
 afterEach(async () => {

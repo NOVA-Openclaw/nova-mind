@@ -1,5 +1,57 @@
 # Changelog
 
+### memory-extract: outbound capture (#748, SE #1509 C1)
+
+Subscribes memory-extract to the host `message_sent` hook so
+`channel_transcripts` holds **both sides** of every conversation.  Fixes the
+#748 defect where all rows were `role='user'` and answered threads were
+flagged unanswered forever.
+
+#### Added
+- **`message_sent` hook subscription** (`memory/plugins/memory-extract`):
+  successful outbound deliveries (channel-adapter replies and message-tool
+  sends alike) are stored as `role='assistant'` rows on the same
+  `channel_sessions` row the inbound path uses, keyed on the
+  `(session_id, external_message_id)` unique index with `ON CONFLICT DO
+  NOTHING` plus a fallback lookup, so retried deliveries never duplicate.
+- **Outbound-capture counters** (`sent`/`stored`/`deduped`/`sendFailed`/
+  `failed`/`skipped`) exposed via `getOutboundCounters()`; deliberately kept
+  separate from the #716 inbound summary/shutdown lines so existing log
+  consumers see no semantic change.
+- **Handler-level tests for TC-430-065..072**
+  (`vitest-tests/memory-extract-748.vitest.test.ts`), including a stateful
+  fake of the migration-067 unique indexes proving `message_count` sums
+  N inbound + M outbound and that a retried send dedupes.  Full gateway-boot
+  variants land with the C12/C13 dual-run harness.
+
+#### Fixed
+- **`channel_sessions.message_count`** previously never moved off its
+  `DEFAULT 0` (the #748-noted defect).  Both the inbound and outbound upserts
+  now set it to 1 on first insert and increment on conflict; failed sends do
+  not increment (a message the peer never received is not a message).
+- **`chat_type` self-heal**: the inbound upsert re-asserts `chat_type` on
+  conflict, so a row first created by an outbound send (which cannot know
+  group-ness and defaults to `direct`) is corrected by the next inbound
+  message.
+
+#### Security / invariants
+- **Outbound content is never fed to the extractor** (#748 item 3): the
+  storage handler touches only storage SQL — it never spawns the Python
+  pipeline and never reads the API key.  Asserted by test.
+- **Failed sends (`success:false`) never become assistant rows** — the
+  gate-check must not read a thread as answered when nothing was delivered.
+  They are captured as `extraction_failures` rows with reason
+  `outbound_send_failed` (content + error retained).
+
+#### Known limitations (tracked)
+- `agent_chat` replies (via the `agent_chat_send` tool) bypass the host
+  delivery core and fire no `message_sent`; follow-up: **#848**.
+- Dashboard/webchat replies fire no hook; follow-up: **#847** (unchanged).
+- Outbound rows attach to the channel-level session row (the sent context
+  carries no threadId); thread-scoped inbound rows are unaffected.
+- #748 backfill of past assistant turns is **not** included here; it is a
+  separate follow-up once capture has soaked.
+
 ### Batch: d100-weights-803 (Issue #803)
 
 SE Run #1481. Adds per-slot weights to the D100 motivation table and rewrites

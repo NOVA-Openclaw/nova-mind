@@ -6,6 +6,9 @@
  *   * captures `api.logger` at registration time (#716)
  *   * subscribes to `message_received` and maps sender fields from the
  *     host-provided event/context (#708)
+ *   * subscribes to `message_sent` and stores outbound replies as
+ *     role='assistant' channel_transcripts rows (#748) — never fed to
+ *     the extractor
  *   * emits the #716 startup/shutdown lifecycle lines from
  *     `gateway_start`/`gateway_stop`
  *
@@ -15,6 +18,7 @@
 
 import {
   handleMessageReceived,
+  handleMessageSent,
   setModuleLogger,
   emitShutdown,
   emitStartupInfo,
@@ -55,6 +59,35 @@ interface PluginMessageContext {
   senderId?: string;
 }
 
+/**
+ * Host contract for the `message_sent` observation hook
+ * (src/plugins/hook-message.types.ts: PluginHookMessageSentEvent).
+ * `to` is the native reply target (channel/DM id) and equals the
+ * conversationId the inbound path keys channel_sessions on.
+ */
+interface PluginMessageSentEvent {
+  to: string;
+  content: string;
+  success: boolean;
+  messageId?: string;
+  sessionKey?: string;
+  runId?: string;
+  error?: string;
+}
+
+/**
+ * Host contract for the message_sent context
+ * (src/plugins/hook-message.types.ts: PluginHookMessageContext).  Note the
+ * sent context exposes no threadId and no group-ness — see handleMessageSent.
+ */
+interface PluginMessageSentContext {
+  channelId?: string;
+  accountId?: string;
+  conversationId?: string;
+  sessionKey?: string;
+  messageId?: string;
+}
+
 interface PluginGatewayStartEvent {
   port: number;
 }
@@ -71,6 +104,13 @@ interface PluginApi {
     handler: (event: PluginMessageReceivedEvent, ctx: PluginMessageContext) => Promise<void> | void
   ): void;
   on(
+    hook: "message_sent",
+    handler: (
+      event: PluginMessageSentEvent,
+      ctx: PluginMessageSentContext
+    ) => Promise<void> | void
+  ): void;
+  on(
     hook: "gateway_start",
     handler: (event: PluginGatewayStartEvent) => Promise<void> | void
   ): void;
@@ -78,6 +118,37 @@ interface PluginApi {
     hook: "gateway_stop",
     handler: (event: PluginGatewayStopEvent) => Promise<void> | void
   ): void;
+}
+
+/**
+ * Convert the plugin `message_sent` event/context into the outbound event
+ * shape consumed by the shared core's handleMessageSent (#748).  Kept
+ * explicit and exported for the same testability reason as
+ * buildLegacyEvent: the mapping table is the contract seam against the
+ * host's PluginHookMessageSentEvent/PluginHookMessageContext shapes.
+ */
+export function buildOutboundEvent(
+  event: PluginMessageSentEvent,
+  ctx: PluginMessageSentContext
+): any {
+  const sessionKey = ctx?.sessionKey ?? event.sessionKey ?? "";
+  return {
+    type: "message",
+    action: "sent",
+    sessionKey,
+    context: {
+      content: event.content ?? "",
+      to: event.to,
+      success: event.success,
+      error: event.error,
+      // messageId is optional on the event; the context can carry it for
+      // message-tool sends whose platform id lands on the ctx.
+      messageId: event.messageId ?? ctx?.messageId ?? "",
+      channelId: ctx?.channelId,
+      conversationId: ctx?.conversationId,
+      sessionKey,
+    },
+  };
 }
 
 /**
@@ -168,6 +239,15 @@ export default function register(api: PluginApi): void {
     await handleMessageReceived(legacyEvent);
   });
 
+  // Subscribe to outbound deliveries (#748): store role='assistant' rows so
+  // channel_transcripts holds both sides of every conversation.  The
+  // storage handler never invokes the extractor (own statements are not
+  // testimony), so the mapping deliberately carries only delivery facts.
+  api.on("message_sent", async (event, ctx) => {
+    const outboundEvent = buildOutboundEvent(event, ctx);
+    await handleMessageSent(outboundEvent);
+  });
+
   // Startup line: idempotent guard inside emitStartupInfo() ensures it
   // fires exactly once even if both register() and gateway_start run.
   api.on("gateway_start", async () => {
@@ -184,6 +264,8 @@ export default function register(api: PluginApi): void {
 // from one canonical location.
 export {
   handleMessageReceived,
+  handleMessageSent,
+  getOutboundCounters,
   resolveMemoryDatabase,
   peerDbCache,
   resetForTests,

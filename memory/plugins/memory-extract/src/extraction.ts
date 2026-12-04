@@ -46,7 +46,8 @@ const DEFAULT_STALL_CHECK_INTERVAL_MS = 60 * 1000;
 const DEFAULT_DB_UNRESOLVED_RATE_LIMIT_MS = 10 * 60 * 1000;
 
 // Hardcoded version identifier; tests assert its presence in the startup line.
-const PLUGIN_VERSION = "1.0.0-716";
+// 1.0.0-748: outbound message_sent capture (#748) + message_count fix.
+const PLUGIN_VERSION = "1.0.0-748";
 
 // ── Module-level state (reset exported for isolate:false test runs) ──
 let moduleLogger: PluginLogger | null = null;
@@ -81,6 +82,30 @@ let lastSuccessfulStoreAt: number | null = null;
 let lastStallWarnedAt = 0;
 let stallStartAt: number | null = null;
 let lastDbUnresolvedLoggedAt = 0;
+
+// ── Outbound-capture counters (#748) ──
+// Deliberately separate from Counters above: the #716 summary and shutdown
+// log lines (and their tests) define received/extracted/stored/skipped/failed
+// as INBOUND extraction metrics.  Folding outbound stores into `stored` would
+// silently change the meaning of those lines for every existing consumer, so
+// outbound activity gets its own counters and its own getter.
+interface OutboundCounters {
+  sent: number;
+  stored: number;
+  deduped: number;
+  sendFailed: number;
+  failed: number;
+  skipped: number;
+}
+
+const outboundCounters: OutboundCounters = {
+  sent: 0,
+  stored: 0,
+  deduped: 0,
+  sendFailed: 0,
+  failed: 0,
+  skipped: 0,
+};
 
 let activeConfig = {
   summaryIntervalMs: DEFAULT_SUMMARY_INTERVAL_MS,
@@ -213,6 +238,12 @@ function resetCounters(): void {
   summaryCounters.stored = 0;
   summaryCounters.skipped = 0;
   summaryCounters.failed = 0;
+  outboundCounters.sent = 0;
+  outboundCounters.stored = 0;
+  outboundCounters.deduped = 0;
+  outboundCounters.sendFailed = 0;
+  outboundCounters.failed = 0;
+  outboundCounters.skipped = 0;
   lastSuccessfulStoreAt = null;
 }
 
@@ -837,6 +868,12 @@ export async function handleMessageReceived(event: any): Promise<void> {
             : `'${externalThreadId.replace(/'/g, "''")}'`;
 
         if (externalMessageId || rawBody.length > 0) {
+          // message_count: 1 on first insert (a fresh row has received exactly
+          // this one message), +1 on every conflict update (#748 defect fix:
+          // the column previously never moved off its DEFAULT 0).  chat_type
+          // is re-asserted on conflict so a row first created by an outbound
+          // send (which cannot know group-ness and defaults to 'direct') is
+          // self-healed to the correct type by the next inbound message.
           const sessArgs = [
             memoryDatabase,
             "-t",
@@ -846,7 +883,11 @@ export async function handleMessageReceived(event: any): Promise<void> {
               (externalThreadId !== null ? ", external_thread_id" : "") +
               (groupSubject ? ", group_subject, title" : "") +
               (groupSpace ? ", group_space_id" : "") +
-              `, last_message_at) VALUES (` +
+              // message_count sits before last_message_at so last_message_at
+              // remains the final VALUES column — TC-708-002's regex asserts
+              // that position and this change must not alter existing #708
+              // behaviour contracts.
+              `, message_count, last_message_at) VALUES (` +
               `'${sessionKey.replace(/'/g, "''")}', 'main', ` +
               `'${provider.replace(/'/g, "''")}', ` +
               `'${externalChatId.replace(/'/g, "''")}', ` +
@@ -861,7 +902,7 @@ export async function handleMessageReceived(event: any): Promise<void> {
               (groupSpace
                 ? `, '${groupSpace.replace(/'/g, "''")}' `
                 : "") +
-              `, '${messageTimestamp}') ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET updated_at = NOW(), last_message_at = '${messageTimestamp}' RETURNING id;`,
+              `, 1, '${messageTimestamp}') ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET updated_at = NOW(), last_message_at = '${messageTimestamp}', chat_type = '${chatType}', message_count = channel_sessions.message_count + 1 RETURNING id;`,
           ];
 
           const { stdout: sessOut } = await psqlExec(sessArgs).catch((err) =>
@@ -1095,6 +1136,184 @@ export async function handleMessageReceived(event: any): Promise<void> {
   }
 }
 
+// ── Outbound capture (#748) ──────────────────────────────────────────────
+
+/**
+ * Store one outbound delivery as a role='assistant' channel_transcripts row
+ * on the same channel_sessions row the inbound path uses (#748).
+ *
+ * WHY this exists: memory-extract previously subscribed only to
+ * message_received, so every channel_transcripts row was role='user' and
+ * downstream consumers (proactive-gate-check _session_tail_flags) read every
+ * answered thread as unanswered forever.
+ *
+ * Contract notes (host: src/infra/outbound/message-sent-hook.ts,
+ * src/plugins/hook-message.types.ts):
+ *   * message_sent is observation-only and fires per delivered payload, for
+ *     channel-adapter replies AND message-tool sends, with success + error.
+ *   * The sent context carries no threadId (PluginHookMessageContext), so
+ *     outbound rows attach to the channel-level session row; thread-scoped
+ *     inbound rows are unaffected (known limitation, C1 report).
+ *   * The sent context carries no group-ness, so a row first created here
+ *     defaults chat_type='direct'; the inbound upsert re-asserts chat_type on
+ *     its next conflict update, so the label is self-healing.
+ *
+ * Invariants:
+ *   * Outbound content is NEVER fed to the Python extractor (#748 item 3:
+ *     the agent's own statements are not testimony).  This handler touches
+ *     only storage SQL — it never spawns and never reads the API key.
+ *   * A failed send (success=false) never becomes an assistant row: the
+ *     gate-check must not read a thread as answered when nothing was
+ *     delivered.  It is captured as an extraction_failures trace instead.
+ *   * message_count is incremented only for successfully stored sends (a
+ *     failed send is not a message the peer received).
+ */
+export async function handleMessageSent(event: any): Promise<void> {
+  try {
+    const ctx = (event?.context ?? {}) as Record<string, any>;
+    const sessionKey = String(ctx.sessionKey ?? event.sessionKey ?? "");
+    const content = String(ctx.content ?? "");
+    const success = ctx.success !== false;
+
+    outboundCounters.sent++;
+
+    // Delivery hooks also fire for media-only/empty-text payloads; nothing to
+    // store, and advancing message_count for them would inflate the count.
+    if (!content || content.trim().length === 0) {
+      logDebug("[memory-extract] Skipping empty outbound message");
+      outboundCounters.skipped++;
+      return;
+    }
+
+    let memoryDatabase: string;
+    try {
+      memoryDatabase = await resolveMemoryDatabase(sessionKey);
+    } catch (dbErr) {
+      logFailure("outbound_db_unresolved", sessionKey);
+      outboundCounters.failed++;
+      return;
+    }
+
+    const messageTimestamp = new Date().toISOString();
+
+    // Host contract: channelId is the provider id (e.g. "discord"); `to` is
+    // the native reply target (channel id / DM id) and equals the
+    // conversationId the inbound path keys channel_sessions on.
+    const provider = String(ctx.channelId ?? "openclaw");
+    const externalChatId = String(
+      ctx.to ?? ctx.conversationId ?? sessionKey ?? "unknown"
+    );
+    // messageId is optional on the hook; derive a stable fallback so the
+    // (session_id, external_message_id) unique index still dedupes retries.
+    const externalMessageId =
+      String(ctx.messageId ?? "") || `${messageTimestamp}_out`;
+    const agentName = parseAgentFromSessionKey(sessionKey) ?? "main";
+
+    if (!success) {
+      // Captured-but-distinct (#748 / TC-430-068): extraction_failures keeps
+      // the event observable (content + error) without an assistant row that
+      // would satisfy the gate-check's answered condition.
+      await insertExtractionFailure({
+        channelTranscriptId: "",
+        sessionKey,
+        senderName: agentName,
+        senderId: "",
+        content,
+        stderrTail: String(ctx.error ?? "send failed"),
+        stdoutTail: "",
+        exitCode: null,
+        failureReason: "outbound_send_failed",
+      });
+      outboundCounters.sendFailed++;
+      return;
+    }
+
+    const sessionKeyEsc = sessionKey.replace(/'/g, "''");
+    const providerEsc = provider.replace(/'/g, "''");
+    const chatIdEsc = externalChatId.replace(/'/g, "''");
+    const msgIdEsc = externalMessageId.replace(/'/g, "''");
+    const contentSnippet = content.substring(0, 65535).replace(/'/g, "''");
+
+    const sessArgs = [
+      memoryDatabase,
+      "-t",
+      "-A",
+      "-c",
+      `INSERT INTO channel_sessions (session_key, agent_id, provider, external_chat_id, chat_type, message_count, last_message_at) VALUES (` +
+        `'${sessionKeyEsc}', 'main', '${providerEsc}', '${chatIdEsc}', 'direct', 1, '${messageTimestamp}') ` +
+        `ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET ` +
+        `updated_at = NOW(), last_message_at = '${messageTimestamp}', ` +
+        `message_count = channel_sessions.message_count + 1 RETURNING id;`,
+    ];
+
+    const { stdout: sessOut } = await psqlExec(sessArgs).catch((err) =>
+      logPsqlError("outbound-session-upsert", err)
+    );
+    const sessionId = (sessOut.match(/^(\d+)/m) ?? [])[1] ?? "";
+    if (!sessionId) {
+      logFailure("outbound_session_unresolved", sessionKey, `provider=${provider}`);
+      outboundCounters.failed++;
+      return;
+    }
+
+    const txArgs = [
+      memoryDatabase,
+      "-t",
+      "-A",
+      "-c",
+      `INSERT INTO channel_transcripts (session_id, external_message_id, timestamp, role, content` +
+        `, sender_name) VALUES (` +
+        `${sessionId}, '${msgIdEsc}', '${messageTimestamp}', 'assistant', '${contentSnippet}'` +
+        `, '${agentName.replace(/'/g, "''")}') ` +
+        `ON CONFLICT (session_id, external_message_id) DO NOTHING RETURNING id;`,
+    ];
+
+    const { stdout: txOut } = await psqlExec(txArgs).catch((err) =>
+      logPsqlError("outbound-transcript-upsert", err)
+    );
+    let storedId = (txOut.match(/^(\d+)/m) ?? [])[1] ?? "";
+
+    if (!storedId) {
+      // Dedupe path (TC-430-069/070): a retried delivery of the same messageId
+      // hits the unique index and RETURNING yields nothing.  Resolve the
+      // existing row so the event counts as observed-without-duplicating.
+      const lookupArgs = [
+        memoryDatabase,
+        "-t",
+        "-A",
+        "-c",
+        `SELECT id FROM channel_transcripts WHERE session_id = ${sessionId} AND external_message_id = '${msgIdEsc}' LIMIT 1;`,
+      ];
+      const { stdout: lookupOut } = await psqlExec(lookupArgs).catch((err) =>
+        logPsqlError("outbound-transcript-lookup", err)
+      );
+      storedId = (lookupOut.match(/^(\d+)/m) ?? [])[1] ?? "";
+    }
+
+    if (storedId) {
+      // The row is either new or already present from a prior delivery of the
+      // same message; distinguish the two so ops can see dedupe working.
+      if (txOut.match(/^(\d+)/m)) {
+        outboundCounters.stored++;
+      } else {
+        outboundCounters.deduped++;
+      }
+      logDebug(`[memory-extract] Outbound row present transcriptId=${storedId}`);
+    } else {
+      logFailure("outbound_store_failed", sessionKey);
+      outboundCounters.failed++;
+    }
+  } catch (handlerErr) {
+    // Observation hooks must never throw back into the host delivery path.
+    logError(
+      `[memory-extract] Outbound handler error error=${
+        (handlerErr as Error).message
+      }`
+    );
+    outboundCounters.failed++;
+  }
+}
+
 // ── Lifecycle helpers ──
 function startLifecycleTimers(): void {
   if (summaryTimer) {
@@ -1201,6 +1420,11 @@ export async function handleMessage(event: any): Promise<void> {
 // ── Test helpers ──
 export function getSessionCounters(): Readonly<Counters> {
   return { ...sessionCounters };
+}
+
+/** Read-only view of the #748 outbound-capture counters (see OutboundCounters). */
+export function getOutboundCounters(): Readonly<OutboundCounters> {
+  return { ...outboundCounters };
 }
 
 export function getSummaryCounters(): Readonly<Counters> {

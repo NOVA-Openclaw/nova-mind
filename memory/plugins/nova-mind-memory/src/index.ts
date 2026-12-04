@@ -28,6 +28,16 @@ import type { PluginApi } from "./plugin-types.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
 import { AgentDbRegistry } from "./agent-db.js";
+import {
+  createIntent,
+  listIntents,
+  cancelIntent,
+  fireIntents,
+  importMemoryCoreIntents,
+  INTENT_PARAMETERS,
+  type IntentTurnContext,
+} from "./intents.js";
+import { resolveAgentIdFromSessionKey } from "./agent-db.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -97,6 +107,120 @@ export default function register(api: PluginApi): void {
       createMemoryGetTool({ registry, ctx: ctx as Record<string, unknown> }),
     { names: ["memory_get"] }
   );
+
+  // ── The intent tool (C7, Judge ruling D): memory-core's schema and
+  //    semantics, persisted in the per-agent DB. ──
+  api.registerTool((ctx) => createIntentTool({ registry, ctx: ctx as Record<string, unknown> }), {
+    names: ["intent"],
+  });
+
+  // ── Firing (approved Q3): before_prompt_build mirrors memory-core's
+  //    hook (index.ts:375-412) — eligibility gate, scope/keyword match,
+  //    cooldown/maxFires/expiry gating, exact injection format. ──
+  api.on("before_prompt_build", async (event, ctx) => {
+    const hookCtx = (ctx ?? {}) as Record<string, unknown>;
+    const turn: IntentTurnContext = {
+      agentId: typeof hookCtx.agentId === "string" ? hookCtx.agentId : undefined,
+      sessionKey: typeof hookCtx.sessionKey === "string" ? hookCtx.sessionKey : undefined,
+      sessionId: typeof hookCtx.sessionId === "string" ? hookCtx.sessionId : undefined,
+      trigger: typeof hookCtx.trigger === "string" ? hookCtx.trigger : undefined,
+      messageProvider: typeof hookCtx.messageProvider === "string" ? hookCtx.messageProvider : undefined,
+      channelId: typeof hookCtx.channelId === "string" ? hookCtx.channelId : undefined,
+      chatId: typeof hookCtx.chatId === "string" ? hookCtx.chatId : undefined,
+      conversationId: typeof hookCtx.conversationId === "string" ? hookCtx.conversationId : undefined,
+      accountId: typeof hookCtx.accountId === "string" ? hookCtx.accountId : undefined,
+      senderId: typeof hookCtx.senderId === "string" ? hookCtx.senderId : undefined,
+    };
+    const promptText = String((event as { prompt?: unknown })?.prompt ?? "");
+    try {
+      const injected = await fireIntents({ registry, ctx: turn, promptText });
+      return injected ? { prependContext: injected } : undefined;
+    } catch (err) {
+      api.logger.warn?.(
+        `nova-mind-memory: intent firing failed: ${String((err as Error).message).slice(0, 160)}`
+      );
+      return undefined;
+    }
+  });
+
+  // ── Every-boot idempotent import (TC-430-046) from memory-core's
+  //    per-agent store, fire-and-forget: a missing store or read error
+  //    is recorded and skipped, never blocks the boot. ──
+  for (const agentId of Object.keys(config.agentDatabases)) {
+    void importMemoryCoreIntents({
+      registry,
+      agentId,
+      logger: { warn: (m) => api.logger.warn(m) },
+    }).catch(() => {
+      /* status already recorded by the importer */
+    });
+  }
+}
+
+/**
+ * The intent tool: memory-core's create/list/cancel actions, executed
+ * against the per-agent nova_intents store.  Identity comes from the
+ * host-provided factory ctx, never from caller-supplied params.
+ */
+function createIntentTool(params: {
+  registry: AgentDbRegistry;
+  ctx: Record<string, unknown>;
+}): {
+  name: string;
+  label: string;
+  description: string;
+  parameters: unknown;
+  execute: (id: string, raw: unknown) => Promise<unknown>;
+} {
+  const ctx = params.ctx ?? {};
+  const agentId =
+    (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
+    resolveAgentIdFromSessionKey(typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined) ??
+    "main";
+  const turn: IntentTurnContext = {
+    agentId,
+    sessionKey: typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined,
+    channelId: typeof ctx.channelId === "string" ? ctx.channelId : undefined,
+    chatId: typeof ctx.chatId === "string" ? ctx.chatId : undefined,
+    conversationId: typeof ctx.conversationId === "string" ? ctx.conversationId : undefined,
+    accountId: typeof ctx.accountId === "string" ? ctx.accountId : undefined,
+    senderId: typeof ctx.senderId === "string" ? ctx.senderId : undefined,
+  };
+  return {
+    name: "intent",
+    label: "Standing Intent",
+    description:
+      "Create, list, or explicitly cancel event-conditioned standing intents. " +
+      "A created intent is armed; the system injects the reminder automatically " +
+      "when it triggers. Do not deliver it early or cancel it unless the user " +
+      "asks. Use scheduled tasks for time-based reminders.",
+    parameters: INTENT_PARAMETERS,
+    async execute(_toolCallId, raw) {
+      const input = (raw ?? {}) as Record<string, unknown>;
+      const action = String(input.action ?? "");
+      try {
+        if (action === "create") {
+          return await createIntent({ registry: params.registry, agentId, input, ctx: turn });
+        }
+        if (action === "list") {
+          const status = typeof input.status === "string" ? input.status : undefined;
+          return { intents: await listIntents({ registry: params.registry, agentId, status }) };
+        }
+        if (action === "cancel") {
+          const cancelled = await cancelIntent({
+            registry: params.registry,
+            agentId,
+            id: String(input.id ?? ""),
+          });
+          return cancelled ?? { error: "intent not found or already terminal" };
+        }
+        return { error: `intent: unknown action '${action}' (create, list, cancel)` };
+      } catch (err) {
+        // Tools degrade, never crash the turn.
+        return { error: String((err as Error).message) };
+      }
+    },
+  };
 }
 
 // Re-exports for tests and the C3+ chunks.
@@ -167,6 +291,20 @@ export {
   parseMemoryPath,
   type MemoryGetResult,
 } from "./get.js";
+export {
+  createIntent,
+  listIntents,
+  cancelIntent,
+  fireIntents,
+  importMemoryCoreIntents,
+  isEligibleIntentTurn,
+  encodeChannelScope,
+  encodeSenderScope,
+  resolveMemoryCoreStorePath,
+  INTENT_PARAMETERS,
+  type NovaIntent,
+  type IntentTurnContext,
+} from "./intents.js";
 export {
   renderMemoryRecord,
   renderSessionRecord,

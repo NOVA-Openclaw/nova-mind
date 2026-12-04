@@ -2014,6 +2014,40 @@ COMMENT ON TABLE memory_embeddings IS 'Vector embeddings for semantic memory sea
 COMMENT ON COLUMN memory_embeddings.embedding_model IS 'Embedding model that produced this vector (AC1: single model, no fallback). NULL = unattributed or foreign-dimension; the nova-mind-memory search skips such rows rather than blending models (issue #430, TC-430-035). Seeded by migration 090 (memory/plugins/nova-mind-memory/database/migrations) with a dimension-verified backfill.';
 
 --
+-- Name: nova_intents; Type: TABLE; Schema: -; Owner: -
+-- Standing-intent store for the nova-mind-memory plugin (issue #430,
+-- migration 091). Imported rows key on memory-core's source intent id.
+--
+
+CREATE TABLE IF NOT EXISTS nova_intents (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT 'native',
+    description TEXT NOT NULL,
+    trigger_keywords TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'channel',
+    channel_scope TEXT,
+    sender_scope TEXT,
+    creator_sender TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'armed', 'fired', 'done', 'cancelled', 'expired')),
+    expires_at BIGINT NOT NULL,
+    max_fires INTEGER NOT NULL DEFAULT 3 CHECK (max_fires > 0),
+    fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0),
+    cooldown_seconds INTEGER NOT NULL DEFAULT 86400 CHECK (cooldown_seconds >= 0),
+    last_fired_at BIGINT,
+    created_at BIGINT NOT NULL,
+    source_session_id TEXT,
+    imported_at BIGINT
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_intents_lifecycle
+    ON nova_intents (status, expires_at, last_fired_at);
+
+CREATE INDEX IF NOT EXISTS idx_nova_intents_scope
+    ON nova_intents (status, channel_scope, sender_scope);
+
+COMMENT ON TABLE nova_intents IS 'Standing-intent store for the nova-mind-memory plugin (issue #430). Imported rows key on memory-core''s source intent id for idempotent every-boot import (TC-430-046); native rows use the nmm- prefix.';
+
+--
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
 --
 

@@ -1,5 +1,60 @@
 # Changelog
 
+### nova-mind-memory: intent tool, firing, every-boot import (nova-mind#430, SE #1509 C7a)
+
+#### Preceding named commit
+- **C5-verify LOW finding** (`b0e7e8f`): maxLength bounds on every string
+  tool parameter — memory_search query 2000, memory_get path 200, with
+  derivation comments and a zero-I/O rejection test; C7's intent strings
+  bounded in the same pass (description 2000, id 200, keywords 200 each,
+  at most 20).
+
+#### Added (C7a)
+- **`src/intents.ts`** — the intent tool re-provided with memory-core's
+  EXACT schema (index.ts:36-73) and semantics, persisted per-agent:
+  - create/list/cancel with memory-core defaults (24h cooldown, 3 fires,
+    90-day expiry — model.ts:1-3); native ids `nmm-<uuid>` (collision-free
+    with imports); scope encodings in memory-core's exact wire format
+    (model.ts:74-105).
+  - **Firing (approved Q3)**: before_prompt_build hook with the exact
+    eligibility gate (model.ts:303-315), scope + word-boundary keyword
+    matching, cooldown/maxFires/expiry gating in SQL, and memory-core's
+    exact injection format with the 3/1200 caps (model.ts:284-300).
+    Without this the tool would be inert on cutover.
+  - **Every-boot idempotent import (TC-430-046)**: memory-core's
+    per-agent SQLite store (openclaw-agent-db.paths.ts:35,
+    standing_intents DDL openclaw-agent-schema.sql:768-785) opened
+    READ-ONLY via node:sqlite, keyed on the source intent id with
+    ON CONFLICT DO NOTHING + RETURNING counting; staggered-cutover rows
+    import on later boots with zero duplicates; in-flight job dedupe as
+    the C8 job-ownership precursor.  Store path override for tests; the
+    live store is never touched by tests (policy + fixture rule).
+- **Migration 091** (plugin database/migrations — the installer's
+  auto-apply path): nova_intents table mirroring memory-core's row,
+  additive + idempotent; declared in database/schema.sql (087/090
+  precedent).
+- **node-sqlite.types.d.ts**: minimal ambient declaration (the pinned
+  @types/node 20 lacks node:sqlite typings; Node 24 has the runtime).
+- **TC-430-132..136** added to tests/TEST-CASES-ISSUE-430.md (own commit,
+  marked "added in step 5, pending QA review").
+
+#### Unit coverage (hermetic; C7b live tests follow)
+- TC-430-044/047: create persists armed with memory-core defaults.
+- TC-430-045: schema field/enum/default parity with index.ts:36-73.
+- TC-430-048: per-agent isolation across registries; cancel scoped.
+- TC-430-132..136: exact injection format, eligibility, cooldown/
+  maxFires/expiry, 3/1200 caps, channel/sender scoping.
+- TC-430-046: REAL fixture SQLite (canonical DDL) — boot 1 imports,
+  boot 2 verified no-op, staggered row imports on boot 3, terminal
+  source rows skipped, missing/junk stores warn-and-skip, imported
+  intents fire with their legacy scope encodings.
+- Bounds: oversized description/keywords/keyword-count rejected.
+
+#### Fixture plumbing (disclosed; no assertions edited)
+- c2/c3b FakeApi objects gained the `on(hook, handler)` member that
+  register() now requires (C7's hook subscription) — the fakes predate
+  hooks; no existing assertion changed.
+
 ### nova-mind-memory: memory_get — addressing, deterministic rendering, round-trips (nova-mind#430, SE #1509 C6)
 
 C6 split at the announced seam: C6a engine + hermetic unit tests; C6b live

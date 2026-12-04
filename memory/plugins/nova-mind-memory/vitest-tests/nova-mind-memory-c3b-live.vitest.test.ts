@@ -121,6 +121,9 @@ function makeFakeApi(pluginConfig: Record<string, unknown>) {
         captured.capabilities.push(capability);
       },
       registerTool: () => undefined,
+      // C7 fixture plumbing: register() subscribes to before_prompt_build
+      // now; the hook is captured and never invoked by these tests.
+      on: () => undefined,
     },
     captured,
   };

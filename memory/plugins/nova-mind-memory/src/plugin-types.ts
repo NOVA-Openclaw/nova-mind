@@ -133,7 +133,7 @@ export interface MemoryPluginCapability {
   publicArtifacts: MemoryPublicArtifacts;
 }
 
-/** The plugin registration API surface used by this plugin (C2 subset). */
+/** The plugin registration API surface used by this plugin (C2 subset + C7 hook). */
 export interface PluginApi {
   logger: PluginLogger;
   pluginConfig?: Record<string, unknown>;
@@ -142,4 +142,12 @@ export interface PluginApi {
     create: (ctx: Record<string, unknown>) => AnyAgentTool | null,
     meta: { names: readonly string[] }
   ) => void;
+  /** C7: the before_prompt_build hook (memory-core's firing surface). */
+  on(
+    hook: "before_prompt_build",
+    handler: (
+      event: { prompt?: unknown } & Record<string, unknown>,
+      ctx: Record<string, unknown>
+    ) => Promise<{ prependContext?: string } | undefined | void> | undefined | void
+  ): void;
 }

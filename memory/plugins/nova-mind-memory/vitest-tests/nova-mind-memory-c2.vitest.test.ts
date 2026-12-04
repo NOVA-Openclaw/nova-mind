@@ -81,6 +81,7 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     capabilities: [],
     tools: [],
     logs: { info: [], error: [], debug: [], warn: [] },
+    hooks: {},
   };
   const api: PluginApi = {
     logger: {
@@ -95,6 +96,13 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     },
     registerTool: (_create, meta) => {
       captured.tools.push(meta);
+    },
+    // C7 fixture plumbing: register() now subscribes to
+    // before_prompt_build (intent firing); capture handlers like the
+    // memory-extract suite does.  No assertions depend on this member —
+    // it exists so register() completes.
+    on(hook: string, handler: unknown) {
+      captured.hooks[hook] = handler;
     },
   };
   return { api, captured };

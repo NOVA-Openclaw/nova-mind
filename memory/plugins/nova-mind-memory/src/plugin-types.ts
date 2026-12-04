@@ -137,6 +137,19 @@ export interface MemoryPluginCapability {
 export interface PluginApi {
   logger: PluginLogger;
   pluginConfig?: Record<string, unknown>;
+  /**
+   * C11: the CLI registrar.  The host hands a Commander program
+   * (OpenClawPluginCliContext, src/plugins/plugin-registration.types.ts:142-155);
+   * the `openclaw memory` path routes to the MEMORY SLOT OWNER
+   * (src/cli/command-catalog.ts:661-679 — pluginRegistry scope memory),
+   * which under the deployed config is this plugin.
+   */
+  registerCli: (registrar: (ctx: {
+    program: unknown;
+    config: Record<string, unknown>;
+    workspaceDir?: string;
+    logger: PluginLogger;
+  }) => void | Promise<void>) => void;
   registerMemoryCapability: (capability: MemoryPluginCapability) => void;
   registerTool: (
     create: (ctx: Record<string, unknown>) => AnyAgentTool | null,

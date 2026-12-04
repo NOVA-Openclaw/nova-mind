@@ -328,6 +328,8 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
         },
         registerService: vi.fn(),
         registerCommand: vi.fn(),
+        // C11 fixture plumbing: register() registers the memory CLI.
+        registerCli: vi.fn(),
         on: vi.fn(),
       } as unknown as PluginApi;
       register(api);

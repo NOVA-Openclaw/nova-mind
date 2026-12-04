@@ -480,6 +480,8 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
       registerMemoryCapability: () => undefined,
       registerTool: () => undefined,
       registerCommand: () => undefined,
+      // C11 fixture plumbing: register() registers the memory CLI.
+      registerCli: () => undefined,
       registerService: () => undefined,
       on: (hook: string, handler: any) => { handlers[hook] = handler; },
     };

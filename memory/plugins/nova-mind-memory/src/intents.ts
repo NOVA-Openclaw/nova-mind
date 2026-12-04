@@ -87,12 +87,25 @@ export const INTENT_PARAMETERS = {
 } as const;
 
 /** A listable/firable intent (memory-core's StandingIntent shape). */
+/** The list-output shape, aligned with memory-core's StandingIntent
+ * (extensions/memory-core/src/standing-intents-model.ts:11-27): the
+ * scope-identity fields (triggerEmbedding/channelScope/senderScope/
+ * creatorSender/sourceSessionId) are present so a consumer written
+ * against memory-core's list reads ours unchanged.  `origin` stays our
+ * extension (native vs imported); `triggerEmbedding` is always null —
+ * migration 091 carries no trigger-embedding column (memory-core's
+ * standing_intents does, model.ts:16). */
 export interface NovaIntent {
   id: string;
   origin: "native" | "memory-core";
   description: string;
   triggerKeywords: string[];
+  /** Always null in v1 (no embedding column in 091) — aligned field. */
+  triggerEmbedding: string | null;
   scope: "conversation" | "channel" | "anywhere";
+  channelScope: string | null;
+  senderScope: string | null;
+  creatorSender: string | null;
   status: "pending" | "armed" | "fired" | "done" | "cancelled" | "expired";
   expiresAt: number;
   maxFires: number;
@@ -100,6 +113,7 @@ export interface NovaIntent {
   cooldownSeconds: number;
   lastFiredAt: number | null;
   createdAt: number;
+  sourceSessionId: string | null;
 }
 
 /** Channel identity facts from the host ctx (tool or hook). */
@@ -175,9 +189,19 @@ function rowToIntent(row: Record<string, unknown>): NovaIntent {
     origin: row.origin === "memory-core" ? "memory-core" : "native",
     description: String(row.description ?? ""),
     triggerKeywords: keywords,
+    triggerEmbedding: null, // 091 has no trigger-embedding column (model.ts:16)
     scope: (["conversation", "channel", "anywhere"].includes(String(row.scope))
       ? row.scope
       : "channel") as NovaIntent["scope"],
+    channelScope: row.channel_scope === null || row.channel_scope === undefined
+      ? null
+      : String(row.channel_scope),
+    senderScope: row.sender_scope === null || row.sender_scope === undefined
+      ? null
+      : String(row.sender_scope),
+    creatorSender: row.creator_sender === null || row.creator_sender === undefined
+      ? null
+      : String(row.creator_sender),
     status: String(row.status) as NovaIntent["status"],
     expiresAt: Number(row.expires_at),
     maxFires: Number(row.max_fires),
@@ -185,6 +209,9 @@ function rowToIntent(row: Record<string, unknown>): NovaIntent {
     cooldownSeconds: Number(row.cooldown_seconds),
     lastFiredAt: row.last_fired_at === null ? null : Number(row.last_fired_at),
     createdAt: Number(row.created_at),
+    sourceSessionId: row.source_session_id === null || row.source_session_id === undefined
+      ? null
+      : String(row.source_session_id),
   };
 }
 

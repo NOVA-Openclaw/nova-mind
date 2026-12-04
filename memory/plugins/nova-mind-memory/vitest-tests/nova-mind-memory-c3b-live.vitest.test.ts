@@ -128,6 +128,8 @@ function makeFakeApi(pluginConfig: Record<string, unknown>) {
       // command registrations — captured, never invoked here.
       registerService: () => undefined,
       registerCommand: () => undefined,
+      // C11 fixture plumbing: register() registers the memory CLI.
+      registerCli: () => undefined,
     },
     captured,
   };

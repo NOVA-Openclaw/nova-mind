@@ -240,6 +240,8 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
       registerMemoryCapability: () => undefined,
       registerTool: () => undefined,
       registerCommand: () => undefined,
+      // C11 fixture plumbing: register() registers the memory CLI.
+      registerCli: () => undefined,
       on: () => undefined,
       registerService: (service: { start: (ctx: unknown) => Promise<void>; stop?: () => void }) => {
         started.push(service);

@@ -71,6 +71,13 @@ interface Captured {
   capabilities: any[];
   tools: Array<{ names: readonly string[] }>;
   logs: { info: string[]; error: string[]; debug: string[]; warn: string[] };
+  // C11: the captured CLI registrars (fixture plumbing).
+  cliRegistrars: Array<(ctx: {
+    program: unknown;
+    config: Record<string, unknown>;
+    workspaceDir?: string;
+    logger: unknown;
+  }) => void>;
 }
 
 function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
@@ -84,6 +91,12 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     hooks: {},
     services: [],
     commands: [],
+    cliRegistrars: [] as Array<(ctx: {
+      program: unknown;
+      config: Record<string, unknown>;
+      workspaceDir?: string;
+      logger: unknown;
+    }) => void>,
   };
   const api: PluginApi = {
     logger: {
@@ -115,6 +128,16 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     },
     registerCommand: (command: unknown) => {
       captured.commands.push(command);
+    },
+    // C11 fixture plumbing: register() now registers the memory CLI;
+    // capture the registrar so the c11a suite drives the REAL wiring.
+    registerCli: (registrar: unknown) => {
+      captured.cliRegistrars.push(registrar as (ctx: {
+        program: unknown;
+        config: Record<string, unknown>;
+        workspaceDir?: string;
+        logger: unknown;
+      }) => void);
     },
   };
   return { api, captured };

@@ -54,6 +54,7 @@ import {
 import { runSweepPass } from "./sweep.js";
 import { runIntentSweepPass } from "./intent-sweep.js";
 import { createMemoryFlushSaveTool, FLUSH_SAVE_TOOL_NAME } from "./flush.js";
+import { registerMemoryCli, type CliCommandNode } from "./cli.js";
 export { runIntentSweepPass } from "./intent-sweep.js";
 export {
   createMemoryFlushSaveTool,
@@ -112,6 +113,19 @@ export default function register(api: PluginApi): void {
       /* status machine already recorded the failure */
     });
   }
+
+  // ── C11: the `openclaw memory status|search|index` CLI.  The command
+  //    path routes to the memory slot owner (command-catalog.ts:661-679),
+  //    so with the deployed config (memory-core unloaded) our
+  //    registration is the one the host serves.  ──
+  api.registerCli((ctx) => {
+    registerMemoryCli({
+      program: ctx.program as unknown as CliCommandNode,
+      config,
+      registry,
+      log: (line) => api.logger.info(line),
+    });
+  });
 
   // ── The eight-key capability payload (ruling C: every key own-enumerable,
   //    so no field can fall through to a memory-core sidecar value). ──

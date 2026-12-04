@@ -724,6 +724,50 @@ Drive a lane-1 trigger-recall scenario (TC-430-007) end-to-end and measure wall-
 Paired with Area 4's concurrency-isolation tests (TC-430-037), but measuring time rather than correctness: fire concurrent `memory_search` calls from 3+ agents simultaneously and assert p95 latency per agent does not exceed 2× TC-430-119's isolated single-agent p95 baseline (i.e. ≤ 1,500 ms, derived from the pinned 750 ms baseline — this test's gate is the ratio, so it moves automatically if TC-430-119's baseline measurement legitimately shifts within its own 750 ms gate).
 **Pass:** concurrent p95 ≤ 2× the measured single-agent p95 from TC-430-119.
 
+### C13b measured findings (2026-12-04, production-scale synthetic corpus, TC-119..123 implemented)
+
+Implemented in `vitest-tests-latency/` (config: `vitest.latency.config.ts`;
+one command: `ci/run-latency-gates.sh`; corpus = production row counts read
+READ-ONLY count(*)-only — memory_embeddings 119,845 / entity_facts 22,044 /
+lessons 1,472 / channel_transcripts 45,770 / nova_flush_notes ABSENT in
+production (095 undeployed) = 0; synthetic content only; real DDL via
+applyRealDdl; 3-agent concurrency legs get instant full-scale clones via
+CREATE DATABASE ... TEMPLATE):
+
+- **TC-119 FAILS the pinned 750ms gate**: p50=1,250ms **p95=1,330ms**
+  max=1,363ms (n=100); embed p95=47ms (local Ollama, reported separately —
+  it does NOT dominate), DB p95=1,284ms.  **TC-122 also FAILS**: 3-agent
+  concurrent p95s 3,038/2,920/3,216ms vs the 2x limit 2,660ms (2.2-2.4x).
+  **Root cause (one, shared)** — `buildHybridSql` (src/search.ts) computes
+  cosine + ts_rank over the ENTIRE corpus and selects candidates with
+  `ORDER BY id LIMIT maxResults*4`: candidate selection is by INSERTION
+  ORDER (semantic recall degenerates at scale — on a corpus larger than the
+  4x overfetch window the earliest-id rows crowd out all others), and the
+  full scan costs ~700ms/query.  Neither the existing ivfflat index
+  (`ORDER BY embedding <=> $q LIMIT k` measured at **13ms** on the same
+  corpus) nor any content tsvector index (keyword-only scan measured at
+  **479ms**; production has no GIN on to_tsvector(content)) is used.
+  **Fix components are measured and ready for a follow-up chunk**: split
+  the hybrid into an index-assisted KNN half (13ms) + keyword half, merge
+  halves per id in JS, and optionally an additive GIN tsvector expression
+  index (migration 096) for the keyword half.
+- **TC-120 PASSES**: memory_get p50=0ms p95=1ms max=2ms (n=100 across
+  entity_facts/lessons/channel_transcripts paths).
+- **TC-121 PASSES**: lane-1 trigger+recall-tool wall-clock 1,249ms vs the
+  15,000ms DEFAULT_TIMEOUT_MS budget.  Substitution disclosed: the
+  embedded-agent model segment of runRecallSubagent is admission-internal
+  + a live model call (pass-3 forbids uncontrolled model calls); the
+  measured portion is the trigger probe + the recall tool round trip.
+- **TC-123 PASSES**: the rolling-baseline gate spares a +0.5% injected
+  slowdown (67ms aimed at the hybrid query, gate.pass=true) and fires at
+  +48% (532ms, gate.pass=false, reasons recorded); gate semantics unit-
+  checked at the 124/125/126 boundary; measurements recorded to the
+  host-local rolling baseline store (NMM_LATENCY_BASELINE_DIR, default
+  se-runs/1509/latency-baselines).  The creeping-case absolute-gate
+  assertion is conditional on a baseline that is itself under 750ms — the
+  current baseline breaches the absolute gate (TC-119's finding), so the
+  regression gate is the only additional signal and is proven to fire.
+
 ### TC-430-123 (PINNED — Step 4 Round 2): CI latency-regression gate fails at a p95 increase of more than 25% over the rolling baseline
 **Type:** CI meta-test, performance | **CI:** dual
 Confirm the CI pipeline records each run's p95 measurements (for `memory_search` and `memory_get` independently) as a rolling baseline and fails the build when a subsequent run's p95 regresses by more than 25% relative to that rolling baseline — catching slow creeping regressions that never individually breach the absolute budgets in TC-430-119/120 but cumulatively would. This is independent of, and in addition to, the absolute 750 ms / 150 ms gates: a run can pass the absolute gate and still fail this one if it regressed >25% from a comfortably-under-budget baseline.

@@ -161,7 +161,7 @@ describe("nova-mind-memory C7a: intent tool + firing (TC-430-044/045/048/132-136
   });
 
   it("TC-430-045: the tool schema matches memory-core's StandingIntentSchema fields", () => {
-    // Enum/default parity with extensions/memory-core/index.ts:36-73.
+    // Enum/default parity with extensions/memory-core/index.ts:86-109.
     const props = (INTENT_PARAMETERS as { properties: Record<string, any> }).properties;
     expect(props.action.enum).toEqual(["create", "list", "cancel"]);
     expect(props.scope.enum).toEqual(["conversation", "channel", "anywhere"]);

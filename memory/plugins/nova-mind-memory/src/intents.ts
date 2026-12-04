@@ -4,7 +4,7 @@
  * The `intent` tool is re-provided with memory-core's EXACT schema and
  * firing semantics (Judge ruling D + approved Q3 — without the
  * before_prompt_build firing, the tool would be inert on cutover):
- *   * Tool schema: extensions/memory-core/index.ts:36-73
+ *   * Tool schema: extensions/memory-core/index.ts:86-109
  *     (StandingIntentSchema: action create|list|cancel, id, description,
  *     triggerKeywords, scope conversation|channel|anywhere default
  *     channel, senderScope sender|anyone default sender, expiresAt,
@@ -64,7 +64,7 @@ const KEYWORD_MAX_CHARS = 200;
 const MAX_KEYWORDS = 20; // matching cost scales with keywords, not intent count
 
 /** The tool parameter schema — memory-core's StandingIntentSchema verbatim
- * (index.ts:36-73) plus maxLength bounds with derivation comments above. */
+ * (index.ts:86-109) plus maxLength bounds with derivation comments above. */
 export const INTENT_PARAMETERS = {
   type: "object",
   properties: {

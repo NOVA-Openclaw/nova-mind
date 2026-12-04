@@ -216,7 +216,17 @@ self-hosted runners** (`gh api /repos/NOVA-Openclaw/nova-mind/actions/runners`
 runner can see the host worktrees; none was provisioned (C13 ruling).
 The script can be wired to a future runner unchanged.
 
-Concurrent harness runs are safe since C13a: the harness's pre-run
-passfile sweep deletes only STALE files (mtime > 15min) — a concurrent
-run's fresh passfile is never swept out from under it (the all-files
-sweep once deleted a colliding run's passfile mid-run; fixed 2026-12-04).
+Concurrent harness runs are safe since the passfile-race fix: passfile
+names embed the OWNING PID (.pgpass.<pid>.<token>), and the pre-run sweep
+deletes only files whose owner PID is DEAD (kill -0) or whose mtime
+exceeds the documented 15-minute harness wall bound (the PID-reuse
+backstop) — a live concurrent run's passfile is never swept out from
+under it.  Cleanup is guaranteed on every exit path (EXIT/INT/TERM/HUP
+traps; the vitest invocation is set -e-safe if/then so a nonzero child
+exit always reaches cleanup), and SIGKILL-ed runs are reaped by the next
+run's liveness sweep (verified: a dead-owner leak was reaped live; a
+forced-failure run leaves zero passfiles; two overlapping full-glob runs
+on both host legs pass simultaneously).  The all-files sweep once deleted
+a colliding run's live passfile mid-run (SASL 'client password must be a
+string' in the victim) — the failure that motivated the PID-liveness
+design.

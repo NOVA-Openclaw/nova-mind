@@ -80,23 +80,53 @@ if [ -f "$HOME/.openclaw/postgres.json" ]; then
   # (verified: 'Password for user nova:' — the real HOME's .pgpass is what
   # supplies it outside).  Never echoed, never committed; the
   # operator-supplied-DSN-file pattern.
-  # Pre-run sweep: a SIGKILLed run never fires its EXIT trap, so stale
-  # passfiles would accumulate (verified after the restart-era kills).
-  # STALE-ONLY (mtime older than 15 minutes): a concurrent harness run on
-  # this host (e.g. an independent verification from another checkout)
-  # holds a FRESH passfile of its own — sweeping ALL .pgpass.* deleted it
-  # mid-run once (verified 2026-12-04: SASL 'client password must be a
-  # string' in the colliding run's later tests, journalctl shows the two
-  # runs interleaved).  A fresh-file exemption makes concurrent runs safe;
-  # SIGKILL leftovers still get reaped, just on the next run >15min later.
-  find "$HOME"/.openclaw/workspace/se-runs/1509/harness -maxdepth 1 \
-    -name '.pgpass.*' -mmin +15 -delete 2>/dev/null || true
-  NMM_HARNESS_PG_PASSFILE="$(mktemp "$HOME/.openclaw/workspace/se-runs/1509/harness/.pgpass.XXXXXX")"
-  chmod 600 "$NMM_HARNESS_PG_PASSFILE"
+  # ── Passfile lifecycle (flint MEDIUM finding, fixed 2026-12-04) ──
+  # The name embeds the OWNING PID: .pgpass.<pid>.<run-token>.  The pre-run
+  # sweep deletes ONLY passfiles whose owning PID is no longer alive
+  # (kill -0), or whose mtime exceeds the maximum-harness-wall bound below
+  # (the PID-reuse backstop).  A LIVE concurrent run's passfile is NEVER
+  # deleted — the earlier sweep-all race deleted another run's live
+  # passfile mid-run (verified: journalctl shows the interleaved scopes;
+  # the victim died with SASL 'client password must be a string' + query
+  # read timeouts in its later tests).
+  #
+  # MAX HARNESS WALL TIME: the full c12 glob measures ~4-5 minutes per leg
+  # (host-1110 ~2.2min, host-122 ~3.5min, fresh-clone cold up to ~5min);
+  # the bound is set to 15 minutes = 3x the slowest observed leg, and is
+  # only a backstop for PID reuse — liveness is the primary check.
+  NMM_HARNESS_PASSFILE_MAX_MINUTES="${NMM_HARNESS_PASSFILE_MAX_MINUTES:-15}"
+  HARNESS_PASSDIR="$HOME/.openclaw/workspace/se-runs/1509/harness"
+  sweep_passfiles() {
+    for f in "$HARNESS_PASSDIR"/.pgpass.*; do
+      [ -e "$f" ] || continue
+      case "$f" in
+        *.tmp) continue ;;
+      esac
+      owner_pid="${f##*/.pgpass.}"; owner_pid="${owner_pid%%.*}"
+      if [ -n "$owner_pid" ] && kill -0 "$owner_pid" 2>/dev/null; then
+        # Owner alive: delete ONLY if older than the wall bound (PID reuse).
+        find "$f" -mmin +"$NMM_HARNESS_PASSFILE_MAX_MINUTES" -delete 2>/dev/null || true
+      else
+        # Owner dead (SIGKILLed run — its traps never fired): reap now.
+        rm -f "$f"
+      fi
+    done
+  }
+  sweep_passfiles
+  # Create the passfile WITH the owning PID in the name, mode 0600 from
+  # creation (umask, no post-hoc chmod window).
+  RUN_TOKEN="$(date +%s%N | tail -c 8)$$"
+  NMM_HARNESS_PG_PASSFILE="$HARNESS_PASSDIR/.pgpass.$$.${RUN_TOKEN}"
+  ( umask 077; : > "$NMM_HARNESS_PG_PASSFILE" )
   jq -r '.password // empty' "$HOME/.openclaw/postgres.json" > "$NMM_HARNESS_PG_PASSFILE"
   export NMM_HARNESS_PG_PASSFILE
   cleanup_passfile() { rm -f "$NMM_HARNESS_PG_PASSFILE"; }
-  trap cleanup_passfile EXIT
+  # Full signal coverage: EXIT covers every exit path (including the
+  # set -e abort below); INT/TERM/HUP cover operator interrupts, which
+  # would otherwise skip a bare EXIT trap's window.  SIGKILL remains
+  # uncatchable by definition — that case is what the PID-liveness sweep
+  # above exists for.  rm -f is idempotent, so double cleanup is safe.
+  trap cleanup_passfile EXIT INT TERM HUP
 fi
 
 CONFIG_COPY="$HOST/vitest.se1509.generated.config.ts"
@@ -109,25 +139,37 @@ cd "$HOST"
 #    --user --scope), fallback to the node heap ceiling + ulimit -v. ──
 NMM_HARNESS_MEM_MAX_MB="${NMM_HARNESS_MEM_MAX_MB:-2048}"
 if systemd-run --user --scope -- true >/dev/null 2>&1; then
-  # NOT exec (same reason as the fallback branch): keep this shell alive so
-  # the EXIT-trap passfile cleanup fires after vitest exits.
-  systemd-run --user --scope \
+  # NOT exec: exec would replace this shell and the traps would never
+  # fire.  The run is wrapped in if/then so set -e cannot abort the script
+  # BEFORE the explicit cleanup + exit-status propagation (the old
+  # 'cmd; status=$?; cleanup; exit' shape was dead code on failure: set -e
+  # killed the script at cmd, leaving cleanup to the EXIT trap alone —
+  # functional but misleading, and untested on the signal paths).  The
+  # EXIT/INT/TERM/HUP traps remain the backstop; this path is the proof.
+  if systemd-run --user --scope \
     -p MemoryMax=${NMM_HARNESS_MEM_MAX_MB}M \
     -p MemorySwapMax=0 \
     -- npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
-  status=$?
+  then
+    status=0
+  else
+    status=$?
+  fi
   cleanup_passfile
   exit $status
 else
   echo "[se1509-harness] systemd-run --user unavailable — falling back to NODE_OPTIONS heap ceiling + ulimit -v" >&2
   export NODE_OPTIONS="--max-old-space-size=${NMM_HARNESS_MEM_MAX_MB}"
   ulimit -v $(( NMM_HARNESS_MEM_MAX_MB * 1024 )) 2>/dev/null || true
-  # NOT exec: exec would replace this shell and the EXIT-trap passfile
-  # cleanup would never fire (verified: each exec'd run leaked exactly one
-  # .pgpass.* until the next run's pre-run sweep).  Run vitest as a child,
-  # then clean up and propagate its exit status.
-  npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
-  status=$?
+  # NOT exec: exec would replace this shell and the traps would never
+  # fire (verified: each exec'd run leaked exactly one .pgpass.* until the
+  # next run's pre-run sweep).  Same if/then shape as the systemd branch:
+  # set -e-safe, explicit cleanup + status propagation on every path.
+  if npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"; then
+    status=0
+  else
+    status=$?
+  fi
   cleanup_passfile
   exit $status
 fi

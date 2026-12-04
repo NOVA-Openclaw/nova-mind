@@ -448,9 +448,9 @@ Starting from the deployed config, flip the slot back to `memory-core` (leaving 
 **Type:** integration | **CI:** dual
 With memory-core's package left installed (not removed during the nova-mind rollout, per the rollout plan's implicit assumption), assert the slot flip alone (config-only change) is sufficient — no plugin (re)installation step is needed for rollback to take effect at next gateway restart/reload.
 
-**Step-5 substitution (resolved, in-worker):** the (b) no-continuity half
-and TC-430-089/090's memory-core halves are asserted through memory-core's
-own manager machinery driven IN-WORKER — `getMemorySearchManager` +
+**Step-5 substitution (substituted in step 5, pending QA review):** the (b)
+no-continuity half and TC-430-089/090's memory-core halves are asserted
+through memory-core's own manager machinery driven IN-WORKER — `getMemorySearchManager` +
 `manager.sync()` + `searchMemoryForCli` (extensions/memory-core/src/memory/
 search-manager.ts / memory-search-operation.ts), loaded through the
 harness resolver, with `runInBackgroundContext: AsyncLocalStorage.snapshot()`

@@ -1,5 +1,46 @@
 # Changelog
 
+### nova-mind-memory: live DB-layer verification (nova-mind#430, SE #1509 C3b)
+
+C3b closes the split: live integration tests for the per-agent registry
+against REAL throwaway databases (`nova_mind_430_c3_*`, created per run by
+role nova — the approved nova_mind_666_* precedent).  All 10 live tests
+plus the 24 hermetic tests pass; no C3a behavioural fixes were needed
+beyond the createPool merge fix committed separately (undefined override
+keys no longer clobber loader-resolved values).
+
+#### Verified live (TC-430-030/031/032/080/081/082/086/116/117)
+- **030/031**: agent → database resolution and one pool per agent; queries
+  provably hit ONLY the resolved database (`current_database()` per pool);
+  three peers open three databases, no cross-talk, all identities distinct.
+- **032**: an unprovisioned agent (database never created, 3D000) fails
+  closed with reason `unprovisioned` and never crashes.
+- **080**: an unreachable port at boot records `unreachable`; the REAL
+  register() path completes normally with the unhealthy agent configured
+  (gateway boots; capability registers; health reports it).
+- **081**: pg_terminate_backend kills the pool's live backends MID-SESSION —
+  the registry degrades the entry and the next call recovers to `ready`
+  with no gateway restart (pg.Pool reconnects internally).
+- **082**: a template0-cloned database without pgvector reports
+  `pgvector_missing` with the remediation text.
+- **086 (release gate)**: identical strings (case a) AND different config
+  tuples on one physical database (case b: port spelled explicitly vs
+  defaulted) both fail BOTH agents closed via the live
+  (system_identifier, db oid) probe; the control pair on different
+  databases stays ready. The TCP host-alias variant needs the production
+  TCP secret and is recorded as an explicit C12 gap.
+- **116/117**: health and every captured log line carry no DSN, no
+  password, no PGPASSWORD (connection failures log reason CODES only).
+
+#### Guardrails honored
+- Pre-run sweep drops crashed-run leftovers; afterAll drops everything
+  created (in-suite assertion count=0, plus independent psql proof in the
+  C3b report). template0 used read-only as a CREATE DATABASE template;
+  template1 untouched; no extensions created outside throwaway DBs; no
+  role changes. statement_timeout (10s) + query_timeout (8s) on every
+  connection via createPool. Connections use the peer-auth unix socket —
+  no secret, no PGPASSWORD, ever.
+
 ### nova-mind-memory: per-agent DB layer (nova-mind#430, SE #1509 C3a)
 
 C3 split at the implementation/live-verification seam.  C3a: the

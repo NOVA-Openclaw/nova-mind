@@ -339,6 +339,15 @@ export default function register(api: PluginApi): void {
     description: "Report or toggle nova-mind-memory's maintenance sweep.",
     acceptsArgs: true,
     exposeSenderIsOwner: true,
+    // C12a-beta: the supported owner-identification route for a
+    // NON-bundled plugin — command-registry-state.ts:20-25 exposes
+    // ctx.senderIsOwner only when requiredScopes is declared
+    // (trustedOwnerStatusExposure is bundled-only,
+    // command-registration.ts:442-443).  operator.write: the host gates
+    // non-owner operators out (plugin-command-execution.ts:186-201)
+    // and the owner passes with senderIsOwner=true (:253-254); our
+    // handler then still refuses toggles from senderIsOwner !== true.
+    requiredScopes: ["operator.write"],
     handler: async (ctx) => {
       const state = getMaintenanceState(registry);
       const args = (ctx.args ?? "").trim();

@@ -199,6 +199,17 @@ export interface PluginApi {
     description: string;
     acceptsArgs: boolean;
     exposeSenderIsOwner: boolean;
+    /**
+     * C12a-beta (the /dreaming owner-gating fix): the host exposes
+     * ctx.senderIsOwner to a plugin command only when
+     * canExposeSenderIsOwner(command) holds — requiredScopes declared OR
+     * trustedOwnerStatusExposure (bundled-only) —
+     * src/plugins/command-registry-state.ts:20-25.  A NON-bundled plugin
+     * must declare requiredScopes; the host then gates invocation on the
+     * gateway scope (plugin-command-execution.ts:186-201) and passes
+     * senderIsOwner through (:253-254).
+     */
+    requiredScopes?: string[];
     handler: (ctx: {
       args?: string;
       senderIsOwner?: boolean;

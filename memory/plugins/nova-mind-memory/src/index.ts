@@ -41,6 +41,8 @@ import { resolveAgentIdFromSessionKey } from "./agent-db.js";
 import {
   runMaintenanceCycle,
   getMaintenanceState,
+  loadMaintenanceState,
+  persistMaintenanceState,
   buildMaintenanceCronJob,
   reconcileMaintenanceCron,
   DEFAULT_MAINTENANCE_CRON,
@@ -229,11 +231,27 @@ export default function register(api: PluginApi): void {
       );
     }
     // Handled either way: the maintenance turn must never reach the model.
+    // Persist the cycle outcome so /dreaming status survives restarts.
+    try {
+      await persistMaintenanceState({ registry, agentId });
+    } catch {
+      /* best-effort; the next cycle re-attempts */
+    }
     return { handled: true, reason: "nova-mind-memory: maintenance cycle complete" };
   });
 
   // ── /dreaming status|on|off (memory-core's command surface:
   //    index.ts:419-431 + dreaming-command.ts:50-100). ──
+  // ── Load the durable maintenance state per configured agent (review
+  //    item 2): /dreaming's last-cycle time and pass history survive the
+  //    daily gateway restarts.  Fire-and-forget — a missing table or an
+  //    unreachable DB keeps the in-memory defaults. ──
+  for (const agentId of Object.keys(config.agentDatabases)) {
+    void loadMaintenanceState({ registry, agentId }).catch(() => {
+      /* state defaults hold */
+    });
+  }
+
   // ── Every-boot idempotent import (TC-430-046) from memory-core's
   //    per-agent store, fire-and-forget: a missing store or read error
   //    is recorded and skipped, never blocks the boot. ──

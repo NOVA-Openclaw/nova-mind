@@ -87,6 +87,12 @@ export interface MaintenanceState {
 /** Per-registry maintenance state (the scheduler + /dreaming read it). */
 const maintenanceStates = new WeakMap<AgentDbRegistry, MaintenanceState>();
 
+/**
+ * Read (or initialize) the in-process state.  The DURABLE copy lives in
+ * the per-agent nova_maintenance_state row (migration 092) and is loaded
+ * with loadMaintenanceState — the gateway restarts daily, so /dreaming
+ * status and pass history must survive it (C8b review item 2).
+ */
 export function getMaintenanceState(registry: AgentDbRegistry): MaintenanceState {
   let state = maintenanceStates.get(registry);
   if (!state) {
@@ -96,7 +102,75 @@ export function getMaintenanceState(registry: AgentDbRegistry): MaintenanceState
   return state;
 }
 
-/** Update the recorded cycle outcome (the scheduler calls this). */
+/**
+ * Load the durable state row for one agent into the registry's in-process
+ * state (single-row upsert read; safe on a fresh table — absent row means
+ * defaults).  Returns the state.
+ */
+export async function loadMaintenanceState(params: {
+  registry: AgentDbRegistry;
+  agentId: string;
+}): Promise<MaintenanceState> {
+  const state = getMaintenanceState(params.registry);
+  try {
+    const rows = await params.registry.withAgent(params.agentId, async (pool) => {
+      const result = await pool.query(
+        `SELECT enabled, last_cycle_at, last_cycle_result FROM nova_maintenance_state WHERE agent_id = $1 LIMIT 1`,
+        [params.agentId]
+      );
+      return result.rows ?? [];
+    });
+    const row = rows[0];
+    if (row) {
+      state.enabled = row.enabled !== false;
+      state.lastCycleAt = row.last_cycle_at === null ? null : Number(row.last_cycle_at);
+      if (row.last_cycle_result) {
+        try {
+          const parsed = JSON.parse(String(row.last_cycle_result));
+          if (parsed && typeof parsed === "object") {
+            state.lastCycleResult = parsed as MaintenanceCycleResult;
+          }
+        } catch {
+          /* a corrupt result payload degrades to the last-known-good memory copy */
+        }
+      }
+    }
+  } catch {
+    /* A missing table (pre-migration) or an unreachable DB keeps the
+     * in-memory defaults: maintenance never blocks on its own state. */
+  }
+  return state;
+}
+
+/**
+ * Persist the state row (upsert keyed by agent_id) after a change: cycle
+ * completion, or a /dreaming toggle.  Best-effort — a failed persist is
+ * warned by the caller, never thrown into a cycle or a command.
+ */
+export async function persistMaintenanceState(params: {
+  registry: AgentDbRegistry;
+  agentId: string;
+}): Promise<void> {
+  const state = getMaintenanceState(params.registry);
+  await params.registry.withAgent(params.agentId, async (pool) => {
+    await pool.query(
+      `INSERT INTO nova_maintenance_state (agent_id, enabled, last_cycle_at, last_cycle_result, updated_at) ` +
+        `VALUES ($1, $2, $3, $4::jsonb, NOW()) ` +
+        `ON CONFLICT (agent_id) DO UPDATE SET ` +
+        `enabled = EXCLUDED.enabled, last_cycle_at = EXCLUDED.last_cycle_at, ` +
+        `last_cycle_result = EXCLUDED.last_cycle_result, updated_at = NOW()`,
+      [
+        params.agentId,
+        state.enabled,
+        state.lastCycleAt,
+        state.lastCycleResult ? JSON.stringify(state.lastCycleResult) : null,
+      ]
+    );
+  });
+}
+
+/** Update the recorded cycle outcome (the scheduler calls this) and
+ * persist it so /dreaming status survives gateway restarts. */
 export function recordCycle(
   registry: AgentDbRegistry,
   result: MaintenanceCycleResult

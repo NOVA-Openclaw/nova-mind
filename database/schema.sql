@@ -2048,6 +2048,22 @@ CREATE INDEX IF NOT EXISTS idx_nova_intents_scope
 COMMENT ON TABLE nova_intents IS 'Standing-intent store for the nova-mind-memory plugin (issue #430). Imported rows key on memory-core''s source intent id for idempotent every-boot import (TC-430-046); native rows use the nmm- prefix.';
 
 --
+-- Name: nova_maintenance_state; Type: TABLE; Schema: -; Owner: -
+-- Durable maintenance-scheduler state for the nova-mind-memory plugin
+-- (issue #430, migration 092).
+--
+
+CREATE TABLE IF NOT EXISTS nova_maintenance_state (
+    agent_id TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_cycle_at BIGINT,
+    last_cycle_result JSONB,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE nova_maintenance_state IS 'Durable maintenance-scheduler state for the nova-mind-memory plugin (issue #430, migration 092): last cycle time, per-pass markers/results (JSONB), and the enabled flag — one row per agent so /dreaming status survives gateway restarts.';
+
+--
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
 --
 

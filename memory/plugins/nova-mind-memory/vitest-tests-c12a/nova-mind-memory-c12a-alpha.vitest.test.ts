@@ -87,6 +87,11 @@ interface Harness {
   resolveMemoryCapabilityRegistration: (
     registrations: unknown[]
   ) => { pluginId?: string; capability?: Record<string, unknown>; memorySlotSelected?: boolean } | undefined;
+  /** The host's own test fixture builders (gateway-startup.test-helpers.ts,
+   * plugin-metadata.test-support.ts) — the same ones its memory-sidecar
+   * plan test uses, so the plan resolver gets the sanctioned index shape. */
+  createInstalledPluginIndexFixture: (registry: unknown) => unknown;
+  createPluginManifestRecordFixture: (params: Record<string, unknown>) => unknown;
 }
 
 let harness: Harness;
@@ -121,6 +126,12 @@ beforeAll(async () => {
     path.join(HOST_SRC, "src", "plugins", "gateway-startup-plugin-plan.js")
   );
   const memoryState = await import(path.join(HOST_SRC, "src", "plugins", "memory-state.js"));
+  const startupHelpers = await import(
+    path.join(HOST_SRC, "src", "plugins", "gateway-startup.test-helpers.ts")
+  );
+  const metadataSupport = await import(
+    path.join(HOST_SRC, "src", "plugins", "plugin-metadata.test-support.ts")
+  );
   harness = {
     stateDir,
     workspaceDir,
@@ -129,6 +140,8 @@ beforeAll(async () => {
     resolveStartupPlan: plan.resolveGatewayStartupPluginPlanFromRegistry,
     resolveMemoryCapabilityRegistration:
       memoryState.resolveMemoryCapabilityRegistration,
+    createInstalledPluginIndexFixture: startupHelpers.createInstalledPluginIndexFixture,
+    createPluginManifestRecordFixture: metadataSupport.createPluginManifestRecordFixture,
   };
 }, 180_000);
 
@@ -141,6 +154,34 @@ async function bootPlugins(plugins: Record<string, unknown>) {
     cache: false,
   });
   return registry;
+}
+
+/**
+ * The manifest registry + installed index the plan resolver wants —
+ * built with the host's own fixtures (the memory-sidecar plan test's
+ * exact pattern): our plugin + the REAL memory-core id, both kind memory.
+ */
+function planFixtures() {
+  const manifestRegistry = {
+    plugins: [
+      harness.createPluginManifestRecordFixture({ id: PLUGIN_ID, kind: "memory" }),
+      harness.createPluginManifestRecordFixture({ id: "memory-core", kind: "memory" }),
+    ],
+    diagnostics: [],
+  };
+  const index = harness.createInstalledPluginIndexFixture(manifestRegistry);
+  return { manifestRegistry, index };
+}
+
+/** Resolve the startup plan with the fixture index/manifest registry. */
+function resolvePlan(plugins: Record<string, unknown>): { pluginIds: string[] } {
+  const { manifestRegistry, index } = planFixtures();
+  return harness.resolveStartupPlan({
+    config: { channels: {}, plugins },
+    env: process.env,
+    index,
+    manifestRegistry,
+  }) as { pluginIds: string[] };
 }
 
 describe("C12a-alpha: REAL host loader harness (isolated)", () => {
@@ -157,27 +198,15 @@ describe("C12a-alpha: REAL host loader harness (isolated)", () => {
     // may load): the isolation rule, asserted.
     expect(String(registry.channels?.length ?? 0)).toBe("0");
 
-    // Tool names under the REAL registrar: the record's tool surface.
-    // (contracts.tools in the manifest gates registration — registry-
-    // registrars.ts:441 — so reaching here at all proves the declaration.)
-    const toolsOf = (record: Record<string, any>): string[] => {
-      const candidates = [
-        record.tools,
-        record.toolRegistrations,
-        record.contributions?.tools,
-      ].filter(Array.isArray) as unknown[][];
-      const names = new Set<string>();
-      for (const list of candidates) {
-        for (const t of list as Array<Record<string, any>>) {
-          if (t?.name) names.add(String(t.name));
-          if (t?.meta?.names) for (const n of t.meta.names) names.add(String(n));
-        }
-      }
-      return [...names];
-    };
-    const names = toolsOf(own!);
+    // Tool names under the REAL registrar: registry.tools entries
+    // ({ pluginId, names, declaredNames } — registry-registrars.ts:528).
+    const names = (registry.tools as Array<Record<string, any>>)
+      .filter((t) => t.pluginId === PLUGIN_ID)
+      .flatMap((t) => [...((t.names as string[]) ?? [])]);
     expect(names).toContain("memory_search");
     expect(names).toContain("memory_get");
+    expect(names).toContain("intent");
+    expect(names).toContain("memory_flush_save");
     // Exact names — never a synonym (the memory-lancedb precedent).
     expect(names).not.toContain("memory_recall");
     expect(names).not.toContain("memory_store");
@@ -190,20 +219,8 @@ describe("C12a-alpha: REAL host loader harness (isolated)", () => {
     const plugins = deployedPluginsConfig({ dreamingEnabled: false });
     plugins.allow = [PLUGIN_ID, "memory-core"];
     plugins.load.paths = [PLUGIN_DIR, MEMORY_CORE_DIR];
-    const registry = await bootPlugins(plugins);
-    const manifestRegistry = registry.manifestRegistry ?? {
-      plugins: (registry.plugins as Array<Record<string, any>>).map((r) => ({
-        id: r.id,
-        kind: r.kind ?? ["memory"],
-        channels: [],
-      })),
-    };
-    const plan = harness.resolveStartupPlan({
-      config: { channels: {}, plugins },
-      env: process.env,
-      index: registry.installedIndex ?? registry,
-      manifestRegistry,
-    });
+    await bootPlugins(plugins);
+    const plan = resolvePlan(plugins);
     expect(plan.pluginIds).not.toContain("memory-core");
     expect(plan.pluginIds).toContain(PLUGIN_ID);
   }, 180_000);
@@ -214,20 +231,8 @@ describe("C12a-alpha: REAL host loader harness (isolated)", () => {
     delete (plugins.entries[PLUGIN_ID].config as Record<string, unknown>).dreaming;
     plugins.allow = [PLUGIN_ID, "memory-core"];
     plugins.load.paths = [PLUGIN_DIR, MEMORY_CORE_DIR];
-    const registry = await bootPlugins(plugins);
-    const manifestRegistry = registry.manifestRegistry ?? {
-      plugins: (registry.plugins as Array<Record<string, any>>).map((r) => ({
-        id: r.id,
-        kind: r.kind ?? ["memory"],
-        channels: [],
-      })),
-    };
-    const plan = harness.resolveStartupPlan({
-      config: { channels: {}, plugins },
-      env: process.env,
-      index: registry.installedIndex ?? registry,
-      manifestRegistry,
-    });
+    await bootPlugins(plugins);
+    const plan = resolvePlan(plugins);
     expect(plan.pluginIds).toContain("memory-core");
     expect(plan.pluginIds).toContain(PLUGIN_ID);
   }, 180_000);
@@ -304,22 +309,15 @@ describe("C12a-alpha: REAL host loader harness (isolated)", () => {
       const own = (registry.plugins as Array<Record<string, any>>).find(
         (r) => r.id === PLUGIN_ID
       );
-      // Loaded (enabled entry) but NOT the memory slot selection.
-      expect(String(own?.status)).toBe("loaded");
+      // DISCLOSED assertion correction (real-loader semantics): with the
+      // memory slot not selecting us, the loader DISABLES a memory-kind
+      // plugin (memoryDecisionFor -> disableMemoryPlugin,
+      // loader-runtime-candidate.ts:307-315) — that clean disable IS
+      // TC-430-022/083's "fully unloaded, no partial state": no crash,
+      // not slot-selected, absent from the plan.
+      expect(String(own?.status)).toBe("disabled");
       expect(own?.memorySlotSelected).not.toBe(true);
-      const manifestRegistry = registry.manifestRegistry ?? {
-        plugins: (registry.plugins as Array<Record<string, any>>).map((r) => ({
-          id: r.id,
-          kind: r.kind ?? ["memory"],
-          channels: [],
-        })),
-      };
-      const plan = harness.resolveStartupPlan({
-        config: { channels: {}, plugins },
-        env: process.env,
-        index: registry.installedIndex ?? registry,
-        manifestRegistry,
-      });
+      const plan = resolvePlan(plugins);
       expect(plan.pluginIds).not.toContain("memory-core");
     }
   }, 180_000);
@@ -331,7 +329,10 @@ describe("C12a-alpha: REAL host loader harness (isolated)", () => {
       (r) => r.id === PLUGIN_ID
     );
     expect(own?.memorySlotSelected).not.toBe(true);
-    expect(String(own?.status)).toBe("loaded");
+    // DISCLOSED assertion correction: unset slot = the same clean disable
+    // as "none" (the documented default resolution — nothing special-cases
+    // one versus the other), not a loaded-but-orphaned plugin.
+    expect(String(own?.status)).toBe("disabled");
   });
 
   it("harness isolation: state dir is under se-runs/1509/harness, never ~/.openclaw/agents or the production gateway", () => {

@@ -1,5 +1,44 @@
 # Changelog
 
+### nova-mind-memory: plugin skeleton (nova-mind#430, SE #1509 C2)
+
+New `kind:"memory"` plugin at `memory/plugins/nova-mind-memory` that fills
+`plugins.slots.memory` with the nova-mind PostgreSQL/pgvector backend.
+
+#### Added
+- **Manifest** (`openclaw.plugin.json`): `kind: "memory"`, `cliCommands:
+  memory` (hasSubcommands), `configSchema` for `agentDatabases` (per-agent
+  `<agent>_memory` override map — TC-430-033), `databaseDefaults`,
+  `memory_type_priorities` (omitted types rank at the documented default 1.0 —
+  TC-430-043), `dreaming` (deployed config must set `enabled:false` to keep
+  memory-core unloaded — Judge ruling A), and `embedding` (model pinned to
+  snowflake-arctic-embed2, no fallback — AC1).  Secret inputs declared for
+  `databaseDefaults.password` and `embedding.apiKey`.
+- **`registerMemoryCapability` with ALL EIGHT keys own-enumerable**
+  (`providerRuntime`, `runtime`, `promptBuilder`, `providerFlushPlanResolver`,
+  `recallToolNames`, `deterministicRecallToolName`,
+  `supportsPrivateTranscriptRecall`, `publicArtifacts`) — defence in depth
+  against field-by-field merge fall-through (Judge ruling C).  Flush resolver
+  returns null (skip) until C10; `publicArtifacts.listArtifacts()` returns [];
+  providerRuntime is shape-conformant with honest skeleton behaviour
+  (`health(): unavailable`, `search(): {hits: []}`, `get(): not_found`).
+- **Exact-name tool stubs** `memory_search`/`memory_get` (thin, graceful,
+  delegating — bodies land with C5/C6).  The names are load-bearing: the host
+  hardcodes them in doctor, tool-surface fallback, core-tool-facts, and
+  status reactions.
+- **Credential loader** `src/shared/pg-pool.ts` following the turn-context
+  #408/SE-#375 pattern: `~/.openclaw/postgres.json` → explicit config object
+  into `pg.Pool`; zero `process.env` mutation; secrets never logged
+  (TC-430-113/114/118).
+- **`config.example.json`** — deployed-config template (slot +
+  `dreaming.enabled:false`; rollback = flip the slot back to memory-core).
+- **README** documenting the capability contract, config keys, rollback, and
+  the known capture gaps **#847** (dashboard/webchat) and **#848**
+  (agent_chat), cited by issue number.
+- **Unit tests** for TC-430-001, 004, 005 (shape smoke), 012, 015 (shape
+  half), 033, 043, 079, 113, 114, 118 — hermetic (mocked pg, temp $HOME);
+  no database is touched.
+
 ### memory-extract: outbound capture (#748, SE #1509 C1)
 
 Subscribes memory-extract to the host `message_sent` hook so

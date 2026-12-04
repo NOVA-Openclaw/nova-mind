@@ -1,0 +1,82 @@
+{
+  "id": "nova-mind-memory",
+  "name": "nova-mind Memory",
+  "description": "PostgreSQL/pgvector memory plugin for the OpenClaw memory slot: hybrid memory_search/memory_get, intent, maintenance, and pre-compaction flush against the per-agent nova-mind database",
+  "version": "0.1.0-430",
+  "main": "./src/index.ts",
+  "kind": "memory",
+  "categories": ["memory"],
+  "activation": {
+    "onStartup": true
+  },
+  "cliCommands": [
+    {
+      "name": "memory",
+      "description": "Inspect and search the nova-mind memory database",
+      "hasSubcommands": true
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agentDatabases": {
+        "type": "object",
+        "description": "Per-agent database override map. Each entry names the <agent>_memory database (and optional connection overrides) that agent resolves to. Agents omitted here resolve by convention to <agent>_memory.",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "database": { "type": "string", "description": "PostgreSQL database name for this agent, e.g. nova_memory." },
+            "host": { "type": "string" },
+            "port": { "type": "number" },
+            "user": { "type": "string" }
+          },
+          "required": ["database"]
+        }
+      },
+      "databaseDefaults": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Connection defaults shared by every agent database unless overridden per agent. Credentials normally come from ~/.openclaw/postgres.json; this section exists for explicit deployments only.",
+        "properties": {
+          "host": { "type": "string" },
+          "port": { "type": "number" },
+          "user": { "type": "string" },
+          "password": { "type": "string" }
+        }
+      },
+      "memory_type_priorities": {
+        "type": "object",
+        "description": "Per-memory-type ranking weights multiplied into hybrid relevance (AC1). Types omitted here get the documented default weight 1.0 (TC-430-043); they are never silently excluded from search.",
+        "additionalProperties": { "type": "number", "minimum": 0 }
+      },
+      "dreaming": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Maintenance/dreaming settings for this plugin. Deployed config MUST set enabled=false: with the slot on nova-mind-memory this is what keeps memory-core from loading as the dreaming sidecar (Judge ruling A; loader-shared.ts resolveAuthorizedDreamingSidecar).",
+        "properties": {
+          "enabled": { "type": "boolean", "default": false },
+          "frequency": { "type": "string", "description": "Cron cadence for the plugin's own maintenance job (Area 7/C8). The managed schedule itself lands with C8." }
+        }
+      },
+      "embedding": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Embedding configuration. Only snowflake-arctic-embed2 is accepted (AC1: single model, no mixed-model fallback).",
+        "properties": {
+          "model": { "type": "string", "enum": ["snowflake-arctic-embed2"], "default": "snowflake-arctic-embed2" },
+          "apiKey": { "type": "string" }
+        }
+      }
+    }
+  },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        { "path": "databaseDefaults.password", "expected": "string" },
+        { "path": "embedding.apiKey", "expected": "string" }
+      ]
+    }
+  }
+}

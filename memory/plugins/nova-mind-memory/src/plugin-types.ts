@@ -1,0 +1,145 @@
+/**
+ * Host-contract type stubs for the nova-mind-memory plugin (read-only
+ * references).
+ *
+ * Cited from /home/nova/nova-openclaw-production (v2026.11.10):
+ *   * registerMemoryCapability / MemoryPluginCapability
+ *       — src/plugins/registry-contribution-types.ts (~325-339)
+ *   * providerRuntime / MemoryProviderRuntime / MemoryProviderHandle
+ *       — src/plugins/memory-provider-runtime-types.ts:59-89
+ *         (health "must be answerable for every authenticated caller,
+ *         including host authority with the status purpose")
+ *   * recallToolNames / promptBuilder params
+ *       — extensions/memory-core/index.ts (registerMemoryCapability payload)
+ *   * registerTool(factory, { names })
+ *       — extensions/memory-lancedb/index.ts (precedent plugin)
+ *   * PluginLogger — src/plugins/logger-types.ts
+ *
+ * The host shapes are reproduced as minimal local types so this plugin
+ * builds without depending on the host source tree, exactly like the
+ * memory-extract and turn-context plugins.  When a field matters to a
+ * defence-in-depth decision (Judge ruling C), the comment says so inline.
+ */
+
+export type PluginLogger = {
+  debug?: (message: string) => void;
+  info: (message: string) => void;
+  warn: (message: string) => void;
+  error: (message: string) => void;
+};
+
+/** Caller authority + audience handed to providerRuntime.open (Area 3/C4). */
+export interface MemoryCallerContext {
+  agentId: string;
+  /** Host-minted audience; the provider must revalidate via assertCurrent. */
+  authority?: unknown;
+  /** Throws when the caller's authority went stale; call around every await. */
+  assertCurrent?: () => void;
+  signal?: AbortSignal;
+}
+
+/** Capabilities declaration enforced by the host BEFORE provider code runs. */
+export interface MemoryProviderCapabilities {
+  sources: readonly string[];
+  pagination: boolean;
+  candidates: readonly string[];
+  projectFilter: boolean;
+}
+
+/**
+ * The caller-bound handle returned from providerRuntime.open().
+ * C2 ships a shape-conformant skeleton (search/get are honest minimal
+ * implementations); C4 replaces their bodies with the DB-backed logic.
+ */
+export interface MemoryProviderHandle {
+  capabilities: MemoryProviderCapabilities;
+  search: (request: unknown) => Promise<unknown>;
+  get: (request: unknown) => Promise<unknown>;
+  health: () => Promise<MemoryHealth>;
+  close: () => Promise<void>;
+}
+
+export interface MemoryHealth {
+  status: "ready" | "degraded" | "unavailable";
+  details?: Record<string, unknown>;
+}
+
+/** providerRuntime: the neutral surface every host consumer prefers. */
+export interface MemoryProviderRuntime {
+  open: (params: {
+    agentId: string;
+    context: MemoryCallerContext;
+  }) => Promise<{ provider: MemoryProviderHandle }>;
+}
+
+/**
+ * promptBuilder params (host: buildMemoryPromptSection signature,
+ * extensions/memory-core/src/memory-tool-contract.ts).  availableTools drives
+ * the section's presence — the builder must be genuinely parameterized, not
+ * a static string (TC-430-129).
+ */
+export interface MemoryPromptSectionParams {
+  availableTools: ReadonlySet<string>;
+  citationsMode?: string;
+  agentId?: string;
+  agentSessionKey?: string;
+  sandboxed?: boolean;
+  projectKey?: string;
+}
+
+/** Tools-arm flush plan shape (completed in C10; C2 returns null = skip). */
+export interface MemoryFlushToolsPlan {
+  prompt: string;
+  systemPrompt?: string;
+  persistenceToolNames: readonly string[];
+  lookupToolNames?: readonly string[];
+}
+
+/** Minimal agent-tool shape the host expects from registerTool factories. */
+export interface AnyAgentTool {
+  name: string;
+  label?: string;
+  description: string;
+  parameters: unknown;
+  execute: (
+    toolCallId: string,
+    params: unknown,
+    signal?: AbortSignal,
+    onUpdate?: unknown
+  ) => Promise<unknown>;
+}
+
+/** Public-artifact shape (TC-430-004: v1 declares the key, lists nothing). */
+export interface MemoryPublicArtifacts {
+  listArtifacts: (params: unknown) => Promise<unknown[]>;
+}
+
+/**
+ * The full capability payload.  Every one of the eight keys below MUST be
+ * own-enumerable on the object handed to api.registerMemoryCapability, even
+ * when the value is undefined: Judge ruling C — a key PRESENT on the slot
+ * owner's registration shadows memory-core's sidecar value; an OMITTED key
+ * falls through to it.
+ */
+export interface MemoryPluginCapability {
+  providerRuntime: MemoryProviderRuntime | undefined;
+  /** Legacy file-shaped runtime. Explicitly undefined on purpose (see above). */
+  runtime: unknown;
+  promptBuilder: (params: MemoryPromptSectionParams) => string[];
+  providerFlushPlanResolver: (params: unknown) => Promise<MemoryFlushToolsPlan | null>;
+  recallToolNames: readonly string[];
+  deterministicRecallToolName: string;
+  supportsPrivateTranscriptRecall: boolean;
+  publicArtifacts: MemoryPublicArtifacts;
+}
+
+/** The plugin registration API surface used by this plugin (C2 subset). */
+export interface PluginApi {
+  logger: PluginLogger;
+  pluginConfig?: Record<string, unknown>;
+  registerMemoryCapability: (capability: MemoryPluginCapability) => void;
+  registerTool: (
+    create: (ctx: Record<string, unknown>) => AnyAgentTool | null,
+    meta: { names: readonly string[] }
+  ) => void;
+}

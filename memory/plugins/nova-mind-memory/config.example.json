@@ -1,0 +1,32 @@
+{
+  "$comment": "Deployed-config template for the nova-mind-memory OpenClaw memory-slot plugin (nova-mind#430, SE #1509). Merge the plugins section into the gateway's openclaw.json. The two load-bearing lines are slots.memory and entries.nova-mind-memory.config.dreaming.enabled=false — together they keep memory-core fully unloaded (Judge ruling A). Rollback = set slots.memory back to memory-core; toggling dreaming.enabled alone is NOT a rollback (it only re-attaches memory-core as a dreaming sidecar).",
+  "plugins": {
+    "slots": {
+      "memory": "nova-mind-memory"
+    },
+    "entries": {
+      "nova-mind-memory": {
+        "enabled": true,
+        "config": {
+          "dreaming": {
+            "enabled": false
+          },
+          "agentDatabases": {
+            "nova": { "database": "nova_memory" },
+            "newhart": { "database": "newhart_memory" },
+            "graybeard": { "database": "graybeard_memory" },
+            "victoria": { "database": "victoria_memory" }
+          },
+          "memory_type_priorities": {
+            "lesson": 3.0,
+            "entity_fact": 1.0,
+            "episodic": 0.5
+          },
+          "embedding": {
+            "model": "snowflake-arctic-embed2"
+          }
+        }
+      }
+    }
+  }
+}

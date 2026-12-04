@@ -1,0 +1,94 @@
+# nova-mind-memory
+
+OpenClaw **memory-slot plugin** (`kind: "memory"`) that replaces memory-core for
+NOVA and peer agents with the nova-mind PostgreSQL/pgvector database
+(nova-mind#430, SE run #1509).
+
+## Status (C2 skeleton)
+
+This is the approved skeleton. What exists now: manifest + config schema,
+the eight-key `registerMemoryCapability` payload, exact-name tool stubs, and
+the credential loader. What lands next (SE #1509 chunk plan): C3 per-agent
+pools + health, C4 provider runtime + audience isolation, C5 hybrid
+`memory_search`, C6 `memory_get` path addressing, C7 `intent`, C8/C9
+maintenance scheduler (the four passes), C10 flush resolver, C11 CLI +
+prompt fidelity, C12/C13 gateway-harness + CI dual-run.
+
+## Deployed config
+
+See `config.example.json`. The two load-bearing settings:
+
+```json
+{
+  "plugins": {
+    "slots": { "memory": "nova-mind-memory" },
+    "entries": {
+      "nova-mind-memory": { "config": { "dreaming": { "enabled": false } } }
+    }
+  }
+}
+```
+
+- The slot flip selects this plugin for `memory_search`/`memory_get` and the
+  memory capability.
+- `dreaming.enabled: false` is **required**: with the slot on nova-mind-memory
+  this is what keeps memory-core from loading as the dreaming sidecar
+  (Judge ruling A; `resolveAuthorizedDreamingSidecar`,
+  `src/plugins/loader-shared.ts:136-188`). The plugin then owns maintenance
+  itself (Area 7).
+
+**Rollback:** set `plugins.slots.memory` back to `"memory-core"`. Toggling
+`dreaming.enabled` back to true is **not** a rollback — it only re-attaches
+memory-core as a dreaming sidecar while the tools stay nova-mind's
+(TC-430-078).
+
+## Capability contract
+
+`registerMemoryCapability` declares **all eight keys explicitly**, even
+where the value is a placeholder, because the host merges the slot owner's
+registration field-by-field with any sidecar (`{...contributor, ...owner}`,
+`src/plugins/memory-state.ts:81-150`): a key *present* on our payload
+shadows the sidecar's value; an *omitted* key falls through to it (Judge
+ruling C). Keys: `providerRuntime`, `runtime` (deliberately `undefined` —
+the provider-neutral runtime is the active surface), `promptBuilder`,
+`providerFlushPlanResolver` (returns `null` = skip until C10),
+`recallToolNames: ["memory_search","memory_get"]`,
+`deterministicRecallToolName: "memory_search"`,
+`supportsPrivateTranscriptRecall: true`, and `publicArtifacts` (empty list
+in v1).
+
+Tools are registered under **exactly** `memory_search` and `memory_get` —
+the host hardcodes these names in doctor, the tool-surface fallback,
+core-tool-facts, and status reactions (unlike the memory-lancedb precedent).
+
+## Configuration keys
+
+| Key | Meaning |
+| --- | --- |
+| `agentDatabases` | Per-agent database override map; omitted agents resolve by convention to `<agent>_memory` (first-class key, auditable without source — TC-430-033). |
+| `databaseDefaults` | Shared connection defaults. Credentials normally come from `~/.openclaw/postgres.json`; `password` is a declared secret input. |
+| `memory_type_priorities` | Per-type ranking weights multiplied into hybrid relevance. Omitted types rank at the documented default **1.0** — never excluded (TC-430-043). |
+| `dreaming` | Maintenance settings. `enabled` must be `false` in the deployed config (see above); `frequency` configures the plugin's own maintenance job (lands with C8). |
+| `embedding` | `model` accepts only `snowflake-arctic-embed2` (single model, no fallback — AC1); `apiKey` is a declared secret input. |
+
+Wrong-typed values are rejected at load time with actionable errors, both by
+the manifest schema (host gate) and the plugin's own normalizer (TC-430-079).
+
+## Credentials
+
+`src/shared/pg-pool.ts` follows the turn-context #408/SE-#375 pattern:
+`~/.openclaw/postgres.json` → explicit `{host, port, database, user,
+password}` object straight into the `pg.Pool` constructor. The module never
+writes `process.env`, and secrets are never logged (TC-430-113/114/118).
+
+## Known capture gaps (by design, tracked)
+
+- **nova-mind#847** — dashboard/webchat replies fire no `message_sent`-equivalent
+  host hook; assistant-side capture is impossible there until the host adds
+  one.
+- **nova-mind#848** — `agent_chat` replies (via the `agent_chat_send` tool)
+  bypass the host delivery core and fire no `message_sent`.
+
+Both are cited from issue text, not implied: consumers of
+`channel_transcripts` must treat those two surfaces as user-side-only until
+the follow-ups land.

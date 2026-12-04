@@ -52,6 +52,7 @@ import {
 } from "../src/index.ts";
 
 const execFileAsync = promisify(execFile);
+const hostImport = (rel: string) => import(path.join(HOST_SRC, rel));
 const HOST_SRC =
   process.env.OPENCLAW_HOST_SRC_OVERRIDE || "/home/nova/nova-openclaw-production";
 const PLUGIN_DIR = path.resolve(import.meta.dirname, "..");
@@ -71,6 +72,16 @@ let stateDir: string;
 let workspaceDir: string;
 let adminPool: AgentPoolLike;
 const seedPools: AgentPoolLike[] = [];
+
+function deployedPluginsConfig(): Record<string, unknown> {
+  return {
+    allow: [PLUGIN_ID, "memory-core"],
+    load: { paths: [PLUGIN_DIR] },
+    entries: {
+      [PLUGIN_ID]: { enabled: true, config: { dreaming: { enabled: false } } },
+    },
+  };
+}
 
 interface ChildSummary {
   plugins: Array<{ id: string; status: string; memorySlotSelected: boolean; rootDir: string }>;
@@ -156,6 +167,74 @@ function childBoot(request: {
       }
     });
   });
+}
+
+/**
+ * IN-WORKER memory-core runtime search (ruling follow-up): drive
+ * memory-core's OWN manager machinery — getMemorySearchManager +
+ * searchMemoryForCli (extensions/memory-core/src/memory/search-manager.ts
+ * + memory-search-operation.ts) — the real capability surface its legacy
+ * runtime wraps, loaded through the harness resolver in the WORKER
+ * (where these modules load fine, unlike under the tsx child, whose
+ * lazy-load failed on unicorn-magic exports).  The cfg pins
+ * agents.defaults.workspace to the harness workspace so memory-core's
+ * file store is exactly what we seed — its real config resolution, no
+ * admission, no host patching.
+ */
+async function memoryCoreRuntimeSearch(query: string): Promise<Record<string, unknown>> {
+  const searchManagerMod = (await hostImport(
+    "extensions/memory-core/src/memory/search-manager.ts"
+  )) as {
+    getMemorySearchManager: (p: unknown) => Promise<{ manager: unknown; error?: string }>;
+    closeMemorySearchManager: (p: unknown) => Promise<void>;
+  };
+  const op = (await hostImport(
+    "extensions/memory-core/src/memory-search-operation.ts"
+  )) as { searchMemoryForCli: (p: unknown) => Promise<unknown> };
+  // NOTE: `plugins` must be the CALL RESULT (deployedPluginsConfig()), not
+  // the function itself — a function value in the cfg is exactly what the
+  // manager's background worker task fails to structured-clone
+  // (DataCloneError names it verbatim).
+  const cfg = {
+    channels: {},
+    plugins: deployedPluginsConfig(),
+    // sources: ["memory"] scopes the index to MEMORY.md/memory/*.md only —
+    // the plugin's deployed v1 scope (TC-430-013) likewise indexes no
+    // sessions, and the default sources would additionally spawn the
+    // host's sessionTranscript worker task on sync.
+    memory: { search: { sources: ["memory"] } },
+    agents: { defaults: { workspace: workspaceDir } },
+  };
+  // memory-core's own direct-manager test fixture pattern
+  // (memory/background-context.test-support.ts): AsyncLocalStorage.snapshot()
+  // is the sanctioned background-context runner for driving the manager
+  // OUTSIDE managed plugin loading.  No host patching — the same value
+  // memory-core's tests pass.
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const managerResult = await searchManagerMod.getMemorySearchManager({
+    cfg,
+    agentId: "main",
+    runInBackgroundContext: AsyncLocalStorage.snapshot(),
+  });
+  if (!managerResult.manager) {
+    return { status: "error", error: managerResult.error ?? "no manager" };
+  }
+  try {
+    // Build/refresh the file index first — the same public entry point the
+    // host CLI uses (manager.sync).  Without it the published index is
+    // stale and search returns [] (stale=true + repair notice).
+    await (managerResult.manager as { sync: () => Promise<void> }).sync();
+    const result = await op.searchMemoryForCli({
+      manager: managerResult.manager,
+      cfg,
+      agentId: "main",
+      query,
+      assertCurrent: () => {},
+    });
+    return { status: "ok", result };
+  } finally {
+    await searchManagerMod.closeMemorySearchManager({ cfg, agentId: "main" }).catch(() => {});
+  }
 }
 
 /** The host's startup-plan resolver + its own fixtures (the alpha pattern). */
@@ -301,13 +380,7 @@ describe("C12b-1 (cap enforced): rollback / flip-flop — TC-430-074..078", () =
     },
   );
 
-  it.skip(
-    // BLOCKED (next turn): the ruling-(b) capability surface is wired, but
-    // memory-core's LAZY runtime module fails to load in the boot child:
-    // 'No "exports" main defined in .../npm-run-path@6.0.0/.../unicorn-magic/package.json'
-    // — a tsx/ESM interop failure in its transitive deps.  TC-076(a)
-    // (no data loss) stays provable in-suite; this skip covers the (b)
-    // no-continuity half only.
+  it(
     "TC-430-076: rollback keeps nova-mind's Postgres data untouched AND memory-core does not see it (both asserted separately)",
     { timeout: 240_000 },
     async () => {
@@ -328,14 +401,6 @@ describe("C12b-1 (cap enforced): rollback / flip-flop — TC-430-074..078", () =
       // asserted through memory-core's own LEGACY RUNTIME search
       // (capability.runtime.searchForCli) — a real capability surface
       // under the flipped config.
-      const flipped = await childBoot({
-        slot: "memory-core",
-        dreamingEnabled: true,
-        db: ROLLBACK_DB,
-        providerSearch: { query: "rollback_marker nova-mind accumulated" },
-      });
-      expect(flipped.plugins.find((p) => p.id === "memory-core")?.status).toBe("loaded");
-
       // (a) NO DATA LOSS: the Postgres row is untouched and directly queryable.
       const after = await pool.query(
         `SELECT value FROM entity_facts WHERE entity_id = 77 AND key = 'rollback_marker'`
@@ -345,10 +410,15 @@ describe("C12b-1 (cap enforced): rollback / flip-flop — TC-430-074..078", () =
       );
 
       // (b) NO ROUND-TRIP CONTINUITY (documented, not silent): memory-core's
-      // on-disk-backed runtime search does NOT return our Postgres fact.
-      const searchResult = JSON.stringify(flipped.providerSearchResult);
-      expect(searchResult).not.toMatch(/"status"\s*:\s*"error"/);
-      expect(searchResult).not.toContain("nova-mind accumulated this fact while owning the slot");
+      // own manager machinery — its real file-backed search over its real
+      // config-resolved workspace — does NOT return our Postgres fact.
+      const coreSearch = await memoryCoreRuntimeSearch(
+        "rollback_marker nova-mind accumulated"
+      );
+      expect(JSON.stringify(coreSearch)).not.toMatch(/"status"\s*:\s*"error"/);
+      expect(JSON.stringify(coreSearch)).not.toContain(
+        "nova-mind accumulated this fact while owning the slot"
+      );
     },
   );
 
@@ -394,11 +464,7 @@ describe("C12b-1 (cap enforced): parity smoke — TC-430-089/090", () => {
   const PARITY_SENTENCE =
     "the parity smoke probe sentence about quaternion drift correction";
 
-  it.skip(
-    // BLOCKED (next turn): same lazy-runtime module-load failure as
-    // TC-076 — the ruling-(b) searchForCli path is wired and the nova-mind
-    // half (searchMemory) is green in-suite; memory-core's half awaits the
-    // child module-load fix.
+  it(
     "TC-430-089 (smoke): the same exact-keyword query returns well-formed, content-matching results from BOTH backends",
     { timeout: 300_000 },
     async () => {
@@ -409,9 +475,15 @@ describe("C12b-1 (cap enforced): parity smoke — TC-430-089/090", () => {
         `# Memory\n\n- ${PARITY_SENTENCE}\n`
       );
       const pool = seedPools[0];
+      // embedding_model is REQUIRED by buildHybridSql's WHERE clause
+      // (src/search.ts: `me.embedding_model = $model`); a NULL-model row
+      // is invisible to the keyword half too.  Seeding without an embedding
+      // keeps the vector half degraded-to-null — the keyword half matches,
+      // which is the surface this smoke asserts.  Same shape as the C11a
+      // live suite's seeded rows.
       await pool.query(
-        `INSERT INTO memory_embeddings (source_type, source_id, content)
-         VALUES ('lesson', 'L-c12b-parity', $1)`,
+        `INSERT INTO memory_embeddings (source_type, source_id, content, embedding_model)
+         VALUES ('lesson', 'L-c12b-parity', $1, 'snowflake-arctic-embed2')`,
         [PARITY_SENTENCE]
       );
 
@@ -446,26 +518,23 @@ describe("C12b-1 (cap enforced): parity smoke — TC-430-089/090", () => {
       } finally {
         await searchRegistry.closeAll();
       }
-      // MEMORY-CORE (slot flipped): its own legacy runtime, same query.
-      const core = await childBoot({
-        slot: "memory-core",
-        dreamingEnabled: true,
-        providerSearch: { query: "parity smoke probe sentence quaternion drift" },
-      });
+      // MEMORY-CORE: its own manager machinery in-worker, same query —
+      // the file store is the harness workspace we seeded above (the
+      // cfg pins agents.defaults.workspace to it).
+      const coreSearch = await memoryCoreRuntimeSearch(
+        "parity smoke probe sentence quaternion drift"
+      );
 
       // SMOKE parity: both surfaces return the seeded content; ranking
       // divergence between engines is EXPECTED, never asserted.
       expect(novaFlat).toContain("parity smoke probe sentence");
-      const coreFlat = JSON.stringify(core.providerSearchResult);
+      const coreFlat = JSON.stringify(coreSearch);
       expect(coreFlat).not.toMatch(/"status"\s*:\s*"error"/);
       expect(coreFlat).toContain("parity smoke probe sentence");
     },
   );
 
-  it.skip(
-    // BLOCKED (next turn): same lazy-runtime module-load failure; ours
-    // (listIntents) is green in-suite, the memory-core registration-parity
-    // half awaits the child fix.
+  it(
     "TC-430-090 (smoke): intent list parity — both backends list armed intents",
     { timeout: 300_000 },
     async () => {
@@ -506,13 +575,13 @@ describe("C12b-1 (cap enforced): parity smoke — TC-430-089/090", () => {
       const core = await childBoot({
         slot: "memory-core",
         dreamingEnabled: true,
-        providerSearch: { query: "parity smoke probe intent" },
       });
       const coreTools = core.tools
         .filter((t) => t.pluginId === "memory-core")
         .flatMap((t) => t.names);
       expect(coreTools).toContain("intent");
-      expect(JSON.stringify(core.providerSearchResult)).not.toMatch(/"status"\s*:\s*"error"/);
+      const coreSearch = await memoryCoreRuntimeSearch("parity smoke probe intent");
+      expect(JSON.stringify(coreSearch)).not.toMatch(/"status"\s*:\s*"error"/);
     },
   );
 });

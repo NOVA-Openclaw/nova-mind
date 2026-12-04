@@ -101,13 +101,25 @@ cd "$HOST"
 #    --user --scope), fallback to the node heap ceiling + ulimit -v. ──
 NMM_HARNESS_MEM_MAX_MB="${NMM_HARNESS_MEM_MAX_MB:-2048}"
 if systemd-run --user --scope -- true >/dev/null 2>&1; then
-  exec systemd-run --user --scope \
+  # NOT exec (same reason as the fallback branch): keep this shell alive so
+  # the EXIT-trap passfile cleanup fires after vitest exits.
+  systemd-run --user --scope \
     -p MemoryMax=${NMM_HARNESS_MEM_MAX_MB}M \
     -p MemorySwapMax=0 \
     -- npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
+  status=$?
+  cleanup_passfile
+  exit $status
 else
   echo "[se1509-harness] systemd-run --user unavailable — falling back to NODE_OPTIONS heap ceiling + ulimit -v" >&2
   export NODE_OPTIONS="--max-old-space-size=${NMM_HARNESS_MEM_MAX_MB}"
   ulimit -v $(( NMM_HARNESS_MEM_MAX_MB * 1024 )) 2>/dev/null || true
-  exec npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
+  # NOT exec: exec would replace this shell and the EXIT-trap passfile
+  # cleanup would never fire (verified: each exec'd run leaked exactly one
+  # .pgpass.* until the next run's pre-run sweep).  Run vitest as a child,
+  # then clean up and propagate its exit status.
+  npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
+  status=$?
+  cleanup_passfile
+  exit $status
 fi

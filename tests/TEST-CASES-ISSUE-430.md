@@ -285,11 +285,12 @@ With the deployed config (memory-core fully unloaded per Area 2), assert an `int
 **Type:** unit (schema diff) | **CI:** single
 Diff the new plugin's `intent` tool input/output schema against memory-core's (`extensions/memory-core/index.ts:364-371` and its contract types). Assert no breaking shape change for existing callers (agent loop code that calls `intent` doesn't need to change).
 
-### TC-430-046 (REVISED — Step 4 Round 1, Q1 ruling): memory-core's existing intents are imported exactly once, idempotently, at cutover
+### TC-430-046 (REVISED — Step 4 Round 2, Q1 final ruling): intent import runs on every plugin boot, idempotent by memory-core intent id, until memory-core's intent store is retired
 **Type:** integration, migration | **CI:** dual
-Per the Step-4 Round-1 ruling (Q1): intent continuity across cutover is a **one-time idempotent import** of memory-core's existing intents into the new plugin's per-agent DB, not an ongoing bridge and not a "clean break." Seed intents via memory-core, flip the slot to the new plugin (triggering the import), and assert: (a) every pre-existing intent is now listable/cancelable via the new plugin's `intent` tool with equivalent content; (b) re-running the import procedure (e.g. a second gateway boot, or an explicit re-invocation) creates **zero duplicate** intent rows — the import must be keyed on a stable identity (e.g. memory-core's original intent id recorded on the imported row) so it can detect "already imported" and skip, not merely "insert if table was empty."
-**QA pushback (recorded, not blocking):** recommend the import be implemented using the same idempotent-job-ownership pattern as the maintenance scheduler (R4 / TC-430-108, declaration-key-gated, checked-and-skipped on repeat), rather than an ad hoc one-off migration script — a structural guarantee is more testable and more resistant to "someone reruns the migration by hand" than relying on implementer discipline alone. Also flagging a race-window question for I)ruid: intents created in memory-core *after* the one-time import runs but *before* the slot flip is fully rolled out (if cutover isn't instantaneous across a fleet) would not be captured — confirm whether this window is acceptable or needs a cutoff procedure (e.g. freeze intent creation during the cutover window).
-**Pass:** all pre-existing intents present post-import with correct content; re-running the import is a verified no-op (row counts unchanged, no duplicate-id rows); import keys off a stable source-identity field.
+Per the Step-4 Round-2 final ruling on Q1: the one-time-sounding "import" is actually a **run-on-every-boot, idempotent-by-source-id** reconciliation, built on the same idempotent job-ownership mechanism as the maintenance scheduler (Area 15) — not a literal one-off migration script. It runs on every plugin boot and continues running until memory-core's intent store is retired (tracked as part of the #18-era on-disk cleanup), specifically so that intents created in memory-core during a staggered, non-instantaneous fleet cutover are still picked up.
+Seed intents via memory-core, flip the slot to the new plugin (triggering the first import on boot 1), and assert: (a) every pre-existing intent is now listable/cancelable via the new plugin's `intent` tool with equivalent content; (b) re-running the import on a second boot (no new memory-core intents added) creates **zero duplicate** rows, keyed on memory-core's original intent id recorded on the imported row; (c) **the staggered-cutover case this ruling specifically targets:** create a new intent directly in memory-core's store *after* boot 1's import has already run, then trigger a second gateway boot (boot 2) — assert that newly-created intent is now imported, present, and listable via the new plugin, and that boot 2 did **not** re-duplicate any of the intents already imported at boot 1.
+**Pass:** boot 1 imports all pre-existing intents; boot 2 with no new source intents is a verified no-op (unchanged row count, no duplicate-id rows); boot 2 with a new post-boot-1 memory-core intent imports exactly that one new intent and nothing else duplicates; import keys off a stable source-identity field (memory-core's original intent id) on every run, not just the first.
+**Resolved from Step 4 Round 1:** the mechanism question (ad hoc script vs. idempotent job-ownership pattern) and the staggered-cutover race-window question are both closed by this ruling — no outstanding QA pushback remains on Q1.
 
 ### TC-430-047: intent data is persisted in `nova_memory` (or the resolved per-agent DB), not a separate/undeclared store
 **Type:** integration | **CI:** dual
@@ -417,10 +418,11 @@ Direct regression test for the #748-noted "`message_count` is 0 on populated ses
 **Type:** integration, end-to-end | **CI:** dual
 Reproduce the exact #748 scenario: a channel where the last row was previously `role='user'` only because no assistant row was ever written. After this fix, send a reply and assert the tail-flag check (the logic described in #748 as `proactive-gate-check.py` step 2, nova-workspace) sees a trailing `role='assistant'` row and does not flag `unanswered_user`. This test lives in nova-mind's integration suite as a consumer-side regression check even though `proactive-gate-check.py` itself is in `nova-workspace`; coordinate the fixture/schema expectations with that repo's owners if the check script needs a parallel update.
 
-### TC-430-073 (REVISED — Step 4 Round 1, Q7 ruling): dashboard/webchat replies — tracked via a filed follow-up issue, not silently passing
+### TC-430-073 (REVISED — Step 4 Round 2, Q7 resolved): dashboard/webchat replies — tracked via nova-mind#847, not silently passing
 **Type:** N/A (documentation/follow-up check) | **CI:** none
-Per the Final Design, dashboard/webchat replies fire no `message_sent`-equivalent hook today. Assert only that this is explicitly tracked as a follow-up issue reference in the plugin's own README/CHANGELOG, not implied as covered by Area 9's other tests. See "Untestable / out-of-scope items."
-**Step-4 Round-1 update (Q7):** I)ruid is filing a tracking issue for this gap during the current SE run. **Action item, not yet resolvable in this document:** once the issue number is known, update this test case and the plugin's README/CHANGELOG reference to cite it by number. Until then, the pass condition is "a dashboard/webchat outbound-capture gap is referenced by an open, filed issue number" — a placeholder reference is not acceptable at sign-off.
+Per the Final Design, dashboard/webchat replies fire no `message_sent`-equivalent hook today. Assert this is explicitly tracked as a follow-up by referencing the filed issue in the plugin's own README/CHANGELOG, not implied as covered by Area 9's other tests.
+**Resolved (Q7):** the follow-up issue is filed — **nova-mind#847** (https://github.com/NOVA-Openclaw/nova-mind/issues/847). The plugin's README/CHANGELOG must cite this issue number by name for the dashboard/webchat outbound-capture gap. The prior placeholder ("update when known") is now closed — this is a hard documentation requirement, not a wait-and-see item.
+**Pass:** README/CHANGELOG contains an explicit reference to nova-mind#847 for this gap.
 
 ---
 ## Area 10 — Rollback: slot flip back to memory-core restores behavior without data loss
@@ -673,33 +675,33 @@ Confirm the plugin reads DB credentials from the same `postgres.json`-equivalent
 ---
 ## Area 17 — Latency budget
 
-**Added:** Step 4, Round 1 (gap R6).
-**Covers:** p95 latency for `memory_search`/`memory_get` on a production-representative corpus, measured in CI; active-memory's trigger-recall budget.
-**QA pushback (recorded — see "Disagreements" below):** no concrete numeric p95 target was supplied with gap R6. The tests below are written against "a documented budget" as a placeholder; this is a genuine open item, not a QA oversight — a latency gate without a pinned number cannot fail a CI run, only report. Recommend I)ruid or the implementer pin a concrete number (seeded from active-memory's existing documented recall-budget, if one exists, or a fresh SLO) before Step 5 implementation begins, so these tests have an actual pass/fail threshold at first run rather than being retrofitted later.
+**Added:** Step 4, Round 1 (gap R6). **Numeric gates pinned:** Step 4, Round 2 (Project Leadership final decision).
+**Covers:** p95 latency for `memory_search`/`memory_get` on a production-representative corpus, measured in CI; active-memory's trigger-recall budget. Rationale (Leadership, Round 2): `memory_search` is an explicit in-turn tool call that sits alongside turn-context's own injection, so it must stay well under a normal tool round trip — the pinned numbers below reflect that.
 
-### TC-430-119: `memory_search` p95 latency on a production-representative corpus, measured in CI
+### TC-430-119 (PINNED — Step 4 Round 2): `memory_search` p95 ≤ 750 ms on a production-representative corpus, measured in CI
 **Type:** performance, integration | **CI:** dual
-Seed a staging corpus whose row counts (entity_facts, lessons, channel_transcripts, embeddings) match real production `nova_memory`'s current scale (pull actual row counts from production via a read-only count query, never copy production data itself — synthetic fixture data at matching volume). Run a representative query mix (N ≥ 100 queries) and measure p95 latency in the CI job. Assert p95 is at or under the documented budget (placeholder pending a pinned number — see pushback above).
-**Pass:** p95 ≤ documented budget; raw measurement is recorded in CI output regardless of pass/fail so regressions are visible over time even before a hard gate is pinned.
+Seed a staging corpus whose row counts (entity_facts, lessons, channel_transcripts, embeddings) match real production `nova_memory`'s current scale (pull actual row counts from production via a read-only count query, never copy production data itself — synthetic fixture data at matching volume). Run a representative query mix (N ≥ 100 queries) and measure p95 latency in the CI job.
+**Pass:** p95 ≤ 750 ms. Raw measurement is recorded in CI output regardless of pass/fail so regressions are visible over time.
 
-### TC-430-120: `memory_get` p95 latency under the same corpus-size conditions
+### TC-430-120 (PINNED — Step 4 Round 2): `memory_get` p95 ≤ 150 ms under the same corpus-size conditions
 **Type:** performance, integration | **CI:** dual
 Same methodology as TC-430-119, applied to `memory_get` across a representative mix of path types (entity_facts/lessons/channel_transcripts addressing per Area 13).
+**Pass:** p95 ≤ 150 ms.
 
-### TC-430-121: active-memory's lane-1 trigger recall completes within its documented recall budget
+### TC-430-121 (PINNED — Step 4 Round 2): active-memory's lane-1 trigger recall completes within its documented recall budget (15,000 ms)
 **Type:** performance, integration | **CI:** dual
-Drive a lane-1 trigger-recall scenario (TC-430-007) end-to-end and measure wall-clock time from trigger detection to recall-tool-result availability. Assert it fits within whatever budget `active-memory` documents for deterministic/trigger-based recall (confirm the exact documented number from `extensions/active-memory` docs/source rather than assuming a figure here).
-**Pass:** measured latency within the documented active-memory budget.
+Drive a lane-1 trigger-recall scenario (TC-430-007) end-to-end and measure wall-clock time from trigger detection to recall-tool-result availability. The documented budget is `DEFAULT_TIMEOUT_MS = 15_000` (15 seconds), the recall-subagent run timeout defined at `extensions/active-memory/types.ts:4` and consumed by the lane-1 recall-subagent path (`extensions/active-memory/recall-run.ts`, `runRecallSubagent`). This is a real, named, in-source constant — not the 1000 ms fallback contemplated when this gap was first raised, since a documented number does exist. (For completeness: `extensions/active-memory/types.ts` also defines `DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS = 45_000` for the separate CLI-runtime recall path, which is not the budget this test targets — lane-1's in-turn trigger recall uses `DEFAULT_TIMEOUT_MS`, not the CLI-runtime constant.)
+**Pass:** measured lane-1 recall wall-clock time ≤ 15,000 ms.
 
-### TC-430-122: latency does not degrade unacceptably under concurrent multi-agent load
+### TC-430-122 (PINNED — Step 4 Round 2): concurrent multi-agent p95 ≤ 2× the single-agent baseline
 **Type:** performance, load | **CI:** dual
-Paired with Area 4's concurrency-isolation tests (TC-430-037), but measuring time rather than correctness: fire concurrent `memory_search` calls from 3+ agents simultaneously and assert p95 latency per agent does not degrade beyond a documented multiplier (e.g. no more than 2x the single-agent baseline) versus TC-430-119's isolated measurement.
-**Pass:** concurrent p95 within the documented degradation tolerance.
+Paired with Area 4's concurrency-isolation tests (TC-430-037), but measuring time rather than correctness: fire concurrent `memory_search` calls from 3+ agents simultaneously and assert p95 latency per agent does not exceed 2× TC-430-119's isolated single-agent p95 baseline (i.e. ≤ 1,500 ms, derived from the pinned 750 ms baseline — this test's gate is the ratio, so it moves automatically if TC-430-119's baseline measurement legitimately shifts within its own 750 ms gate).
+**Pass:** concurrent p95 ≤ 2× the measured single-agent p95 from TC-430-119.
 
-### TC-430-123: a CI latency-regression gate exists and fires on regression, not just on first-run absolute breach
+### TC-430-123 (PINNED — Step 4 Round 2): CI latency-regression gate fails at a p95 increase of more than 25% over the rolling baseline
 **Type:** CI meta-test, performance | **CI:** dual
-Confirm the CI pipeline records each run's p95 measurements as a baseline and fails (or loudly flags) a subsequent run whose p95 regresses beyond a defined percentage versus the rolling baseline — catching slow creeping regressions that never individually breach the absolute budget in TC-430-119/120 but cumulatively would.
-**Pass:** a deliberately-injected synthetic slowdown (e.g. an artificial delay added to the query path in a test-only build) is caught by the regression gate even when still under the absolute budget.
+Confirm the CI pipeline records each run's p95 measurements (for `memory_search` and `memory_get` independently) as a rolling baseline and fails the build when a subsequent run's p95 regresses by more than 25% relative to that rolling baseline — catching slow creeping regressions that never individually breach the absolute budgets in TC-430-119/120 but cumulatively would. This is independent of, and in addition to, the absolute 750 ms / 150 ms gates: a run can pass the absolute gate and still fail this one if it regressed >25% from a comfortably-under-budget baseline.
+**Pass:** a deliberately-injected synthetic slowdown of just over 25% versus a recorded baseline (e.g. an artificial delay added to the query path in a test-only build) is caught by the regression gate even when the absolute p95 is still under 750 ms / 150 ms; a slowdown of under 25% does not spuriously fail the gate.
 
 ---
 ## Area 18 — Lifecycle and clean shutdown
@@ -889,5 +891,40 @@ This section supplements, rather than replaces, the Step-3 traceability matrix a
 2. **Q1 (intent import) — recommend implementing via the same idempotent-job-ownership mechanism as the maintenance scheduler (Area 15), not an ad hoc migration script.** Not a disagreement with the decision itself, but with leaving the *mechanism* unspecified — "re-running creates no duplicates" is much more reliably true if it's structurally the same pattern as the already-required maintenance-job idempotency, rather than a one-off script relying on implementer discipline. Also flagged a genuine open sub-question: intents created in memory-core during a non-instantaneous fleet cutover window would not be captured by a single one-time import — worth a explicit answer before Step 5, not necessarily a blocker.
 3. **Q6 (same-DB hard failure) — agreed with the decision, but the detection mechanism needs to be specified, not assumed.** TC-430-086's revision adds an explicit sub-case for same-physical-database-via-different-config-strings (host aliases, connection pooling, schema-only separation) to close a plausible loophole where naive string-equality detection would miss a real isolation breach. This isn't disagreement with Q6 so much as making sure the test actually enforces what Q6 intends.
 4. **No disagreement with Q2, Q3, Q4, Q5, Q7, Q8 as decided** — each is actionable as stated and has been reflected directly in the relevant test case(s) with no QA-side concerns beyond what's noted above.
+
+---
+
+## Step 4, Round 2 (FINAL) — Project Leadership final decisions
+
+Round 2 closes out the remaining open items from Round 1. **Test design is approved as of this round.**
+
+### Latency gates pinned (resolves the Round-1 R6 pushback)
+
+| TC ID | Gate | Value | Source |
+|---|---|---|---|
+| TC-430-119 | `memory_search` p95 | ≤ 750 ms | Leadership decision, Round 2 |
+| TC-430-120 | `memory_get` p95 | ≤ 150 ms | Leadership decision, Round 2 |
+| TC-430-121 | active-memory lane-1 trigger recall | ≤ 15,000 ms | `DEFAULT_TIMEOUT_MS = 15_000`, `extensions/active-memory/types.ts:4` — a real documented in-source constant, not the 1000 ms fallback contemplated when this gap was first raised |
+| TC-430-122 | concurrent multi-agent p95 | ≤ 2× single-agent baseline (≤ 1,500 ms derived from TC-119's 750 ms) | Leadership decision, Round 2 |
+| TC-430-123 | CI regression gate | fails at p95 increase > 25% over rolling baseline | Leadership decision, Round 2 |
+
+**QA note:** TC-430-121's documented budget was independently verified in source rather than assumed — `extensions/active-memory/types.ts` defines both `DEFAULT_TIMEOUT_MS = 15_000` (the lane-1 recall-subagent timeout actually consumed by `recall-run.ts`'s `runRecallSubagent`) and a separate `DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS = 45_000` for the CLI-runtime recall path. The 15,000 ms figure is the correct citation for lane-1 in-turn trigger recall specifically; the 45,000 ms constant governs a different path and would be the wrong number to cite here.
+
+### Q1 (intent continuity) — final mechanism confirmed, Round-1 pushback resolved
+The import is not one-time in the literal sense — it runs on **every plugin boot**, is idempotent by memory-core's original intent id, and continues running until memory-core's intent store is retired (#18-era cleanup). This directly closes both open items from Round 1: the mechanism now is explicitly the same idempotent job-ownership pattern as Area 15 (not an ad hoc script), and the staggered-fleet-cutover race window is closed because every boot re-checks for not-yet-imported intents. TC-430-046 is revised accordingly (see Area 6) with an explicit new sub-case: an intent created in memory-core *after* the first import, picked up correctly on a later boot with no duplicates.
+
+### Q6 (same-physical-DB detection) — accepted as written
+TC-430-086's detection-robustness sub-case (host aliases, connection pooling, schema-only separation, not just literal database-name string equality) is accepted without further change.
+
+### Q7 (dashboard/webchat follow-up) — resolved
+Tracking issue filed: **nova-mind#847** (https://github.com/NOVA-Openclaw/nova-mind/issues/847). TC-430-073 updated to cite it directly as a hard documentation requirement, closing the "update when known" placeholder from Round 1.
+
+### Updated disagreements/pushback status
+All Round-1 pushback items are now resolved:
+1. ~~R6 latency budget unpinned~~ — **resolved**, numbers pinned above.
+2. ~~Q1 import mechanism/race window unspecified~~ — **resolved**, every-boot idempotent mechanism confirmed and tested (TC-430-046).
+3. Q6 same-DB detection robustness — **accepted as written**, no further action.
+
+QA has no remaining disagreements with the Step 4 design as of this round.
 
 ---

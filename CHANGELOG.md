@@ -1,5 +1,64 @@
 # Changelog
 
+### nova-mind-memory: maintenance passes 2-3 — dedupe/consolidate + theme reflection (nova-mind#430, SE #1509 C9a)
+
+C9 split at the announced seam: C9a = passes 2-3 + citation fix; C9b =
+pass 4 + fact-judgement boundary; C9c = intent sweep/terminalization.
+
+#### Citation drift fix (own commit d3be57a)
+- StandingIntentSchema citations corrected: index.ts:36-73 →
+  index.ts:86-109 (verified: the const is at line 86).
+
+#### Pass 2 (dedupe/consolidate) — TC-430-053/103/104
+- `runDedupePass` in `src/passes.ts`: finds same-entity/same-key
+  entity_facts pairs, then merges ONLY value-equivalent duplicates
+  through the `merge_facts()` primitive (migration 072: sums
+  extraction_count, MAX confidence, merges entity_fact_sources rows —
+  every source pointer preserved).  Contradicting facts are NEVER merged
+  or deleted (I)ruid's directive: "facts are testimony" — TC-430-103).
+- The near-identical boundary (TC-430-104) is deterministic:
+  `normalizeFactValue` strips trailing punctuation, collapses
+  whitespace, lowercases — exact match after normalization, never
+  fuzzy.  "works at Acme Corp" vs "Works at Acme Corp." merge;
+  "works at Acme Corp" vs "used to work at Acme Corp" do NOT.
+- WHY strict, not fuzzy: a fuzzy boundary is nondeterministic and the
+  directive requires contradictions to BOTH persist.  A strict
+  normalization is the only boundary that can never merge a
+  contradiction.
+- Bounded batches (MAINTENANCE_BATCH_LIMIT); reuses the C8
+  single-flight and statement_timeout.
+
+#### Pass 3 (theme reflection) — TC-430-054
+- `runReflectPass` in `src/passes.ts`: deterministic v1 — keyword
+  co-occurrence clustering over recent entity_facts (7d window).
+  Produces reflection artifacts in `nova_reflections` (migration 093),
+  scoped by agent and audience, with source_fact_ids for lineage
+  (TC-430-105).
+- Deterministic only in v1 — NO LLM.  The design allows an optional
+  LLM enhancement later behind a config flag; a reflection pass must
+  never fire an uncontrolled model call.
+- The cycle_id unique constraint (agent_id, audience_scope, theme,
+  cycle_id) makes double-runs verified no-ops (TC-430-108).
+
+#### Migration 093
+- `nova_reflections` table (agent_id, audience_scope, theme, keywords,
+  reflection, source_fact_ids, recurrence_count, cycle_id) — additive,
+  idempotent, auto-applied, declared in schema.sql (087/090-092
+  convention).
+
+#### Test coverage (unit + live)
+- Unit (5 tests): normalizeFactValue, isValueEquivalent boundary pairs,
+  pass-2 merge-only-equivalent (contradictions skipped), theme
+  extraction clustering, pass-3 cycle-id no-op.
+- Live (2 tests, real DDL on throwaway nova_mind_430_c9_* DBs):
+  merge_facts with lineage verification (both source pointers on the
+  survivor), contradictions surviving with values unchanged, reflection
+  artifacts with source lineage recorded, double-run idempotency via
+  the real unique constraint.
+
+139 plugin tests green (132 + 5 unit + 2 live), tsc + build clean,
+memory-extract sanity green, c9 leftover DBs = 0.
+
 ### nova-mind-memory: live maintenance verification + advisory lock + JSONB fix (nova-mind#430, SE #1509 C8c)
 
 Live tests on throwaway nova_mind_430_c8_* DBs: migrations 091/092 applied

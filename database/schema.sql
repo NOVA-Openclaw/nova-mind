@@ -2064,6 +2064,31 @@ CREATE TABLE IF NOT EXISTS nova_maintenance_state (
 COMMENT ON TABLE nova_maintenance_state IS 'Durable maintenance-scheduler state for the nova-mind-memory plugin (issue #430, migration 092): last cycle time, per-pass markers/results (JSONB), and the enabled flag — one row per agent so /dreaming status survives gateway restarts.';
 
 --
+-- Name: nova_reflections; Type: TABLE; Schema: -; Owner: -
+-- Theme-reflection artifacts from the nova-mind-memory maintenance
+-- pass 3 (issue #430, migration 093).
+--
+
+CREATE TABLE IF NOT EXISTS nova_reflections (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    audience_scope TEXT NOT NULL DEFAULT 'agent-wide',
+    theme TEXT NOT NULL,
+    keywords JSONB NOT NULL DEFAULT '[]',
+    reflection TEXT NOT NULL,
+    source_fact_ids JSONB NOT NULL DEFAULT '[]',
+    recurrence_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    cycle_id TEXT,
+    CONSTRAINT idx_nova_reflections_agent_theme UNIQUE (agent_id, audience_scope, theme, cycle_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_reflections_agent
+    ON nova_reflections (agent_id, created_at DESC);
+
+COMMENT ON TABLE nova_reflections IS 'Theme-reflection artifacts from the nova-mind-memory maintenance pass 3 (issue #430, migration 093). Deterministic v1: keyword co-occurrence clustering over entity_facts, scoped by agent and audience. The cycle_id unique constraint makes double-runs verified no-ops (TC-430-108).';
+
+--
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
 --
 

@@ -52,6 +52,7 @@ import {
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
 import { runSweepPass } from "./sweep.js";
+import { runDedupePass, runReflectPass } from "./passes.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -238,6 +239,17 @@ export default function register(api: PluginApi): void {
                 agentId,
                 runExtractor: (body, env) => runExtractorViaStdin(body, env),
                 logger: { warn: (m) => api.logger.warn(m) },
+              }),
+            // Pass 2 (C9a): dedupe/consolidate — merge ONLY value-equivalent
+            // duplicates through merge_facts(); contradicting facts persist.
+            dedupe: () => runDedupePass({ registry, agentId }),
+            // Pass 3 (C9a): deterministic theme reflection — keyword
+            // co-occurrence clustering into nova_reflections.
+            reflect: () =>
+              runReflectPass({
+                registry,
+                agentId,
+                cycleId: `cycle-${Date.now()}`,
               }),
           },
         },
@@ -454,6 +466,15 @@ export {
   MAX_EXTRACTION_RETRIES,
   DEDUPE_TIMESTAMP_WINDOW_MS,
 } from "./sweep.js";
+export {
+  runDedupePass,
+  runReflectPass,
+  extractThemes,
+  normalizeFactValue,
+  isValueEquivalent,
+  type ThemeCluster,
+  type DedupeCandidate,
+} from "./passes.js";
 export {
   getMemoryRecord,
   parseMemoryPath,

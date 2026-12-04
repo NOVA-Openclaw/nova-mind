@@ -2005,10 +2005,13 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     confidence real DEFAULT 1.0,
     last_confirmed_at timestamptz DEFAULT now(),
     embedding vector(1024),
+    embedding_model text,
     CONSTRAINT memory_embeddings_pkey PRIMARY KEY (id)
 );
 
 COMMENT ON TABLE memory_embeddings IS 'Vector embeddings for semantic memory search. Used by proactive-recall.py.';
+
+COMMENT ON COLUMN memory_embeddings.embedding_model IS 'Embedding model that produced this vector (AC1: single model, no fallback). NULL = unattributed or foreign-dimension; the nova-mind-memory search skips such rows rather than blending models (issue #430, TC-430-035). Seeded by migration 090 (memory/plugins/nova-mind-memory/database/migrations) with a dimension-verified backfill.';
 
 --
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
@@ -2021,6 +2024,12 @@ CREATE INDEX IF NOT EXISTS idx_memory_embeddings_source ON memory_embeddings (so
 --
 
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_vector ON memory_embeddings USING ivfflat (embedding vector_cosine_ops);
+
+-- Partial index mirroring the nova-mind-memory search engine's eligibility
+-- filter (issue #430): only embedded rows attributed to a model are scanned.
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model
+    ON memory_embeddings (embedding_model)
+    WHERE embedding IS NOT NULL;
 
 --
 -- Name: uq_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -

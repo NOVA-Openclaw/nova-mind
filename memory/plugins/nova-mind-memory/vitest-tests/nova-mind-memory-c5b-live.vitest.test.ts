@@ -102,7 +102,11 @@ async function applyMigration090(database: string): Promise<void> {
     "-v",
     "ON_ERROR_STOP=1",
     "-f",
-    join(import.meta.dirname, "..", "..", "..", "migrations", "090_memory_embeddings_model.sql"),
+    // The migration lives in the PLUGIN's database/migrations dir — the
+    // path agent-install.sh:1015-1027 applies automatically (moved there in
+    // the C5c deploy-path commit so the real deploy path and this fixture
+    // are the same path).
+    join(import.meta.dirname, "..", "database", "migrations", "090_memory_embeddings_model.sql"),
   ]);
 }
 

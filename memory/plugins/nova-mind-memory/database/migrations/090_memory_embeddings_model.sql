@@ -29,6 +29,25 @@
 --
 -- The archive table (memory_embeddings_archive) is historical/backup-only
 -- and never read by the search path; it is deliberately left untouched.
+--
+-- DEPLOY PATH (SE #1509 C5c verification, 2026-12-04):
+--   * This file lives in the PLUGIN's database/migrations/ directory, which
+--     agent-install.sh applies automatically (agent-install.sh:1015-1027:
+--     `psql -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f <file>` —
+--     autocommit, NO -1/--single-transaction, so the DO-block's per-batch
+--     COMMIT is legal on this path).  Plugin stages run AFTER the pgschema
+--     schema apply, so the column (also declared declaratively in
+--     database/schema.sql per the 087 precedent) exists before this runs;
+--     the ALTER is then a no-op and only the verified backfill executes.
+--   * Manual apply for pre-installer-stage deploys (peers):
+--       psql -U <agent_user> -d <agent>_memory \
+--         -v ON_ERROR_STOP=1 \
+--         -f memory/plugins/nova-mind-memory/database/migrations/090_memory_embeddings_model.sql
+--     Autocommit is REQUIRED: wrapping in a single transaction (-1) makes
+--     the DO-block's COMMIT fail with 'invalid transaction termination'.
+--   * Idempotent and re-runnable in any order relative to the pgschema
+--     apply: every statement guards itself (IF NOT EXISTS / IS NULL /
+--     SKIP LOCKED re-check).
 
 ALTER TABLE memory_embeddings
     ADD COLUMN IF NOT EXISTS embedding_model text;

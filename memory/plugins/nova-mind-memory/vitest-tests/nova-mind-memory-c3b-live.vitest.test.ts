@@ -33,6 +33,7 @@ import * as os from "os";
 import register from "../src/index.ts";
 import {
   AgentDbRegistry,
+  AgentDatabaseFailedClosedError,
   normalizePluginConfig,
   createPool,
   type AgentPoolLike,
@@ -387,6 +388,55 @@ describe("nova-mind-memory C3b: live throwaway-DB integration (TC-430-030/031/03
       const b = await reg.openForAgent("agentB");
       expect(b.status).toBe("failed-closed");
       expect((await reg.openForAgent("agentA")).status).toBe("failed-closed");
+    },
+    30_000
+  );
+
+  // ── C12b-2 item 9: the TCP HOST-ALIAS variant of case (b). ──
+  // Runs only when the operator supplies NMM_TEST_TCP_DSN
+  // (postgresql://user:password@host:port — the PRODUCTION TCP secret;
+  // tests NEVER create roles or passwords).  Without it, the variant is a
+  // documented skip, not a silent gap.
+  const TCP_DSN = (process.env.NMM_TEST_TCP_DSN ?? "").trim();
+  const tcpVariant = TCP_DSN ? it : it.skip;
+  tcpVariant(
+    "TC-430-086 case (b, TCP host-alias): socket vs TCP alias of the SAME physical database fails both closed (skipped unless NMM_TEST_TCP_DSN is supplied — tests never create roles/passwords)",
+    async () => {
+      // Parse the operator DSN — host/port/user/password only; the
+      // DATABASE stays our throwaway DB.shared, never a production one.
+      const url = new URL(TCP_DSN);
+      const tcpHost = url.hostname || "localhost";
+      const tcpPort = url.port ? Number(url.port) : 5432;
+      const tcpUser = decodeURIComponent(url.username || "") || undefined;
+      const tcpPassword = decodeURIComponent(url.password || "") || undefined;
+      expect(tcpPassword, "operator DSN must carry the TCP secret").toBeTruthy();
+
+      const reg = makeRegistry({
+        databaseDefaults: { host: SOCKET_HOST },
+        agentDatabases: {
+          // agentA: the unix socket; agentB: the TCP host alias.  The
+          // config STRINGS differ (host '/var/run/postgresql' vs e.g.
+          // 'localhost'), so only the live identity probe can catch it.
+          agentA: { database: DB.shared },
+          agentB: {
+            database: DB.shared,
+            host: tcpHost,
+            port: tcpPort,
+            user: tcpUser,
+            password: tcpPassword,
+          },
+        },
+      });
+      const a = await reg.openForAgent("agentA");
+      expect(a.status).toBe("ready");
+      const b = await reg.openForAgent("agentB");
+      expect(b.status).toBe("failed-closed");
+      expect(b.reason).toBe("same_physical_database");
+      expect((await reg.openForAgent("agentA")).status).toBe("failed-closed");
+      expect((await reg.openForAgent("agentA")).reason).toBe("same_physical_database");
+      await expect(reg.ensureUsable("agentB")).rejects.toBeInstanceOf(
+        AgentDatabaseFailedClosedError
+      );
     },
     30_000
   );

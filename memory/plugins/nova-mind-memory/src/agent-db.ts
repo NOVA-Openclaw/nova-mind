@@ -30,7 +30,11 @@ import { createPool } from "./shared/pg-pool.js";
 
 /** Minimal pool surface the registry uses (real pg.Pool satisfies it). */
 export interface AgentPoolLike {
-  query: (text: string) => Promise<{ rows: Record<string, unknown>[] }>;
+  /** Parameterized query — values MUST be used for every variable input (C4). */
+  query: (
+    text: string,
+    values?: unknown[]
+  ) => Promise<{ rows: Record<string, unknown>[] }>;
   end: () => Promise<void>;
 }
 

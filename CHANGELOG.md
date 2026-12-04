@@ -1,5 +1,42 @@
 # Changelog
 
+### nova-mind-memory: audience/authority isolation (nova-mind#430, SE #1509 C4a)
+
+C4 split at the named seam.  C4a: the caller-bound provider handle and the
+audience/authority mechanism — fully hermetic tests (recording fake pools;
+no database).  C4b (announced, next): the TC-430-037 live concurrency
+probe against throwaway nova_mind_430_c4_* databases.
+
+#### Added
+- **`src/audience.ts`** — host-contract types (MemoryAudience,
+  MemoryCallerAuthority) reproduced from
+  src/plugins/memory-provider-types.ts, and `resolveReadScope` following the
+  lancedb `resolveReadDenial` precedent: operator → agent-wide read for the
+  opened agent; host operations never read; a session reads only under a
+  host-minted audience belonging to the SAME agent — owner-private grants
+  agent-wide, conversation grants that conversation's session key ONLY.
+  The audience agentId must match the opened agent or the read is denied
+  (the cross-agent grant-abuse leak TC-430-025 exists to prevent).
+- **Caller-bound handle** (`buildProviderRuntime`): open() resolves the
+  read scope ONCE from the authority (single literal read site — enforced
+  by a static tripwire test) and closes over agent + scope; handle methods
+  take no agent parameter, so a crafted agentId or context swap cannot
+  reroute a bound handle.  `context.assertCurrent()` (+ abort signal) runs
+  BEFORE the first I/O and AGAIN after every await; a mid-flight staleness
+  abort surfaces as a denial, never as stale data (TC-430-026).
+- **Denial fires before any I/O**: a caller without a valid audience never
+  reaches the database at all (TC-430-023 — asserted with zero search
+  queries across 50 randomized caller/audience trials; TC-430-028's
+  private-transcript exclusion is structural, not a filter).
+- **Conversation-scoped probe**: the C4 search body executes a real
+  parameterized query over channel_transcripts (the repo's own migration-
+  067 table) — `WHERE session_key = $1` under a conversation audience,
+  agent-wide under owner-private/operator.  C5 replaces the body with the
+  hybrid ranker while keeping this scope parameterization.  Hit references
+  carry `{providerId: "nova-mind-memory", id}` (host contract).
+- **AgentPoolLike.query** now accepts parameterized values — every
+  variable input goes through bind parameters, never interpolation.
+
 ### nova-mind-memory: live DB-layer verification (nova-mind#430, SE #1509 C3b)
 
 C3b closes the split: live integration tests for the per-agent registry

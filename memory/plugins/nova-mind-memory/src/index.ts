@@ -123,3 +123,11 @@ export {
   type PoolFactory,
   type RegistryHealth,
 } from "./agent-db.js";
+export {
+  resolveReadScope,
+  type MemoryAudience,
+  type MemoryCallerAuthority,
+  type ReadScope,
+  type ReadScopeResolution,
+} from "./audience.js";
+export { PROVIDER_ID } from "./capability.js";

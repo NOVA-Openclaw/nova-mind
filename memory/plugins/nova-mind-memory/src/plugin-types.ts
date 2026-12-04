@@ -31,8 +31,8 @@ export type PluginLogger = {
 /** Caller authority + audience handed to providerRuntime.open (Area 3/C4). */
 export interface MemoryCallerContext {
   agentId: string;
-  /** Host-minted audience; the provider must revalidate via assertCurrent. */
-  authority?: unknown;
+  /** Host-minted authority (never inferred from ids); read once at open. */
+  authority?: import("./audience.js").MemoryCallerAuthority;
   /** Throws when the caller's authority went stale; call around every await. */
   assertCurrent?: () => void;
   signal?: AbortSignal;

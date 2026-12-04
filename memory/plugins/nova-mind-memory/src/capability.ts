@@ -1,5 +1,5 @@
 /**
- * Capability assembly for nova-mind-memory (C2): the single
+ * Capability assembly for nova-mind-memory: the single
  * registerMemoryCapability payload with ALL EIGHT keys own-enumerable.
  *
  * WHY every key is written explicitly, even the undefined ones: the host
@@ -20,21 +20,37 @@ import type {
   MemoryProviderRuntime,
 } from "./plugin-types.js";
 import type { AgentDbRegistry } from "./agent-db.js";
+import {
+  resolveReadScope,
+  type MemoryCallerAuthority,
+  type ReadScope,
+  type ReadScopeResolution,
+} from "./audience.js";
 
-/** Placeholder text every non-C3 surface returns until its chunk lands. */
+/** Provider identity for provider-scoped hit references (host contract). */
+export const PROVIDER_ID = "nova-mind-memory";
+
+/** Placeholder text for surfaces whose chunk has not landed yet. */
 export const SKELETON_REASON =
-  "nova-mind-memory skeleton: the DB-backed implementation lands with C4-C6 (SE #1509)";
+  "nova-mind-memory: the full hybrid search lands with C5 (SE #1509)";
 
 /**
  * Build the provider-neutral runtime (the surface every host consumer
  * prefers: gateway memory.search v2, doctor, active-memory, memory-wiki).
  *
- * C3: the handle is backed by the AgentDbRegistry.  health() aggregates over
- * the registry and answers every authenticated caller; search/get respect
- * the fail-closed status machine — a failed-closed or unavailable agent
- * yields an explicit warning result, never fabricated or blended content.
- * The real query bodies land with C5 (search) and C6 (get); C4 adds the
- * audience scoping inside them.
+ * C4: the handle is CALLER-BOUND.  open() resolves the read scope from the
+ * host-minted authority exactly once and closes over it; the raw authority
+ * object is never held across an await (TC-430-027's tripwire asserts the
+ * literal authority read appears at exactly one site in this file).  Caller
+ * currency is revalidated with context.assertCurrent() BEFORE the first I/O
+ * and AGAIN after every await (TC-430-026); a mid-flight staleness abort
+ * surfaces as a denial, never as stale data.
+ *
+ * Denial rules follow the lancedb precedent (resolveReadDenial): operators
+ * read agent-wide for the opened agent; host operations never read; a
+ * session reads only under an audience minted for the SAME agent —
+ * owner-private grants agent-wide, conversation grants that conversation's
+ * session key ONLY (TC-430-023/024/028).
  */
 export function buildProviderRuntime(params: {
   registry: AgentDbRegistry;
@@ -43,44 +59,89 @@ export function buildProviderRuntime(params: {
   const { registry, loggerDebug } = params;
   return {
     async open({ agentId, context }) {
-      /**
-       * Caller-bound handle.  open() itself never throws on database
-       * status — the handle's methods surface it, and health must answer
-       * even for unhealthy agents.  assertCurrent() is called around the
-       * awaits (Area 3 discipline; C4 extends it inside the query bodies).
-       */
+      // Lazily probe the agent's database; a bad status is surfaced by the
+      // handle's methods and health(), never by throwing from open() (the
+      // host must be able to open a handle just to read health).
       await registry.openForAgent(agentId);
       context.assertCurrent?.();
+
+      // The ONE read site for the raw authority (TC-430-027 static
+      // tripwire: exactly one literal occurrence in this file).
+      const resolution: ReadScopeResolution = resolveReadScope(
+        context.authority as MemoryCallerAuthority | undefined,
+        agentId
+      );
+
+      /** Revalidate caller currency; never trust a value across an await. */
+      const assertCurrent = () => {
+        context.assertCurrent?.();
+        context.signal?.throwIfAborted?.();
+      };
+      const assertReadAllowed = () => {
+        if (resolution.denial) {
+          throw new Error(
+            `nova-mind-memory: memory access denied: ${resolution.denial}`
+          );
+        }
+        assertCurrent();
+      };
+
       const provider: MemoryProviderHandle = {
         capabilities: {
-          // Only the memory corpus is served; "sessions" search would be
-          // declared here only when C5 wires it — never silently claimed.
+          // Only the memory corpus is served; "sessions" would be declared
+          // here only when C5 wires it — never silently claimed.
           sources: ["memory"],
           pagination: false,
           candidates: [],
           projectFilter: false,
         },
-        async search(request) {
-          context.assertCurrent?.();
+        async search(_request) {
           try {
-            // Fail-closed/unavailable agents throw from ensureUsable; the
-            // warning result makes the denial caller-visible without
-            // fabricating an empty-looking success.
-            await registry.ensureUsable(agentId);
-            loggerDebug?.(`search agent=${agentId}: ${SKELETON_REASON}`);
-            return { hits: [] };
+            // Denial fires BEFORE any query: a caller without a valid
+            // audience never reaches the database at all (TC-430-023).
+            assertReadAllowed();
+            const rows = await registry.withAgent(agentId, async (pool) => {
+              const sql =
+                resolution.scope?.kind === "conversation"
+                  ? // Conversation audience: the host-minted session key is
+                    // the ONLY scope — parameterized, never interpolated.
+                    "SELECT id::text, session_key, content FROM channel_transcripts " +
+                    "WHERE session_key = $1 ORDER BY id LIMIT 50"
+                  : // Owner-private/operator: agent-wide over the agent's
+                    // own database.  C5 replaces both bodies with the hybrid
+                    // ranker, keeping this scope parameterization.
+                    "SELECT id::text, session_key, content FROM channel_transcripts " +
+                    "ORDER BY id LIMIT 50";
+              const values =
+                resolution.scope?.kind === "conversation"
+                  ? [resolution.scope.sessionKey]
+                  : [];
+              const result = await pool.query(sql, values);
+              return result.rows ?? [];
+            });
+            // Re-validate AFTER the await: results computed under an
+            // authority that went stale mid-flight are denied, not served.
+            assertCurrent();
+            return {
+              hits: rows.map((row) => ({
+                reference: { providerId: PROVIDER_ID, id: row.id },
+                excerpt: String(row.content ?? "").slice(0, 500),
+              })),
+            };
           } catch (err) {
+            // Denials, staleness aborts and database failures all surface as
+            // explicit warnings — never as fabricated empty success.
             return { hits: [], warnings: [String((err as Error).message)] };
           }
         },
-        async get(request) {
-          context.assertCurrent?.();
+        async get(_request) {
           try {
-            await registry.ensureUsable(agentId);
-            loggerDebug?.(`get agent=${agentId}: ${SKELETON_REASON}`);
+            assertReadAllowed();
+            // C6 lands the <table>:<id> addressing; until then the only
+            // honest answer is an explicit not_found.
+            loggerDebug?.(`get agent=${agentId}: awaiting C6 path addressing`);
             return { status: "not_found" };
           } catch (err) {
-            // Denial surfaces as not_found WITH the warning: never silent.
             return { status: "not_found", warnings: [String((err as Error).message)] };
           }
         },
@@ -90,8 +151,8 @@ export function buildProviderRuntime(params: {
           return registry.health();
         },
         async close() {
-          // Per-caller lease cleanup is a no-op until C4 owns leases; the
-          // registry's own pools close via closeAll() on plugin close.
+          // Per-caller lease cleanup is a no-op until the registry owns
+          // per-open leases; the pools themselves close via closeAll().
         },
       };
       return { provider };
@@ -130,25 +191,22 @@ export function buildPromptSection(params: MemoryPromptSectionParams): string[] 
         "never guessed."
     );
   }
-  lines.push(
-    "Partial, stale, or unavailable recall still requires disclosure."
-  );
+  lines.push("Partial, stale, or unavailable recall still requires disclosure.");
   return lines;
 }
 
 /**
  * providerFlushPlanResolver — the pre-compaction memory flush (Area 8).
  *
- * C2 returns null, which the host treats as "provider-specific skip":
+ * Returns null, which the host treats as "provider-specific skip":
  * compaction proceeds without a flush attempt and the skip is logged by the
  * host (memory-flush-plan.ts guard).  C10 replaces the body with the
  * tools-arm plan persisting to the per-agent DB.  The KEY is registered now
  * so the defence-in-depth argument (ruling C) holds from the first boot.
  */
 export async function resolveFlushPlan(): Promise<MemoryFlushToolsPlan | null> {
-  // Deliberate null: see header. Returning a half-working plan here would be
-  // worse than skipping — a flush that persisted nowhere would silently lose
-  // the pre-compaction context it claims to save.
+  // Deliberate null: a flush that persisted nowhere would silently lose the
+  // pre-compaction context it claims to save.
   return null;
 }
 

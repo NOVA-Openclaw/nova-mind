@@ -1,5 +1,63 @@
 # Changelog
 
+### nova-mind-memory: sweep correctness — content dedupe, true-miss-only enqueue, strict filtering (nova-mind#430, SE #1509 C8c)
+
+Three review-item fixes BEFORE the live tests, in one named commit:
+
+#### Fix 1: content-hash dedupe, not id-prefix isolation (review item 1)
+- The gw: prefix guaranteed C1 rows and sweep rows never collided — by
+  id, which meant every C1-captured message was inserted twice on the
+  first sweep.  Fixed: dedupe by (session, role, NORMALIZED CONTENT,
+  timestamp window).  The SQL narrows candidates by session+role within
+  the window; the source compares whitespace-collapsed, lowercased
+  content in JS.  DEDUPE_TIMESTAMP_WINDOW_MS = 300_000 (±5 min,
+  derivation: C1 captures at hook-fire (arrival) with wall-clock ISO;
+  the store records the platform's own timestamp in epoch ms; the skew
+  is sub-second in practice, and ±5 min gives enormous headroom against
+  clock drift while staying far below the inter-message gap that would
+  cause false cross-message matches).
+- Tested: a session already holding C1 rows sweeps to ZERO inserts; a
+  genuinely missing message inserts exactly once; re-sweeps insert zero.
+
+#### Fix 2: true-miss-only enqueue (review item 2)
+- Only rows the sweep actually INSERTS (pass the content dedupe) get a
+  dead-letter row.  A row C1 already captured was already extracted by
+  the live path — re-enqueuing it would extract it twice and duplicate
+  facts.  The enqueue sits AFTER the dedupe check + insert, so a
+  matched row never reaches it.
+
+#### Fix 3: strict event filtering (review item 3)
+- Channel sessions only: `sn.session_key LIKE 'agent:%:discord:channel:%'`
+  excludes heartbeat (1145 events/7d), main (1096), daily-* (792),
+  agent_chat (857), cron, subagent, and null-key sessions.  Cited: the
+  session-key shape is the discriminator (session_nodes maps
+  current_session_id -> session_key; the shapes are
+  agent:<id>:heartbeat, agent:<id>:main, agent:<id>:cron:<uuid>,
+  agent:<id>:agent_chat:<peer>, agent:<id>:daily-<name>,
+  agent:<id>:discord:channel:<id>).
+- Inbound: excludes compaction continuations ('Continue the'),
+  subagent completions ('[Subagent'), inter-session injections
+  ('[Inter-sessi'), tool-result JSON ('[{"'), and content under 10 chars.
+- Outbound: limited to stopReason='stop' with non-empty, non-silent
+  content (NO_REPLY, HEARTBEAT_OK excluded).  Delivery is NOT marked in
+  the store (verified: stopReason carries toolUse/stop/null/error/
+  aborted but no delivered flag) — C12's harness verifies against live
+  delivery data.
+- Filter keep/drop counts (read-only from the live store, 7d window,
+  counts only, no content):
+  * user: 397 in channel sessions, 221 dropped (system/inter/subagent/
+    continue/null), 176 kept
+  * assistant: 1911 in channel sessions, 1423 dropped (toolUse 1012,
+    null stopReason 343, error 41, aborted 2, silent 25), 488 kept
+
+#### My own defect during bring-up (disclosed)
+- The content-dedupe SQL initially matched on role+timestamp alone —
+  different messages in the same window would falsely dedupe.  Fixed to
+  fetch candidate content and compare in JS (the SQL narrows, the JS
+  confirms).
+
+125 plugin tests green, tsc + build clean, memory-extract sanity green.
+
 ### nova-mind-memory: pass-1 sweep, dead-letter parity, zero-model claim, durable state (nova-mind#430, SE #1509 C8b)
 
 Three review-item fixes (each in its own named commit) + the pass-1 body:

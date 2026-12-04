@@ -452,6 +452,7 @@ export {
   resolveSessionStorePath,
   SWEEP_WINDOW_DAYS,
   MAX_EXTRACTION_RETRIES,
+  DEDUPE_TIMESTAMP_WINDOW_MS,
 } from "./sweep.js";
 export {
   getMemoryRecord,

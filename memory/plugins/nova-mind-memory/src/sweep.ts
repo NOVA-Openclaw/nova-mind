@@ -95,25 +95,27 @@ export async function readMissedWindow(params: {
   const storePath = params.storePath ?? resolveSessionStorePath(params.agentId);
   if (!existsSync(storePath)) return [];
   const windowMs = (params.windowDays ?? SWEEP_WINDOW_DAYS) * 24 * 3600_000;
-  const cutoff = new Date(Date.now() - windowMs).toISOString();
+  const cutoff = Date.now() - windowMs;
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(storePath, { readOnly: true, timeout: 250 });
     try {
-      // ONE bounded SELECT: recent message events joined to their
-      // session keys via session_nodes (session_id -> session_key).
+      // ONE bounded SELECT: recent message events in CHANNEL sessions only.
+      // created_at is epoch MILLISECONDS (verified on the live store).
       const rows = db
         .prepare(
           `SELECT te.event_json AS event_json, sn.session_key AS session_key ` +
             `FROM transcript_events te ` +
-            // One session_key per session_id: session_nodes can carry a
-            // session's history (key remaps), and a bare join would FAN
-            // OUT events — deduped here so one event yields one row.
+            // One session_key per session_id (fan-out dedupe, C8b lesson).
             `LEFT JOIN (SELECT current_session_id, MIN(session_key) AS session_key ` +
             `FROM session_nodes GROUP BY current_session_id) sn ` +
             `ON sn.current_session_id = te.session_id ` +
             `WHERE te.message_role IN ('user','assistant') ` +
             `AND te.created_at >= ? ` +
+            // CHANNEL SESSIONS ONLY: session keys shaped agent:<id>:<provider>:channel:<id>
+            // exclude heartbeat, cron, main, subagent, agent_chat-internal, daily-*
+            // and any other non-channel session (C8b review item 3).
+            `AND sn.session_key LIKE 'agent:%:discord:channel:%' ` +
             `ORDER BY te.created_at DESC LIMIT ?`
         )
         .all(cutoff, SWEEP_STORE_BATCH) as Array<{ event_json: string; session_key: string | null }>;
@@ -125,11 +127,39 @@ export async function readMissedWindow(params: {
           if (!message || typeof message.content !== "string" || !message.content.trim()) {
             continue;
           }
+          const content = message.content;
+          const role = message.role === "assistant" ? "assistant" : "user";
+          // ── STRICT FILTERING (C8b review item 3) ──
+          if (role === "user") {
+            // Inbound: only genuine channel-sender messages.  Exclude:
+            //  - "Continue the" (compaction continuation prompts)
+            //  - "[Subagent Com..." (subagent completion reports)
+            //  - "[Inter-sessi..." (inter-session injected prompts)
+            //  - "[{" (tool-result JSON payloads)
+            //  - null/empty content
+            if (content.startsWith("Continue the") ||
+                content.startsWith("[Subagent") ||
+                content.startsWith("[Inter-sessi") ||
+                content.startsWith("[{\"") ||
+                content.length < 10) {
+              continue;
+            }
+          } else {
+            // Outbound: only clearly final assistant text.  The store
+            // does not mark delivery (verified: stopReason carries
+            // toolUse/stop/null/error/aborted but no delivered flag), so
+            // outbound is LIMITED to stopReason='stop' with non-empty,
+            // non-silent content.  toolUse turns, errors, aborts, and
+            // silent markers (NO_REPLY, HEARTBEAT_OK) are excluded.
+            // C12's harness verifies this against live delivery data.
+            if (message.stopReason !== "stop") continue;
+            if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
+          }
           missed.push({
             eventId: String(event.id ?? ""),
             sessionKey: row.session_key ? String(row.session_key) : null,
-            role: message.role === "assistant" ? "assistant" : "user",
-            content: message.content,
+            role,
+            content,
             timestamp: String(message.timestamp ?? event.timestamp ?? new Date().toISOString()),
           });
         } catch {
@@ -149,14 +179,27 @@ export async function readMissedWindow(params: {
 }
 
 /**
- * Insert the missing rows into channel_transcripts, deduped by the
- * (session_id, external_message_id) unique index with ON CONFLICT DO
- * NOTHING.  Swept ids carry the gw: prefix so they can never collide
- * with C1's platform-message ids.  Outbound rows are NEVER extracted;
- * inbound rows that are NEW get a dead-letter extraction_failures row
- * so the parity path below owns their extraction.
+ * The timestamp tolerance window for content-hash dedupe.  Derivation:
+ * C1 captures at hook-fire (message arrival) with a wall-clock ISO
+ * timestamp; the transcript store records the message's own platform
+ * timestamp in epoch ms.  The skew between arrival and store-write is
+ * sub-second in practice; ±5 minutes (300_000 ms) gives enormous
+ * headroom against clock drift while staying far below the inter-message
+ * gap that would cause false cross-message matches.
+ */
+export const DEDUPE_TIMESTAMP_WINDOW_MS = 300_000;
+
+/**
+ * Insert the missing rows into channel_transcripts, deduped by
+ * content-hash WITHIN the timestamp window — NOT by external_message_id
+ * alone.  A C1 row for the same message (platform id) and a sweep row
+ * (gw: id) share the same normalized content and near-identical
+ * timestamps, so the content hash catches what the id prefix cannot.
  *
- * Returns the inserted counts per direction.
+ * Only rows that pass the content dedupe (true misses) are inserted;
+ * only truly-new inbound rows are dead-letter-enqueued (review item 2:
+ * a row C1 already captured was already extracted by the live path —
+ * re-enqueuing would extract it twice and duplicate facts).
  */
 export async function insertMissingTranscripts(params: {
   registry: AgentDbRegistry;
@@ -168,6 +211,35 @@ export async function insertMissingTranscripts(params: {
   for (const message of params.messages) {
     if (!message.eventId || !message.sessionKey) continue;
     const externalId = `gw:${message.eventId}`;
+    
+    const messageTs = new Date(message.timestamp).getTime();
+
+    // Content-hash dedupe (review item 1): fetch the candidates within
+    // the timestamp window (same session, same role), then compare
+    // NORMALIZED CONTENT in JS — the SQL narrows by role+time, and the
+    // JS comparison on the normalized content prevents false matches
+    // between different messages in the same window.
+    const candidates = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+      const result = await pool.query(
+        `SELECT ct.content FROM channel_transcripts ct ` +
+          `JOIN channel_sessions cs ON cs.id = ct.session_id ` +
+          `WHERE cs.session_key = $1 ` +
+          `AND ct.role = $2 ` +
+          `AND ABS(EXTRACT(EPOCH FROM (ct.timestamp - $3::timestamptz)) * 1000) <= $4 ` +
+          `LIMIT 5`,
+        [message.sessionKey, message.role, new Date(messageTs).toISOString(), DEDUPE_TIMESTAMP_WINDOW_MS]
+      );
+      return (result.rows ?? []).map((r) => String(r.content ?? ""));
+    });
+    const normalizedNeedle = message.content.replace(/\s+/g, " ").trim().toLowerCase();
+    if (candidates.some((c) => c.replace(/\s+/g, " ").trim().toLowerCase() === normalizedNeedle)) {
+      // The same message is already present (C1 captured it live, or a
+      // prior sweep inserted it): a pure dedupe — never counted, never
+      // re-enqueued (review items 1 and 2).
+      continue;
+    }
+
+    // True miss: insert with the gw: id.
     const insertedRows = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
       const result = await pool.query(
         `INSERT INTO channel_transcripts (session_id, external_message_id, timestamp, role, content) ` +
@@ -175,26 +247,25 @@ export async function insertMissingTranscripts(params: {
           `FROM channel_sessions cs WHERE cs.session_key = $1 ` +
           `AND NOT EXISTS (SELECT 1 FROM channel_transcripts ct WHERE ct.session_id = cs.id AND ct.external_message_id = $2) ` +
           `RETURNING id`,
-        [message.sessionKey, externalId, message.timestamp, message.role, message.content.slice(0, 65535)]
+        [message.sessionKey, externalId, new Date(messageTs).toISOString(), message.role, message.content.slice(0, 65535)]
       );
       return (result.rows ?? []).length;
     });
     if (insertedRows === 0) {
-      // Already present (this cycle or a previous one): a pure dedupe,
-      // never counted and never re-enqueued for extraction.
+      // The gw: id already exists (prior sweep of this event): no-op.
       continue;
     }
     if (message.role === "user") {
       inbound++;
-      // Dead-letter enqueue for the NEW inbound row (extraction-replay
-      // parity): the parity pass below picks it up in the same cycle.
+      // Dead-letter enqueue for the TRUE MISS only (review item 2): a
+      // row C1 already captured was already extracted by the live path.
       await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
         await pool.query(
           `INSERT INTO extraction_failures (channel_transcript_id, session_key, sender_name, sender_id, content, status, failure_reason) ` +
-            `SELECT ct.id, $1, 'sweep', '', $2, 'pending', 'sweep-enqueued' ` +
-            `FROM channel_transcripts ct JOIN channel_sessions cs ON cs.id = ct.session_id ` +
-            `WHERE cs.session_key = $1 AND ct.external_message_id = $3 ` +
-            `AND NOT EXISTS (SELECT 1 FROM extraction_failures ef WHERE ef.channel_transcript_id = ct.id AND ef.failure_reason = 'sweep-enqueued')`,
+          `SELECT ct.id, $1, 'sweep', '', $2, 'pending', 'sweep-enqueued' ` +
+          `FROM channel_transcripts ct JOIN channel_sessions cs ON cs.id = ct.session_id ` +
+          `WHERE cs.session_key = $1 AND ct.external_message_id = $3 ` +
+          `AND NOT EXISTS (SELECT 1 FROM extraction_failures ef WHERE ef.channel_transcript_id = ct.id AND ef.failure_reason = 'sweep-enqueued')`,
           [message.sessionKey, message.content.slice(0, 65535), externalId]
         );
       });
@@ -205,14 +276,6 @@ export async function insertMissingTranscripts(params: {
   return { inbound, outbound };
 }
 
-/**
- * Dead-letter replay (extraction-replay.sh parity): bounded batches of
- * pending extraction_failures rows, body from the transcript FK or the
- * content fallback, fed to the extractor via stdin + env.  The
- * extractor command is INJECTED (tests pass a stub executable that
- * records stdin/env; production passes the real one — never invoked
- * against production in tests).
- */
 export async function replayFailedExtractions(params: {
   registry: AgentDbRegistry;
   agentId: string;

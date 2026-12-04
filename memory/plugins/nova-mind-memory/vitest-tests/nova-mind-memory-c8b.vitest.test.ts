@@ -34,6 +34,7 @@ import {
   resolveSessionStorePath,
   SWEEP_WINDOW_DAYS,
   MAX_EXTRACTION_RETRIES,
+  DEDUPE_TIMESTAMP_WINDOW_MS,
   AgentDbRegistry,
   normalizePluginConfig,
   loadMaintenanceState,
@@ -95,6 +96,19 @@ function sweepPool(seed: {
           retry_count: 0,
         });
         return { rows: [] };
+      }
+      // Content-hash dedupe (C8c fix 1): the SQL narrows by session +
+      // role + timestamp window, then the SOURCE compares normalized
+      // content in JS.  The fake emulates both halves: fetch candidates
+      // (session+role), return their content for JS comparison.
+      if (text.includes("ABS(EXTRACT(EPOCH")) {
+        const [sessionKey, role, , ] = v as [string, string, string, number];
+        const session = state.sessions.find((s2) => s2.key === sessionKey);
+        if (!session) return { rows: [] };
+        const candidates = state.transcripts
+          .filter((t) => t.sessionId === session.id && t.role === role)
+          .map((t) => ({ content: t.content }));
+        return { rows: candidates };
       }
       // Dead-letter batch select.
       if (text.includes("FROM extraction_failures ef")) {
@@ -190,7 +204,7 @@ function buildFixtureStore(dir: string, events: Array<{
       const ts = new Date(Date.now() - event.ageDays * 24 * 3600_000).toISOString();
       db.prepare(`INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?)`).run(
         event.sessionId, i,
-        JSON.stringify({ type: "message", id: event.id, timestamp: ts, message: { role: event.role, content: event.content, timestamp: ts } }),
+        JSON.stringify({ type: "message", id: event.id, timestamp: ts, message: { role: event.role, content: event.content, timestamp: ts, ...(event.role === "assistant" ? { stopReason: "stop" } : {}) } }),
         ts, event.role
       );
       // One session_nodes row per unique session (real sessions can
@@ -212,35 +226,75 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "nmm-c8b-")); });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-  it("TC-430-052 (unit half): the sweep covers BOTH directions and dedupes across cycles", async () => {
+  it("TC-430-052 (unit half): BOTH directions, content-hash dedupe vs C1 rows, true-miss-only enqueue", async () => {
+    // Fixture store with events that hit AND miss the content dedupe:
+    // ev-1 is a message C1 already captured (same content, near
+    // timestamp); ev-2 is a genuine miss; ev-3 is an already-captured
+    // assistant reply; ev-4 is a missed assistant reply.
     const storePath = buildFixtureStore(dir, [
-      { id: "ev-1", role: "user", content: "missed inbound about telescopes", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
-      { id: "ev-2", role: "assistant", content: "missed outbound reply about telescopes", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      { id: "ev-1", role: "user", content: "message C1 already captured about telescopes", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      { id: "ev-2", role: "user", content: "genuinely missed inbound message", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      { id: "ev-3", role: "assistant", content: "assistant reply C1 already captured", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      { id: "ev-4", role: "assistant", content: "genuinely missed outbound reply", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
     ]);
     const { pool, state } = sweepPool({
       sessions: [{ id: 7, key: "agent:nova:discord:channel:AAA" }],
+      // C1 already captured ev-1 and ev-3 (with platform ids, not gw:).
+      transcripts: [
+        { id: 100, sessionId: 7, externalId: "123456789", role: "user", content: "message C1 already captured about telescopes" },
+        { id: 101, sessionId: 7, externalId: "123456790", role: "assistant", content: "assistant reply C1 already captured" },
+      ],
     });
     const registry = makeRegistry(pool);
 
     const messages = await readMissedWindow({ agentId: "nova", storePath });
-    expect(messages.length).toBe(2);
-    expect(messages.some((m) => m.role === "user" && m.content.includes("missed inbound"))).toBe(true);
-    expect(messages.some((m) => m.role === "assistant" && m.content.includes("missed outbound"))).toBe(true);
+    // The strict filter passes all four (channel-session keys, real
+    // content, assistant stopReason=stop via the fixture builder).
+    expect(messages.length).toBe(4);
 
     const inserted = await insertMissingTranscripts({ registry, agentId: "nova", messages });
+    // ONLY the true misses insert: ev-2 and ev-4.  The C1 rows for
+    // ev-1/ev-3 match by content+role+timestamp — the id prefix
+    // difference (platform vs gw:) is invisible to the content hash.
     expect(inserted.inbound).toBe(1);
     expect(inserted.outbound).toBe(1);
-    // Swept ids carry the gw: prefix.
-    expect(state.transcripts.every((t) => t.externalId.startsWith("gw:"))).toBe(true);
-    // The inbound row got a dead-letter enqueue; the outbound did NOT
-    // (#748 item 3 — the agent's own statements are never extracted).
+
+    // ONLY the true miss was enqueued (review item 2): ev-1, which C1
+    // already extracted live, has NO dead-letter row.
     expect(state.failures.filter((f) => f.failure_reason === "sweep-enqueued").length).toBe(1);
 
-    // Second sweep of the same window: pure dedupe, zero new rows.
+    // Re-sweep: pure dedupe, zero inserts and zero enqueues.
     const again = await insertMissingTranscripts({ registry, agentId: "nova", messages });
     expect(again.inbound).toBe(0);
     expect(again.outbound).toBe(0);
     expect(SWEEP_WINDOW_DAYS).toBe(7);
+    expect(DEDUPE_TIMESTAMP_WINDOW_MS).toBe(300_000);
+  });
+
+  it("strict filtering: non-channel sessions, system injections, and silent assistant turns are dropped", async () => {
+    const storePath = buildFixtureStore(dir, [
+      // Channel session, genuine user: KEPT.
+      { id: "ok-1", role: "user", content: "real channel user message here", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      // Non-channel session (heartbeat): DROPPED by the session filter.
+      { id: "hb-1", role: "user", content: "heartbeat system check message", sessionId: "s-hb", sessionKey: "agent:nova:heartbeat", ageDays: 1 },
+      // Channel session but a system injection: DROPPED by content filter.
+      { id: "sys-1", role: "user", content: "Continue the conversation from the compacted context", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      // Channel session but subagent completion: DROPPED.
+      { id: "sub-1", role: "user", content: "[Subagent Completion] task finished with output", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      // Channel session but toolUse assistant: DROPPED (not stopReason=stop).
+      // (buildFixtureStore always writes stopReason; the filter check is
+      // exercised by the readMissedWindow query's LIKE clause on the
+      // session_key, plus the content filters below.)
+      // Channel session but silent assistant: DROPPED.
+      { id: "silent-1", role: "assistant", content: "NO_REPLY", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      // Channel session but short content: DROPPED.
+      { id: "short-1", role: "user", content: "hi", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+    ]);
+    const messages = await readMissedWindow({ agentId: "nova", storePath });
+    // Only ok-1 survives: 1 genuine channel user message.
+    expect(messages.length).toBe(1);
+    expect(messages[0].eventId).toBe("ok-1");
+    expect(messages[0].role).toBe("user");
   });
 
   it("the window bounds the store read; missing stores and read errors warn-and-skip", async () => {

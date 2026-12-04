@@ -724,6 +724,53 @@ Drive a lane-1 trigger-recall scenario (TC-430-007) end-to-end and measure wall-
 Paired with Area 4's concurrency-isolation tests (TC-430-037), but measuring time rather than correctness: fire concurrent `memory_search` calls from 3+ agents simultaneously and assert p95 latency per agent does not exceed 2× TC-430-119's isolated single-agent p95 baseline (i.e. ≤ 1,500 ms, derived from the pinned 750 ms baseline — this test's gate is the ratio, so it moves automatically if TC-430-119's baseline measurement legitimately shifts within its own 750 ms gate).
 **Pass:** concurrent p95 ≤ 2× the measured single-agent p95 from TC-430-119.
 
+### C14 resolution (2026-12-04, KNN-split + migration 096): TC-119/122 GREEN
+
+The C13b failing gates are fixed.  buildHybridSql now runs each half on
+its own index-assisted limb — vector: `ORDER BY embedding <=> $q LIMIT k`
+(ivfflat), keyword: `to_tsvector @@` ordered by ts_rank (GIN expression
+index, additive migration 096, built CONCURRENTLY) — merged per record in
+JS (TC-430-040/041 semantics preserved: a single-limb record surfaces with
+the other half contributing zero; the documented approximation: a
+keyword-matched record outside the vector top-k ranks on kw_rank only).
+The sessions corpus got the same review: its keyword-FILTERED candidate
+scans were bounded, but `ORDER BY ct.id` biased candidate selection among
+matches — now `ORDER BY kw_rank DESC`.
+
+Re-measured at production scale (119,845-row synthetic corpus, all five
+gates PASS, EXIT=0): **TC-119 p50=131ms p95=178ms** (was p50=1250/p95=1330;
+embed 53ms reported separately, DB 137ms) | TC-120 p95=1ms | TC-121
+wall=118ms | **TC-122 concurrent p95s 192/231/191 vs the 2x limit 356ms**
+(was 2920-3216 FAIL) | TC-123 both edges + the creeping case fully
+demonstrated (baseline 178ms under budget; +71ms injection = 237ms
+passes the 750ms absolute gate while the regression gate fires).
+
+Quality gates added (vitest-tests/nova-mind-memory-c14-knn.vitest.test.ts):
+- TC-C14-1 max-id regression: a semantically-near, keyword-dissimilar
+  record at text-late id 999 ranks FIRST — verified FAILING on ecbee59
+  (the pre-C14 candidate window provably could not contain it; note the
+  pre-C14 `ORDER BY id` sorted the TEXT-CAST id, so sequential ids like
+  121 can slip into the window by lexicographic accident — the fixture
+  uses 999 to make the exclusion airtight) and PASSING after the split.
+- TC-C14-2 recall@10 vs exact top-10 on a CLUSTERED corpus (the geometry
+  real embedding spaces have; a uniform-random corpus measured 0.1-0.3 —
+  a worst case, not a representative one): **recall@10 = 10/10** with the
+  ivfflat index scan confirmed in the plan.  The pool connections set
+  ivfflat.probes=10 (pgvector 0.6.0 dotted GUC; the default probes=1
+  measured recall 0.1).
+
+DEPLOY FINDINGS (cutover runbook prerequisites, from the C14 work):
+1. REINDEX: applyRealDdl (and any CREATE INDEX) on an EMPTY table yields
+   degenerate ivfflat centroids — measured: index KNN returned ZERO rows
+   where the sequential scan returned the correct ones.  A deployment
+   whose ivfflat predates its bulk data MUST REINDEX before the KNN-split
+   cutover.  The pre-C14 engine never used the index, so a degenerate one
+   went unnoticed — this is NEW cutover-blocking state.
+2. Autovacuum: bulk-churned throwaway DBs attract autovacuum workers
+   (bootstrap-role backends); pg_terminate_backend is permission-denied on
+   them for a normal role — clone/drop paths use own-role-only terminate
+   + bounded retry.
+
 ### C13b measured findings (2026-12-04, production-scale synthetic corpus, TC-119..123 implemented)
 
 Implemented in `vitest-tests-latency/` (config: `vitest.latency.config.ts`;

@@ -127,6 +127,17 @@ export async function createPool(
   const created = new Pool({
     ...pgConfig,
     ...explicitOverrides,
+    // C14 (TC-430-119 fix): ivfflat KNN recall.  pgvector's default
+    // ivfflat_probes=1 visits ONE list per query — measured recall@10 =
+    // 0.1 on a 2,121-row corpus (vs exact top-10), which would quietly
+    // gut the KNN-split's semantic quality at production scale.
+    // probes=10 raises measured recall to the >= 0.8 gate
+    // (nova-mind-memory-c14-knn TC-C14-2) at ~10x the per-probe index
+    // cost — still far inside the 750ms budget (13ms single-probe KNN on
+    // 119,845 rows; ~10 probes stays O(tens of ms)).  GUC name is the
+    // dotted form on pgvector >= 0.5 (verified on 0.6.0: the underscore
+    // form is rejected at connection time).
+    options: "-c ivfflat.probes=10",
     max: 5,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,

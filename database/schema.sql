@@ -2134,6 +2134,18 @@ CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_agent
 CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_vector
     ON nova_flush_notes USING ivfflat (embedding vector_cosine_ops);
 
+-- Migration 096 (SE #1509 C14): GIN full-text expression indexes for the
+-- hybrid search keyword half.  Built CONCURRENTLY in live deployments (see
+-- database/migrations/096_content_fts_gin.sql); declared here so fresh
+-- schema.sql builds and the fixture extractor see the same shape.  The
+-- to_tsvector('english', ...) expression MUST match buildHybridSql's
+-- keyword-limb expression verbatim for the planner to use the index.
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_content_fts
+    ON memory_embeddings USING gin (to_tsvector('english', content));
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_content_fts
+    ON nova_flush_notes USING gin (to_tsvector('english', content));
+
 COMMENT ON TABLE nova_flush_notes IS 'Pre-compaction flush notes (issue #430, migration 095, SE #1509 C10). Written only by the memory_flush_save tool during a tools-arm flush run; deduped on the host-derived flush_id so retried flushes insert nothing; searchable through memory_search (memory corpus: owner-private/operator scopes).';
 
 --

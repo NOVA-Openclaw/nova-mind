@@ -127,13 +127,32 @@ beforeAll(async () => {
     host: SOCKET_HOST,
     user: os.userInfo().username,
   })) as unknown as AgentPoolLike;
-  await seedScaleCorpus(corpusPool);
+  await seedScaleCorpus(corpusPool, { database: CORPUS_DB, host: SOCKET_HOST });
 }, 900_000);
 
 afterAll(async () => {
+  // DROP ... WITH (FORCE) uses pg_terminate_backend internally, which is
+  // permission-DENIED for a normal role on AUTOVACUUM workers the bulk
+  // corpus churn attracts (bootstrap-role backends; verified live) —
+  // bounded retry, they finish on their own.
+  const dropWithRetry = async (db: string): Promise<void> => {
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      try {
+        await adminQuery(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
+        return;
+      } catch (err) {
+        lastError = err;
+        const msg = String((err as Error)?.message ?? "");
+        if (!/permission denied to terminate|being accessed by other users/i.test(msg)) throw err;
+        await new Promise((r) => setTimeout(r, 2_000));
+      }
+    }
+    throw lastError ?? new Error("dropWithRetry exhausted");
+  };
   try {
     for (const db of [CORPUS_DB, ...CLONE_DBS]) {
-      await adminQuery(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
+      await dropWithRetry(db);
     }
     const rows = await adminQuery(
       `SELECT count(*)::int AS n FROM pg_database WHERE datname LIKE 'nova_mind_430_c13b_%'`

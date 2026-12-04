@@ -89,6 +89,7 @@ export async function buildScaleCorpus(params: {
       "093_maintenance_passes.sql",
       "094_sweep_extraction_queue.sql",
       "095_flush_notes.sql",
+      "096_content_fts_gin.sql",
     ],
   });
 }
@@ -98,7 +99,10 @@ export async function buildScaleCorpus(params: {
  * Everything is INSERT ... SELECT from generate_series against a VALUES
  * vector pool — synthesized inside Postgres, no production data.
  */
-export async function seedScaleCorpus(pool: AgentPoolLike): Promise<void> {
+export async function seedScaleCorpus(
+  pool: AgentPoolLike,
+  opts: { database: string; host?: string } = { database: "" }
+): Promise<void> {
   // 500 synthetic entities (parents of entity_facts).
   await pool.query(
     `INSERT INTO entities (id, name, type)
@@ -159,6 +163,25 @@ export async function seedScaleCorpus(pool: AgentPoolLike): Promise<void> {
   // nova_flush_notes: production count is 0 (table absent there) — the
   // table exists (migration 095) and stays EMPTY, matching production.
   // Planner statistics at the production-scale shape (ivfflat included).
+  // REINDEX FIRST: applyRealDdl creates the ivfflat index on the EMPTY
+  // table, so its centroids are degenerate (measured on 121 rows: index
+  // KNN returned ZERO rows where the sequential scan returned the right
+  // ones).  Rebuilding after seeding samples centroids from the real
+  // corpus — the same step the cutover runbook needs for any deployment
+  // whose ivfflat predates its bulk data (C14 deploy finding).  At
+  // 119,845 rows the rebuild exceeds the plugin pools' hardcoded 8s
+  // client read timeout, so it runs via psql (the applyRealDdl pattern)
+  // — no client-side bound.
+  if (opts.database) {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const execFileAsync = promisify(execFile);
+    await execFileAsync(
+      "psql",
+      ["-h", opts.host ?? SOCKET_HOST, "-d", opts.database, "-c", "REINDEX INDEX idx_memory_embeddings_vector"],
+      { timeout: 180_000 }
+    );
+  }
   await pool.query(`ANALYZE`);
 }
 
@@ -172,9 +195,27 @@ export async function cloneCorpusDatabase(params: {
   template: string;
   newName: string;
 }): Promise<void> {
+  // Terminate only OUR OWN role's backends (usename = current_user): the
+  // bulk-seeded template churn attracts AUTOVACUUM workers, which run as
+  // the bootstrap superuser — terminating those is permission-denied for
+  // a normal role (verified live).  Remaining blockers (autovacuum)
+  // finish on their own; CREATE DATABASE retries bounded below.
   await params.adminPool.query(
-    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+    `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+     WHERE datname = $1 AND pid <> pg_backend_pid() AND usename = current_user`,
     [params.template]
   );
-  await params.adminPool.query(`CREATE DATABASE "${params.newName}" TEMPLATE "${params.template}"`);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 15; attempt++) {
+    try {
+      await params.adminPool.query(`CREATE DATABASE "${params.newName}" TEMPLATE "${params.template}"`);
+      return;
+    } catch (err) {
+      lastError = err;
+      const msg = String((err as Error)?.message ?? "");
+      if (!/being accessed by other users/i.test(msg)) throw err;
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+  }
+  throw lastError ?? new Error("cloneCorpusDatabase: retries exhausted");
 }

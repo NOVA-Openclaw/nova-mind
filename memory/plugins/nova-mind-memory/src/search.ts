@@ -136,10 +136,29 @@ interface HybridRow {
  * $3 = limit — placeholders RENUMBER, because unused positional parameters
  * would otherwise fail server-side type inference (42P18).
  *
- * WHY one query computing both halves per row instead of a UNION: a row
- * matched by only one half (vector-only or keyword-only) must still surface
- * (TC-430-040/041) with the other half contributing zero — an either/or
- * union would drop that nuance.
+ * ── C14 KNN-SPLIT SHAPE (production-scale fix, TC-430-119/122) ──
+ * The pre-C14 shape computed cosine + ts_rank over EVERY row and selected
+ * candidates with `ORDER BY id LIMIT n`: candidate selection was by
+ * INSERTION ORDER (semantic recall degenerated above the 4x overfetch
+ * window) and the full scan cost ~700ms/query at 119,845 rows (measured;
+ * p95 1,330ms end-to-end vs the pinned 750ms gate).  The split runs each
+ * half on its own index-assisted path and merges per record in JS:
+ *   - vector limb: ORDER BY embedding <=> $2 LIMIT $4 — the EXISTING
+ *     ivfflat index (schema.sql idx_memory_embeddings_vector) serves this
+ *     (measured 13ms vs 697ms full scan on the same corpus);
+ *   - keyword limb: to_tsvector @@ plainto_tsquery, ordered by ts_rank —
+ *     served by the additive GIN expression index (migration 096) when
+ *     present, plain scan otherwise (results identical, slower).
+ * TC-430-040/041 semantics are preserved by the MERGE, not by per-row
+ * dual computation: a record appearing in one limb only surfaces with
+ * the other half contributing zero (null -> 0 in scoreCandidate); a
+ * record in both limbs combines both scores.  One approximation is
+ * inherent to top-k KNN and documented here: a keyword-matched record
+ * OUTSIDE the vector limb's top-k ranks with kw_rank only (vec_sim null
+ * -> 0) — its true similarity is not fetched.  This affects only
+ * records that keyword-match AND are outside the k nearest, which the
+ * pre-C14 shape also effectively discarded whenever the corpus exceeded
+ * the overfetch window (there it lost them by id-order instead).
  */
 /**
  * Whether the memory corpus includes flush notes: nova_flush_notes exists
@@ -159,42 +178,86 @@ async function flushNotesPresent(pool: AgentPoolLike): Promise<boolean> {
 export function buildHybridSql(keywordOnly: boolean, includeFlushNotes: boolean = true): string {
   const modelParam = keywordOnly ? "$2" : "$3";
   const limitParam = keywordOnly ? "$3" : "$4";
-  const vectorPart = keywordOnly
-    ? "NULL::double precision"
-    : `CASE WHEN me.embedding IS NULL THEN NULL ELSE 1 - (me.embedding <=> $2::vector) END`;
-  const flushVectorPart = keywordOnly
-    ? "NULL::double precision"
-    : `CASE WHEN fn.embedding IS NULL THEN NULL ELSE 1 - (fn.embedding <=> $2::vector) END`;
-  return (
-    `SELECT me.id::text AS id, me.source_type, me.source_id, me.content, ` +
-    `${vectorPart} AS vec_sim, ` +
+  // ── C14 KNN-split: each limb is a parenthesized SELECT with its own
+  // ORDER BY + LIMIT so the planner can use the ivfflat index for the
+  // vector limb (KNN) and the GIN expression index (migration 096) for
+  // the keyword limb.  The same bound limit applies to every limb; the
+  // JS merge (mergeHybridLimbs) dedupes per record and combines halves.
+  // Vector limb (hybrid mode only): the ivfflat index serves
+  // ORDER BY embedding <=> $q LIMIT k directly.
+  const memoryVectorLimb = keywordOnly
+    ? ""
+    : `(SELECT me.id::text AS id, me.source_type, me.source_id, me.content, ` +
+      `1 - (me.embedding <=> $2::vector) AS vec_sim, ` +
+      `NULL::double precision AS kw_rank ` +
+      `FROM memory_embeddings me ` +
+      `WHERE me.embedding_model = ${modelParam} ` +
+      `ORDER BY me.embedding <=> $2::vector LIMIT ${limitParam})`;
+  // Keyword limb: GIN-assisted after migration 096 (the expression must
+  // match the index expression exactly); plain filtered scan otherwise.
+  const memoryKeywordLimb =
+    `(SELECT me.id::text AS id, me.source_type, me.source_id, me.content, ` +
+    `NULL::double precision AS vec_sim, ` +
     `ts_rank(to_tsvector('english', me.content), plainto_tsquery('english', $1)) AS kw_rank ` +
     `FROM memory_embeddings me ` +
     `WHERE me.embedding_model = ${modelParam} ` +
-    `AND (to_tsvector('english', me.content) @@ plainto_tsquery('english', $1)` +
-    (keywordOnly ? "" : ` OR me.embedding IS NOT NULL`) +
-    `) ` +
-    // C10: flush notes (nova_flush_notes, migration 095) join the MEMORY
-    // corpus so pre-compaction notes are searchable (TC-430-062).  The
-    // UNION ALL branch computes BOTH halves per row exactly like the
-    // embeddings branch — a row matched by only one half still surfaces
-    // with the other contributing zero (TC-430-040/041's nuance, kept).
-    // embedding_model NULL = keyword-only degraded flush note: it still
-    // surfaces via the keyword half.  Included ONLY when the table exists
-    // (flushNotesPresent) — pre-migration DBs keep the legacy query.
-    (includeFlushNotes
-      ? `UNION ALL ` +
-        `SELECT fn.id::text AS id, 'flush_note' AS source_type, fn.flush_id AS source_id, fn.content, ` +
-        `${flushVectorPart} AS vec_sim, ` +
-        `ts_rank(to_tsvector('english', fn.content), plainto_tsquery('english', $1)) AS kw_rank ` +
+    `AND to_tsvector('english', me.content) @@ plainto_tsquery('english', $1) ` +
+    `ORDER BY kw_rank DESC LIMIT ${limitParam})`;
+  // C10: flush notes (nova_flush_notes, migration 095) join the MEMORY
+  // corpus so pre-compaction notes are searchable (TC-430-062).  Same
+  // limb treatment: KNN vector limb for attributed rows; keyword limb
+  // covers embedding_model NULL (keyword-only degraded flush note).
+  // Included ONLY when the table exists (flushNotesPresent) —
+  // pre-migration DBs keep the memory-only query.
+  const flushVectorLimb =
+    includeFlushNotes && !keywordOnly
+      ? `(SELECT fn.id::text AS id, 'flush_note' AS source_type, fn.flush_id AS source_id, ` +
+        `fn.content, 1 - (fn.embedding <=> $2::vector) AS vec_sim, ` +
+        `NULL::double precision AS kw_rank ` +
         `FROM nova_flush_notes fn ` +
-        `WHERE (fn.embedding_model = ${modelParam} OR fn.embedding_model IS NULL) ` +
-        `AND (to_tsvector('english', fn.content) @@ plainto_tsquery('english', $1)` +
-        (keywordOnly ? "" : ` OR fn.embedding IS NOT NULL`) +
-        `) `
-      : "") +
-    `ORDER BY id LIMIT ${limitParam}`
-  );
+        `WHERE fn.embedding IS NOT NULL AND fn.embedding_model = ${modelParam} ` +
+        `ORDER BY fn.embedding <=> $2::vector LIMIT ${limitParam})`
+      : "";
+  const flushKeywordLimb = includeFlushNotes
+    ? `(SELECT fn.id::text AS id, 'flush_note' AS source_type, fn.flush_id AS source_id, ` +
+      `fn.content, NULL::double precision AS vec_sim, ` +
+      `ts_rank(to_tsvector('english', fn.content), plainto_tsquery('english', $1)) AS kw_rank ` +
+      `FROM nova_flush_notes fn ` +
+      `WHERE (fn.embedding_model = ${modelParam} OR fn.embedding_model IS NULL) ` +
+      `AND to_tsvector('english', fn.content) @@ plainto_tsquery('english', $1) ` +
+      `ORDER BY kw_rank DESC LIMIT ${limitParam})`
+    : "";
+  const limbs = [
+    memoryVectorLimb,
+    memoryKeywordLimb,
+    flushVectorLimb,
+    flushKeywordLimb,
+  ].filter((limb) => limb.length > 0);
+  return limbs.join(" UNION ALL ");
+}
+
+/**
+ * Merge the KNN-split limbs' rows per record (C14): the same record can
+ * appear in the vector limb (vec_sim set) and the keyword limb (kw_rank
+ * set) — combine both halves; a record in ONE limb only keeps the other
+ * half null (scoreCandidate treats null as zero — TC-430-040/041 kept).
+ * Keyed by (source_type, id) — flush_note ids and memory ids are
+ * separate namespaces.
+ */
+export function mergeHybridLimbs(rows: HybridRow[]): HybridRow[] {
+  const byRecord = new Map<string, HybridRow>();
+  for (const row of rows) {
+    const key = `${row.source_type}\u0000${row.id}`;
+    const existing = byRecord.get(key);
+    if (!existing) {
+      byRecord.set(key, { ...row });
+      continue;
+    }
+    // Same record from the other limb: combine the halves.
+    if (existing.vec_sim === null && row.vec_sim !== null) existing.vec_sim = row.vec_sim;
+    if (existing.kw_rank === null && row.kw_rank !== null) existing.kw_rank = row.kw_rank;
+  }
+  return [...byRecord.values()];
 }
 
 /**
@@ -338,7 +401,9 @@ export async function searchMemory(params: {
         buildHybridSql(keywordOnly, await flushNotesPresent(pool)),
         values
       );
-      return ((result.rows ?? []) as unknown) as HybridRow[];
+      // C14: the KNN-split limbs may return the same record twice (vector
+      // limb + keyword limb) — merge per record before ranking.
+      return mergeHybridLimbs(((result.rows ?? []) as unknown) as HybridRow[]);
     })
     : [];
   assertCurrent();
@@ -457,7 +522,14 @@ async function runSessionsSearch(params: {
         `JOIN channel_sessions cs ON cs.id = ct.session_id ` +
         (conversationScope ? `WHERE cs.session_key = $3 AND ` : `WHERE `) +
         `to_tsvector('english', ct.content) @@ plainto_tsquery('english', $1) ` +
-        `ORDER BY ct.id LIMIT $${limitParam}`;
+        // C14 review (sessions corpus): the candidate set is already
+        // keyword-FILTERED (tsvector @@), so the scan is bounded by the
+        // match count — but ordering those matches by ct.id biased
+        // candidate selection to EARLIEST rows whenever matches exceeded
+        // the 4x overfetch window.  Order by keyword rank instead; the
+        // vector half stays a per-row computation over MATCHES ONLY
+        // (bounded — no corpus-wide scan here, no index change needed).
+        `ORDER BY kw_rank DESC LIMIT $${limitParam}`;
       const values = conversationScope
         ? [params.query, vectorLiteral(params.queryVector), conversationScope.sessionKey, params.maxResults * 4]
         : [params.query, vectorLiteral(params.queryVector), params.maxResults * 4];
@@ -473,7 +545,7 @@ async function runSessionsSearch(params: {
       `JOIN channel_sessions cs ON cs.id = ct.session_id ` +
       (conversationScope ? `WHERE cs.session_key = $2 AND ` : `WHERE `) +
       `to_tsvector('english', ct.content) @@ plainto_tsquery('english', $1) ` +
-      `ORDER BY ct.id LIMIT $${limitParam}`;
+      `ORDER BY kw_rank DESC LIMIT $${limitParam}`;
     const values = conversationScope
       ? [params.query, conversationScope.sessionKey, params.maxResults * 4]
       : [params.query, params.maxResults * 4];

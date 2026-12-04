@@ -170,9 +170,19 @@ cd nova-mind/memory/plugins/nova-mind-memory
 ./harness/run-host-harness.sh ~/.openclaw/workspace/se-runs/1509/host-122
 ```
 
+Two offline installs are the full setup (nothing else, no network):
+
+```
+cd <host-worktree> && pnpm install --frozen-lockfile --offline
+cd <clone>/memory/plugins/nova-mind-memory && pnpm install --frozen-lockfile --offline
+```
+
 The script cds into the host worktree (so its node_modules resolves bare
-workspace specifiers natively), exports `OPENCLAW_HOST_SRC_OVERRIDE`, and
-runs the committed `harness/vitest.host.config.ts` with `--maxWorkers=1`.
+workspace specifiers natively), exports `OPENCLAW_HOST_SRC_OVERRIDE` and
+`NMM_PLUGIN_ROOT`, copies the committed `harness/vitest.host.config.ts`
+into the worktree root (vite resolves a config from its own directory —
+the clone-resident copy resolves against the wrong tree), and runs that
+copy with `--maxWorkers=1`, failing fast on any missing piece.
 The config is env-driven (`NMM_PLUGIN_ROOT` defaults to the clone's own
 plugin root) and FAILS FAST — never hangs — on a missing host or plugin
 root; every test/hook is timeout-bounded. Workspace subpath specifiers not

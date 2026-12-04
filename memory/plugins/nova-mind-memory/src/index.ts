@@ -4,12 +4,15 @@
  * Replaces memory-core on the `plugins.slots.memory` slot with a
  * PostgreSQL/pgvector backend against the per-agent <agent>_memory database.
  *
- * C2 scope (skeleton): manifest + config schema, the eight-key
+ * C2 (skeleton): manifest + config schema, the eight-key
  * registerMemoryCapability payload (defence in depth per Judge ruling C),
- * exact-name tool stubs, and the #408 credential loader.  The DB-backed
- * surfaces land with C3 (per-agent pools/health), C4 (provider + audience),
- * C5 (search), C6 (get), C7 (intent), C8/C9 (maintenance), C10 (flush),
- * C11 (CLI/prompt fidelity).
+ * exact-name tool stubs, and the #408 credential loader.
+ * C3: the per-agent database registry — agent → <agent>_memory resolution
+ * (subagents share their parent's DB), one pool per agent, identity-probe
+ * collision detection with fail-closed semantics, aggregate health, and
+ * degrade/reconnect status handling.  Still ahead: C4 (audience), C5
+ * (search), C6 (get), C7 (intent), C8/C9 (maintenance), C10 (flush), C11
+ * (CLI/prompt fidelity).
  *
  * Deployed config (see config.example.json and README):
  *   plugins.slots.memory = "nova-mind-memory"
@@ -24,6 +27,7 @@ import { normalizePluginConfig, type PluginConfigError } from "./config.js";
 import type { PluginApi } from "./plugin-types.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
+import { AgentDbRegistry } from "./agent-db.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -42,17 +46,39 @@ export default function register(api: PluginApi): void {
   }
 
   api.logger.info(
-    "[nova-mind-memory] registered (skeleton, C2) " +
+    "[nova-mind-memory] registered (C3 per-agent DB layer) " +
       `embeddingModel=${config.embedding.model} ` +
       `typeWeights=${Object.keys(config.memoryTypePriorities).length} ` +
-      // Boolean only — never log credentials or DB passwords.
-      `dreamingEnabled=${config.dreaming.enabled}`
+      `dreamingEnabled=${config.dreaming.enabled} ` +
+      // Counts only — never credentials, hosts or database names.
+      `configuredAgents=${Object.keys(config.agentDatabases).length}`
   );
+
+  // ── Per-agent database registry (C3): resolution, one pool per agent,
+  //    identity-probe collision detection (fail-closed), health. ──
+  const registry = new AgentDbRegistry({
+    config,
+    logger: {
+      warn: (m) => api.logger.warn(m),
+      debug: (m) => api.logger.debug?.(m),
+    },
+  });
+
+  // Background bootstrap for the explicitly configured agents.  Fire and
+  // forget: connection failures land in registry statuses, never in the
+  // gateway boot path (TC-430-080/086 — the gateway always finishes
+  // booting; other agents/plugins are unaffected).
+  for (const agentId of Object.keys(config.agentDatabases)) {
+    void registry.openForAgent(agentId).catch(() => {
+      /* status machine already recorded the failure */
+    });
+  }
 
   // ── The eight-key capability payload (ruling C: every key own-enumerable,
   //    so no field can fall through to a memory-core sidecar value). ──
   api.registerMemoryCapability(
     buildMemoryCapability({
+      registry,
       loggerDebug: (message) => api.logger.debug?.(message),
     })
   );
@@ -88,3 +114,12 @@ export {
   closePool,
   type PgConnectionConfig,
 } from "./shared/pg-pool.js";
+export {
+  AgentDbRegistry,
+  AgentDatabaseFailedClosedError,
+  AgentDatabaseUnavailableError,
+  resolveAgentIdFromSessionKey,
+  type AgentPoolLike,
+  type PoolFactory,
+  type RegistryHealth,
+} from "./agent-db.js";

@@ -19,35 +19,42 @@ import type {
   MemoryProviderHandle,
   MemoryProviderRuntime,
 } from "./plugin-types.js";
+import type { AgentDbRegistry } from "./agent-db.js";
 
-/** Placeholder text every skeleton surface returns until its chunk lands. */
+/** Placeholder text every non-C3 surface returns until its chunk lands. */
 export const SKELETON_REASON =
-  "nova-mind-memory skeleton: the DB-backed implementation lands with C3-C6 (SE #1509)";
+  "nova-mind-memory skeleton: the DB-backed implementation lands with C4-C6 (SE #1509)";
 
 /**
  * Build the provider-neutral runtime (the surface every host consumer
  * prefers: gateway memory.search v2, doctor, active-memory, memory-wiki).
  *
- * C2's handle is shape-conformant but honest: health() answers every
- * authenticated caller with status "unavailable" until C3/C4 wire the real
- * DB layer; search returns zero hits; get returns an explicit not-found.
- * The host's shape enforcement (memory-runtime.ts:260-280) accepts this
- * combination: capabilities.candidates is an empty array with no
- * candidates() method — the deliberately supported "not implemented yet"
- * state (TC-430-005's deferred-candidates ruling).
+ * C3: the handle is backed by the AgentDbRegistry.  health() aggregates over
+ * the registry and answers every authenticated caller; search/get respect
+ * the fail-closed status machine — a failed-closed or unavailable agent
+ * yields an explicit warning result, never fabricated or blended content.
+ * The real query bodies land with C5 (search) and C6 (get); C4 adds the
+ * audience scoping inside them.
  */
-export function buildProviderRuntime(loggerReason?: (message: string) => void): MemoryProviderRuntime {
+export function buildProviderRuntime(params: {
+  registry: AgentDbRegistry;
+  loggerDebug?: (message: string) => void;
+}): MemoryProviderRuntime {
+  const { registry, loggerDebug } = params;
   return {
     async open({ agentId, context }) {
       /**
-       * Caller-bound handle.  Each method re-asserts caller currency around
-       * awaits (Area 3's discipline; the real awaits arrive with C4 — the
-       * calls are already in place so C4 fills bodies, not structure).
+       * Caller-bound handle.  open() itself never throws on database
+       * status — the handle's methods surface it, and health must answer
+       * even for unhealthy agents.  assertCurrent() is called around the
+       * awaits (Area 3 discipline; C4 extends it inside the query bodies).
        */
+      await registry.openForAgent(agentId);
+      context.assertCurrent?.();
       const provider: MemoryProviderHandle = {
         capabilities: {
-          // Only the memory corpus is served; "sessions" search lands with
-          // the C5 corpus work if wired, never silently claimed.
+          // Only the memory corpus is served; "sessions" search would be
+          // declared here only when C5 wires it — never silently claimed.
           sources: ["memory"],
           pagination: false,
           candidates: [],
@@ -55,28 +62,36 @@ export function buildProviderRuntime(loggerReason?: (message: string) => void): 
         },
         async search(request) {
           context.assertCurrent?.();
-          // Honest skeleton: zero hits, no fabricated content.  A corpus
-          // warning is deliberately NOT set — an empty result must not be
-          // presented as partial coverage (that convention starts with the
-          // real implementation in C5).
-          loggerReason?.(`search requested for agent=${agentId}: ${SKELETON_REASON}`);
-          return { hits: [] };
+          try {
+            // Fail-closed/unavailable agents throw from ensureUsable; the
+            // warning result makes the denial caller-visible without
+            // fabricating an empty-looking success.
+            await registry.ensureUsable(agentId);
+            loggerDebug?.(`search agent=${agentId}: ${SKELETON_REASON}`);
+            return { hits: [] };
+          } catch (err) {
+            return { hits: [], warnings: [String((err as Error).message)] };
+          }
         },
         async get(request) {
           context.assertCurrent?.();
-          // Explicit not_found: denial and failure must never become empty
-          // success (contract comment, memory-provider-runtime-types.ts).
-          loggerReason?.(`get requested for agent=${agentId}: ${SKELETON_REASON}`);
-          return { status: "not_found" };
+          try {
+            await registry.ensureUsable(agentId);
+            loggerDebug?.(`get agent=${agentId}: ${SKELETON_REASON}`);
+            return { status: "not_found" };
+          } catch (err) {
+            // Denial surfaces as not_found WITH the warning: never silent.
+            return { status: "not_found", warnings: [String((err as Error).message)] };
+          }
         },
         async health() {
-          // Contract: health must answer for EVERY authenticated caller,
-          // including host authority with purpose "status".  The skeleton
-          // answers honestly: unavailable until C3/C4 land.
-          return { status: "unavailable", details: { reason: SKELETON_REASON } };
+          // Aggregate, operational-fields-only health; answers every
+          // authenticated caller including host/status purpose.
+          return registry.health();
         },
         async close() {
-          // Nothing is opened yet; C4 turns this into lease cleanup.
+          // Per-caller lease cleanup is a no-op until C4 owns leases; the
+          // registry's own pools close via closeAll() on plugin close.
         },
       };
       return { provider };
@@ -146,10 +161,11 @@ export async function resolveFlushPlan(): Promise<MemoryFlushToolsPlan | null> {
  * a half-working legacy runtime the host would never use.
  */
 export function buildMemoryCapability(params: {
+  registry: AgentDbRegistry;
   loggerDebug?: (message: string) => void;
 }): MemoryPluginCapability {
   return {
-    providerRuntime: buildProviderRuntime(params.loggerDebug),
+    providerRuntime: buildProviderRuntime(params),
     runtime: undefined,
     promptBuilder: buildPromptSection,
     providerFlushPlanResolver: resolveFlushPlan,

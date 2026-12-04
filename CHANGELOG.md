@@ -1,5 +1,45 @@
 # Changelog
 
+### nova-mind-memory: per-agent DB layer (nova-mind#430, SE #1509 C3a)
+
+C3 split at the implementation/live-verification seam.  C3a: the
+`AgentDbRegistry` (`src/agent-db.ts`) + hermetic unit tests.  C3b (next
+chunk): the live staging-DB tests for TC-430-030/031/032/080/081/082/086
+against throwaway databases.
+
+#### Added
+- **Agent → database resolution** (TC-430-033's runtime half): override map
+  plus the `<agent>_memory` convention (`resolveAgentDatabaseName`);
+  `resolveAgentIdFromSessionKey` extracts the parent peer from session keys
+  so **subagents share their parent's database** (agent:<parent>:subagent:…
+  keys resolve to the first segment).
+- **Per-agent pools**: the C2 singleton is superseded by one pool per agent
+  created through the existing #408 `createPool` factory (explicit config,
+  zero env mutation, secrets never logged).  Pool factory is injectable —
+  C3a unit tests run fully hermetic; C3b injects nothing (real staging).
+- **Physical-identity collision detection** (TC-430-086, release gate): a
+  single probe round trip reads `(system_identifier, database oid, pgvector
+  presence)` from the live server.  Identity is keyed on the probe RESULT,
+  not config strings, so host aliases, pooling layers, and schema-only
+  separation are all caught.  On collision, BOTH agents fail closed
+  (`status: failed-closed`, reason `same_physical_database`) with typed
+  `AgentDatabaseFailedClosedError` denials — never blended data — while the
+  gateway still boots (bootstrap is fire-and-forget into status codes).
+- **Fail-closed / degrade status machine**: unreachable at boot
+  (TC-430-080) and unprovisioned agents (3D000, TC-430-032) record
+  `unavailable` with stable reason codes and never throw out of boot;
+  missing pgvector (TC-430-082) reports `pgvector_missing` with remediation
+  in the log; mid-session connection loss (TC-430-081) marks `degraded` and
+  the next successful call restores `ready` — pg.Pool reconnects
+  internally, no gateway restart.
+- **Aggregate health** (TC-430-006/029): registry-wide status over per-agent
+  entries with reason CODES only — no database names, hosts, DSNs or
+  credentials; answers every authenticated caller including host/status
+  authority, and never throws (empty registry included).
+- **providerRuntime now backed by the registry**: open() lazily probes the
+  agent; search/get surface typed failures as explicit warning results
+  (never fabricated empties); health() aggregates.
+
 ### nova-mind-memory: plugin skeleton (nova-mind#430, SE #1509 C2)
 
 New `kind:"memory"` plugin at `memory/plugins/nova-mind-memory` that fills

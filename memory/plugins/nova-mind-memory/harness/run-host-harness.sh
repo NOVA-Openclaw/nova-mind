@@ -62,6 +62,20 @@ export NMM_PLUGIN_ROOT="$PLUGIN_ROOT"
 CONFIG_COPY="$HOST/vitest.se1509.generated.config.ts"
 cp "$PLUGIN_ROOT/harness/vitest.host.config.ts" "$CONFIG_COPY"
 cd "$HOST"
-exec npx vitest run \
-  --config "$CONFIG_COPY" \
-  --maxWorkers=1
+
+# ── MANDATORY memory cap (SE #1509 C12a-beta-2 rule): this is a shared
+#    production host; an OOM'd vitest must die ALONE, never take the
+#    gateway or Postgres with it.  Hard cgroup cap first (systemd-run
+#    --user --scope), fallback to the node heap ceiling + ulimit -v. ──
+NMM_HARNESS_MEM_MAX_MB="${NMM_HARNESS_MEM_MAX_MB:-2048}"
+if systemd-run --user --scope -- true >/dev/null 2>&1; then
+  exec systemd-run --user --scope \
+    -p MemoryMax=${NMM_HARNESS_MEM_MAX_MB}M \
+    -p MemorySwapMax=0 \
+    -- npx vitest run --config "$CONFIG_COPY" --maxWorkers=1
+else
+  echo "[se1509-harness] systemd-run --user unavailable — falling back to NODE_OPTIONS heap ceiling + ulimit -v" >&2
+  export NODE_OPTIONS="--max-old-space-size=${NMM_HARNESS_MEM_MAX_MB}"
+  ulimit -v $(( NMM_HARNESS_MEM_MAX_MB * 1024 )) 2>/dev/null || true
+  exec npx vitest run --config "$CONFIG_COPY" --maxWorkers=1
+fi

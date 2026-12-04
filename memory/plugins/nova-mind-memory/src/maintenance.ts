@@ -28,7 +28,7 @@
  * (pool.connect()), takes pg_advisory_lock(key) on THAT client, holds
  * it across every pass (passes use their own pooled queries), and
  * releases it on every path in a finally.  A second overlapping
- * invocation gets null from pg_advisory_try_lock on its own client and
+ * invocation gets null from pg_try_advisory_lock on its own client and
  * exits cleanly ("already running"), never interleaving.  If the
  * process crashes, the session-level lock dies with the connection —
  * the next cycle is never permanently blocked (TC-430-126's guarantee).
@@ -64,7 +64,10 @@ export const MAINTENANCE_BATCH_LIMIT = 50;
  * (hashtable salt picked once; any fixed 64-bit value works — this one
  * is 'nmm-maint' smeared through a hash to avoid colliding with
  * hand-picked small keys other tools commonly use). */
-export const MAINTENANCE_LOCK_KEY = 6213373700760694n;
+// A JS Number (not BigInt): 6213373700760694 < Number.MAX_SAFE_INTEGER
+// (9007199254740992), so pg serializes it as an integer parameter that
+// Postgres casts to bigint natively for the advisory-lock call.
+export const MAINTENANCE_LOCK_KEY = 6213373700760694;
 
 /** Ordered pass markers (TC-430-051): the recorded sequence is load-bearing. */
 export const PASS_ORDER = ["sweep", "dedupe", "reflect", "promote"] as const;
@@ -126,7 +129,13 @@ export async function loadMaintenanceState(params: {
       state.lastCycleAt = row.last_cycle_at === null ? null : Number(row.last_cycle_at);
       if (row.last_cycle_result) {
         try {
-          const parsed = JSON.parse(String(row.last_cycle_result));
+          // pg AUTO-PARSES jsonb columns into JS objects, so the value
+          // may already be an object.  Only JSON.parse when it arrived
+          // as a string (some drivers/configs return text).
+          const parsed =
+            typeof row.last_cycle_result === "string"
+              ? JSON.parse(row.last_cycle_result)
+              : row.last_cycle_result;
           if (parsed && typeof parsed === "object") {
             state.lastCycleResult = parsed as MaintenanceCycleResult;
           }
@@ -216,9 +225,14 @@ export async function runMaintenanceCycle(params: {
   try {
     // try_lock: an overlapping invocation (manual + scheduled, or two
     // agents' cycles racing a shared DB) gets null and exits cleanly.
+    // The lock key is a compile-time constant (not user input), so
+    // inlining it in the SQL text is safe and sidesteps pg's parameter
+    // type inference: pg sends JS numbers as text (type "unknown"),
+    // which Postgres cannot resolve for the bigint parameter of
+    // pg_try_advisory_lock — 42883 "function (unknown) does not exist".
+    // A literal integer in the SQL is unambiguous.
     const acquired = await lockClient.query(
-      `SELECT pg_advisory_try_lock($1::bigint) AS locked`,
-      [MAINTENANCE_LOCK_KEY]
+      `SELECT pg_try_advisory_lock(${MAINTENANCE_LOCK_KEY}::bigint) AS locked`
     );
     locked = Boolean((acquired.rows ?? [])[0]?.locked);
     if (!locked) {
@@ -240,7 +254,7 @@ export async function runMaintenanceCycle(params: {
     // connection if the process crashes (defense in depth).
     if (locked) {
       try {
-        await lockClient.query(`SELECT pg_advisory_unlock($1::bigint)`, [MAINTENANCE_LOCK_KEY]);
+        await lockClient.query(`SELECT pg_advisory_unlock(${MAINTENANCE_LOCK_KEY}::bigint)`);
       } catch {
         /* connection teardown releases session locks anyway */
       }

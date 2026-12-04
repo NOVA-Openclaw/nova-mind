@@ -1,5 +1,48 @@
 # Changelog
 
+### nova-mind-memory: live maintenance verification + advisory lock + JSONB fix (nova-mind#430, SE #1509 C8c)
+
+Live tests on throwaway nova_mind_430_c8_* DBs: migrations 091/092 applied
+via psql, migration 067 channel tables, real Postgres advisory locks, a
+fixture SQLite session store, and the stub extractor only.
+
+#### Defects fixed during bring-up (each disclosed, in this commit)
+- pg_try_advisory_lock name: the source used pg_advisory_try_lock —
+  word-order reversed; the function does not exist.  Discovered live.
+- MAINTENANCE_LOCK_KEY export gap: defined in maintenance.ts but not
+  re-exported from index.ts (the live test imported undefined).
+- MAINTENANCE_LOCK_KEY BigInt -> Number: the value 6213373700760694 is
+  under Number.MAX_SAFE_INTEGER; JS BigInt confused pg's parameter
+  serialization (42883 on every attempt).  Changed to a plain Number
+  with the ::bigint SQL cast on the literal.
+- JSONB deserialization: pg AUTO-PARSES jsonb columns into JS objects,
+  so JSON.parse(String(obj)) on the already-parsed object threw
+  silently in a catch block and the state always reloaded as null.
+  Fixed to use the object directly when not a string.
+
+#### Live coverage (6 tests, real Postgres + real DDL)
+- TC-430-109: two overlapping cycles on real Postgres — exactly one
+  runs (the other's pg_try_advisory_lock returns false on its own
+  dedicated client), zero pass execution for the loser.
+- TC-430-109: crash-release — a dedicated client takes the lock and is
+  destroyed without unlock; a second client on the SAME database
+  verifies the lock is held (advisory locks are per-database — the
+  first test's check from the postgres database was checking a
+  different lock space); the crash releases it; a fresh cycle acquires
+  immediately.
+- TC-430-050/051: four passes in order, persisted to the real
+  nova_maintenance_state table, reloaded via a fresh registry (the
+  JSONB fix above was required for this).
+- TC-430-052: the sweep against real channel tables + a fixture store —
+  content-hash dedupe (a C1 row for the same message blocks the
+  insert), both directions, true-miss-only dead-letter, re-sweep zero.
+- TC-430-111: statement_timeout (10s) on maintenance connections.
+- TC-430-125: cron reconcile idempotency (added/noop/noop across boots,
+  memory-core's job untouched).
+
+Guardrails as C3b; afterEach releases any lingering advisory lock;
+post-run leftover DBs = 0.
+
 ### nova-mind-memory: sweep correctness — content dedupe, true-miss-only enqueue, strict filtering (nova-mind#430, SE #1509 C8c)
 
 Three review-item fixes BEFORE the live tests, in one named commit:

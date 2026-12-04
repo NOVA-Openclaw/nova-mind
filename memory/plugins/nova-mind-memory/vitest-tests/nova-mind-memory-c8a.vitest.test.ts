@@ -10,7 +10,7 @@ import { join } from "path";
  * against real Postgres in C8b.
  *
  * Fixture-value derivations (all literals explained):
- * - The fake lock client answers pg_advisory_try_lock with the FIRST
+ * - The fake lock client answers pg_try_advisory_lock with the FIRST
  *   invocation's configurable result; a second concurrent invocation
  *   (TC-430-109's scenario) sees locked=false on its own client.
  * - 0 3 * * * is memory-core's dreaming default (dreaming.ts:17) — the
@@ -65,7 +65,7 @@ function lockClient(options: { locked: boolean }): {
   const client: MaintenanceLockClient = {
     query: async (text: string) => {
       queries.push(text);
-      if (text.includes("pg_advisory_try_lock")) {
+      if (text.includes("pg_try_advisory_lock")) {
         return { rows: [{ locked: options.locked }] };
       }
       return { rows: [] };
@@ -146,7 +146,7 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
     expect(overlap.reason).toBe("already-running");
     expect(overlap.passes).toEqual([]);
     // Its ONLY lock interaction was the try (never a blocking lock, never a pass).
-    expect(secondQueries.filter((q) => q.includes("pg_advisory_try_lock")).length).toBe(1);
+    expect(secondQueries.filter((q) => q.includes("pg_try_advisory_lock")).length).toBe(1);
     expect(secondQueries.some((q) => q.includes("pg_advisory_lock("))).toBe(false);
     const firstResult = await running;
     expect(firstResult.ran).toBe(true);

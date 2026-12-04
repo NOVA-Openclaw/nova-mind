@@ -92,3 +92,17 @@ writes `process.env`, and secrets are never logged (TC-430-113/114/118).
 Both are cited from issue text, not implied: consumers of
 `channel_transcripts` must treat those two surfaces as user-side-only until
 the follow-ups land.
+
+## Documented v1 behaviour decisions (open QA questions)
+
+- **Conversation audiences do not read the memory corpus in v1.** A
+  conversation-scoped session searches its own conversation's transcripts
+  (the C4 probe); the agent-wide `memory_embeddings` corpus (facts,
+  lessons) is served to owner-private and operator scopes only, because
+  `memory_embeddings` rows carry no conversation lineage yet. When
+  extraction lineage links facts to their source conversations (C7/C9
+  era), conversation-scoped corpus access needs an explicit ruling.
+- **The host-granted `conversationRecall` pass is parsed but admits nothing
+  in v1** — the read scope stays exactly the audience-derived one until
+  the active-memory lane defines which hits the pass covers. Both points
+  are open QA questions on nova-mind#430.

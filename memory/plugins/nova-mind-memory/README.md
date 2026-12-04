@@ -154,3 +154,28 @@ programmatically through `vitest-tests/helpers/real-ddl.ts`:
   `foreign_keys` **by default**, so fixtures insert FK parents
   (`session_nodes` → `session_windows` → `transcript_events`) before the
   children that reference them.
+
+## SE #1509 host harness (C12a) — one command, any clone
+
+The C12a harness boots this plugin through the REAL host loader/plan/merge
+against an installed OpenClaw host worktree (the `reapply/v2026.11.10` and
+`reapply/v2026.12.2` worktrees under `~/.openclaw/workspace/se-runs/1509/`).
+From any fresh clone of this branch:
+
+```
+git clone -b feature/issue-430-nova-mind-memory-plugin \
+  https://github.com/NOVA-Openclaw/nova-mind.git
+cd nova-mind/memory/plugins/nova-mind-memory
+./harness/run-host-harness.sh ~/.openclaw/workspace/se-runs/1509/host-1110
+./harness/run-host-harness.sh ~/.openclaw/workspace/se-runs/1509/host-122
+```
+
+The script cds into the host worktree (so its node_modules resolves bare
+workspace specifiers natively), exports `OPENCLAW_HOST_SRC_OVERRIDE`, and
+runs the committed `harness/vitest.host.config.ts` with `--maxWorkers=1`.
+The config is env-driven (`NMM_PLUGIN_ROOT` defaults to the clone's own
+plugin root) and FAILS FAST — never hangs — on a missing host or plugin
+root; every test/hook is timeout-bounded. Workspace subpath specifiers not
+covered by the host tsconfig paths resolve generically from each
+`packages/*/package.json` exports map. Safety unchanged: no channels, no
+credentials, `activate:false` (no port), mkdtemp state under se-runs.

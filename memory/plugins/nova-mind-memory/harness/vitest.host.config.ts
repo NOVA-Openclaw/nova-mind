@@ -36,7 +36,11 @@
  * credentials, binds no port (activate:false), and its state dirs are
  * mkdtemp'd under se-runs by the tests themselves.
  */
-import { defineConfig } from "vitest/config";
+// NOTE: deliberately NO `vitest/config` import — this config must load from
+// ANY clone, including one without node_modules installed (the runner
+// script runs vitest from the HOST worktree, whose vite resolves this
+// file; a vitest import here would resolve against the CLONE's empty
+// node_modules and fail). A plain default object is fully valid.
 import path from "node:path";
 import fs from "node:fs";
 
@@ -156,7 +160,7 @@ function workspaceExportsAliases(
 
 const tsconfigAliases = hostTsconfigPathAliases();
 
-export default defineConfig({
+export default {
   resolve: {
     alias: [...tsconfigAliases.aliases, ...workspaceExportsAliases(tsconfigAliases.covered)],
   },
@@ -174,4 +178,4 @@ export default defineConfig({
     teardownTimeout: 30_000,
     passWithNoTests: false,
   },
-});
+};

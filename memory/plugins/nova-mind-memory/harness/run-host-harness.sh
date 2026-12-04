@@ -72,10 +72,17 @@ if [ -f "$HOME/.openclaw/postgres.json" ]; then
   NMM_HARNESS_PGPORT="$(jq -r '.port // empty' "$HOME/.openclaw/postgres.json")"
   NMM_HARNESS_PGUSER="$(jq -r '.user // empty' "$HOME/.openclaw/postgres.json")"
   export NMM_HARNESS_PGHOST NMM_HARNESS_PGPORT NMM_HARNESS_PGUSER
-  # The password travels via a MODE-0600 PASSFILE under se-runs (deleted on
-  # exit), NOT env: the host's hermetic test setup strips credential-bearing
-  # env vars inside the worker, which starved psql into a password prompt.
-  # Never echoed, never committed; the operator-supplied-DSN-file pattern.
+  # The password travels via a MODE-0600 PASSFILE under se-runs (swept
+  # before every run + deleted on exit), NOT env: the host's hermetic test
+  # setup strips credential-bearing env vars inside the worker, AND socket
+  # peer auth does NOT apply for this user — the local server prompts for a
+  # password on host=/var/run/postgresql user=nova inside the worker
+  # (verified: 'Password for user nova:' — the real HOME's .pgpass is what
+  # supplies it outside).  Never echoed, never committed; the
+  # operator-supplied-DSN-file pattern.
+  # Pre-run sweep: a SIGKILLed run never fires its EXIT trap, so stale
+  # passfiles would accumulate (verified after the restart-era kills).
+  rm -f "$HOME"/.openclaw/workspace/se-runs/1509/harness/.pgpass.* 2>/dev/null || true
   NMM_HARNESS_PG_PASSFILE="$(mktemp "$HOME/.openclaw/workspace/se-runs/1509/harness/.pgpass.XXXXXX")"
   chmod 600 "$NMM_HARNESS_PG_PASSFILE"
   jq -r '.password // empty' "$HOME/.openclaw/postgres.json" > "$NMM_HARNESS_PG_PASSFILE"

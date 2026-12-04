@@ -16,6 +16,9 @@
       "hasSubcommands": true
     }
   ],
+  "contracts": {
+    "tools": ["memory_search", "memory_get", "intent", "memory_flush_save"]
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

@@ -1,5 +1,34 @@
 # Changelog
 
+### nova-mind-memory: C12b-1 (post-restart) — harness infra + lifecycle 3/3 + rollback 3/4 legs (nova-mind#430)
+
+Restart recovery: the 10:00Z gateway restart killed the C12b run
+mid-work; the uncommitted state was salvaged and continued from.
+
+- Harness infra (f462650): the host's hermetic test env strips
+  credential env vars and redirects HOME — the runner now bridges the
+  postgres.json password via a mode-0600 passfile under se-runs
+  (trap-deleted); applyRealDdl threads psql passwords deterministically;
+  the runner passes file filters through to vitest.
+- Lifecycle TC-430-124/126/127 (297a2c3): 3/3 on host-1110 —
+  graceful-closeAll releases every connection (pg_stat_activity
+  before/after), an ungraceful SIGKILL of a child holding the advisory
+  lock leaves nothing behind (backend reaped; session-scoped lock dies
+  with it — pg_locks bigint split classid/objid/objsubid verified live),
+  and a 10-cycle boot/close soak holds the same baseline after every
+  cycle.
+- Rollback TC-430-074..078 (9d425d5): 074/075 (config-only slot flip
+  restores memory-core's own tools + prompt builder, same package
+  rootDir, no reinstall), 077 (flip-flop re-suppression), 078
+  (dreaming:true alone is NOT a rollback — sidecar attaches, our tools
+  keep resolving) all GREEN through the real loader.  Boots run in
+  disposable CHILD processes (memory-core's registration leaves open
+  handles; in-worker boots hang worker teardown).  BLOCKED: the
+  tool-execution halves of 076(b)/089/090 — the loader's inspected tool
+  factory returns null outside an admitted host run context; fix needs
+  the host's admission machinery or a capability-surface rescoping
+  ruling.
+
 ### nova-mind-memory: C11a — CLI `openclaw memory status|search|index` (nova-mind#430)
 
 api.registerCli wiring (register → registrar(ctx) with the host's

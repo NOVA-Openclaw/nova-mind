@@ -26,6 +26,7 @@
 import { normalizePluginConfig, type PluginConfigError } from "./config.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import type { PluginApi } from "./plugin-types.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
@@ -471,21 +472,84 @@ function createIntentTool(params: {
 }
 
 /**
+ * Resolve the extraction command EXACTLY the way the live memory-extract
+ * handler resolves it (C12b-2 item 6: "production path resolved the way
+ * live config would, never executed").  Mirrored from
+ * memory/plugins/memory-extract/src/extraction.ts:
+ * - script: EXTRACTION_SCRIPT_PATH_OVERRIDE || ~/.openclaw/scripts/
+ *   extract_memories.py                       (extraction.ts:791-792)
+ * - python:  EXTRACTION_PYTHON_CMD_OVERRIDE   (extraction.ts:337)
+ *            -> memory-extraction-config.json "python_cmd"
+ *               (EXTRACTION_CONFIG_PATH_OVERRIDE-aware, extraction.ts:313)
+ *            -> ~/.local/share/$USER/venv/bin/python3 if present
+ *               (extraction.ts:347-355)
+ *            -> "python3"                        (extraction.ts:357)
+ * Injectables keep the resolver PURE for tests — the resolver never
+ * spawns anything; execution happens only in runExtractorViaStdin.
+ */
+export function resolveExtractorCommand(
+  io: {
+    env?: NodeJS.ProcessEnv;
+    home?: string;
+    existsSync?: (p: string) => boolean;
+    readFileSync?: (p: string) => string;
+  } = {}
+): { script: string; python: string } {
+  const env = io.env ?? process.env;
+  const home = io.home ?? homedir();
+  const exists = io.existsSync ?? ((p: string) => existsSync(p));
+  const script =
+    env.EXTRACTION_SCRIPT_PATH_OVERRIDE ||
+    join(home, ".openclaw", "scripts", "extract_memories.py");
+  let python = env.EXTRACTION_PYTHON_CMD_OVERRIDE || "";
+  if (!python) {
+    // Config file: same path + override key as memory-extract
+    // (extraction.ts:313-315), same validate semantics (string, non-empty).
+    const configPath =
+      env.EXTRACTION_CONFIG_PATH_OVERRIDE ||
+      join(home, ".openclaw", "scripts", "memory-extraction-config.json");
+    try {
+      const raw = (io.readFileSync ?? readFileSync)(configPath);
+      const parsed = JSON.parse(typeof raw === "string" ? raw : String(raw));
+      const configCmd = parsed?.python_cmd;
+      if (typeof configCmd === "string" && configCmd.trim().length > 0) {
+        python = configCmd;
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "EACCES") {
+        // Same silent-fallback semantics as memory-extract's loadConfigValue.
+      }
+    }
+  }
+  if (!python) {
+    const userName = env.USER || "";
+    const venvPython = join(
+      home,
+      ".local",
+      "share",
+      userName,
+      "venv",
+      "bin",
+      "python3"
+    );
+    if (exists(venvPython)) python = venvPython;
+  }
+  if (!python) python = "python3";
+  return { script, python };
+}
+
+/**
  * Run the extraction script with body on stdin + env (extraction-replay
  * parity; never shell args).  The script + interpreter resolve exactly
- * like memory-extract's handler (EXTRACTION_*_OVERRIDE, then the
- * ~/.openclaw/scripts defaults).
+ * like memory-extract's handler — resolveExtractorCommand, above.
  */
 function runExtractorViaStdin(
   body: string,
   env: Record<string, string>
 ): Promise<number> {
   const { spawn } = require("node:child_process") as typeof import("node:child_process");
-  const script =
-    process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE ||
-    join(homedir(), ".openclaw", "scripts", "extract_memories.py");
-  const python =
-    process.env.EXTRACTION_PYTHON_CMD_OVERRIDE || "python3";
+  const { script, python } = resolveExtractorCommand();
   return new Promise((resolve) => {
     const child = spawn(python, [script], {
       stdio: ["pipe", "ignore", "ignore"],

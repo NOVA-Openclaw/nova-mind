@@ -279,30 +279,45 @@ export function extractSchemaDdl(objects: string[]): string {
 export async function applyRealDdl(params: {
   database: string;
   host?: string;
+  /** Passed to psql via execFile env PGPASSWORD — deterministic, never
+   * relying on process.env mutation surviving the hermetic test worker
+   * (which strips credential env vars). */
+  password?: string;
   objects: string[];
   migrations?: string[];
 }): Promise<void> {
   const host = params.host ?? "/var/run/postgresql";
+  const psqlEnv = params.password
+    ? { ...process.env, PGPASSWORD: params.password }
+    : undefined;
   const ddl = extractSchemaDdl(params.objects);
   const dir = mkdtempSync(join(tmpdir(), "nmm-real-ddl-"));
   try {
     const file = join(dir, "schema-objects.sql");
     writeFileSync(file, ddl);
-    await execFileAsync("psql", [
-      `host=${host} dbname=${params.database}`,
-      "-v",
-      "ON_ERROR_STOP=1",
-      "-f",
-      file,
-    ]);
-    for (const migration of params.migrations ?? []) {
-      await execFileAsync("psql", [
+    await execFileAsync(
+      "psql",
+      [
         `host=${host} dbname=${params.database}`,
         "-v",
         "ON_ERROR_STOP=1",
         "-f",
-        resolveMigrationFile(migration),
-      ]);
+        file,
+      ],
+      psqlEnv
+    );
+    for (const migration of params.migrations ?? []) {
+      await execFileAsync(
+        "psql",
+        [
+          `host=${host} dbname=${params.database}`,
+          "-v",
+          "ON_ERROR_STOP=1",
+          "-f",
+          resolveMigrationFile(migration),
+        ],
+        psqlEnv
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

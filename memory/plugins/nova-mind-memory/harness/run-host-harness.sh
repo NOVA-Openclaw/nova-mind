@@ -16,7 +16,8 @@
 # checkout.  Fails fast with a clear message on any wrong path.
 set -euo pipefail
 
-HOST="${1:?usage: run-host-harness.sh <host-worktree>}"
+HOST="${1:?usage: run-host-harness.sh <host-worktree> [vitest file filters...]}"
+shift
 HOST="$(cd "$HOST" && pwd)"
 PLUGIN_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -59,6 +60,30 @@ export OPENCLAW_HOST_SRC_OVERRIDE="$HOST"
 # Pin the plugin root explicitly: the copied config's positional default
 # (its own parent dir) would now be the HOST worktree, not the clone.
 export NMM_PLUGIN_ROOT="$PLUGIN_ROOT"
+# ── DB credential bridge (secret-safe): the C12b legs connect to real
+#    throwaway Postgres DBs on the local server, whose socket auth needs
+#    the credentials the live system loads from ~/.openclaw/postgres.json.
+#    The hermetic test env redirects HOME, so the plugin's own loader can't
+#    find the file inside the worker — bridge the VALUES via env (never
+#    printed, never committed) exactly as an operator-supplied test DSN
+#    would be (the TC-430-086 pattern). ──
+if [ -f "$HOME/.openclaw/postgres.json" ]; then
+  NMM_HARNESS_PGHOST="$(jq -r '.host // empty' "$HOME/.openclaw/postgres.json")"
+  NMM_HARNESS_PGPORT="$(jq -r '.port // empty' "$HOME/.openclaw/postgres.json")"
+  NMM_HARNESS_PGUSER="$(jq -r '.user // empty' "$HOME/.openclaw/postgres.json")"
+  export NMM_HARNESS_PGHOST NMM_HARNESS_PGPORT NMM_HARNESS_PGUSER
+  # The password travels via a MODE-0600 PASSFILE under se-runs (deleted on
+  # exit), NOT env: the host's hermetic test setup strips credential-bearing
+  # env vars inside the worker, which starved psql into a password prompt.
+  # Never echoed, never committed; the operator-supplied-DSN-file pattern.
+  NMM_HARNESS_PG_PASSFILE="$(mktemp "$HOME/.openclaw/workspace/se-runs/1509/harness/.pgpass.XXXXXX")"
+  chmod 600 "$NMM_HARNESS_PG_PASSFILE"
+  jq -r '.password // empty' "$HOME/.openclaw/postgres.json" > "$NMM_HARNESS_PG_PASSFILE"
+  export NMM_HARNESS_PG_PASSFILE
+  cleanup_passfile() { rm -f "$NMM_HARNESS_PG_PASSFILE"; }
+  trap cleanup_passfile EXIT
+fi
+
 CONFIG_COPY="$HOST/vitest.se1509.generated.config.ts"
 cp "$PLUGIN_ROOT/harness/vitest.host.config.ts" "$CONFIG_COPY"
 cd "$HOST"
@@ -72,10 +97,10 @@ if systemd-run --user --scope -- true >/dev/null 2>&1; then
   exec systemd-run --user --scope \
     -p MemoryMax=${NMM_HARNESS_MEM_MAX_MB}M \
     -p MemorySwapMax=0 \
-    -- npx vitest run --config "$CONFIG_COPY" --maxWorkers=1
+    -- npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
 else
   echo "[se1509-harness] systemd-run --user unavailable — falling back to NODE_OPTIONS heap ceiling + ulimit -v" >&2
   export NODE_OPTIONS="--max-old-space-size=${NMM_HARNESS_MEM_MAX_MB}"
   ulimit -v $(( NMM_HARNESS_MEM_MAX_MB * 1024 )) 2>/dev/null || true
-  exec npx vitest run --config "$CONFIG_COPY" --maxWorkers=1
+  exec npx vitest run --config "$CONFIG_COPY" --maxWorkers=1 "$@"
 fi

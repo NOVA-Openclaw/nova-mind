@@ -38,6 +38,15 @@ import {
   type IntentTurnContext,
 } from "./intents.js";
 import { resolveAgentIdFromSessionKey } from "./agent-db.js";
+import {
+  runMaintenanceCycle,
+  getMaintenanceState,
+  buildMaintenanceCronJob,
+  reconcileMaintenanceCron,
+  DEFAULT_MAINTENANCE_CRON,
+  MAINTENANCE_EVENT_TEXT,
+  MAINTENANCE_DECLARATION_KEY,
+} from "./maintenance.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -143,6 +152,78 @@ export default function register(api: PluginApi): void {
     }
   });
 
+  // ── Maintenance scheduler (C8a): the plugin's own registerService,
+  //    following memory-core's pattern (dreaming.ts:550-570 —
+  //    apiVersion 2, ctx.scheduler.scope(), reconcile by declaration
+  //    key at start and periodically: dreaming.ts:455-468). ──
+  let schedulerHandle: { cancel: () => void; signal: { aborted: boolean } } | undefined;
+  api.registerService({
+    apiVersion: 2,
+    id: "nova-mind-memory-maintenance",
+    reload: { configPrefixes: ["plugins.entries.nova-mind-memory"] },
+    async start(ctx) {
+      if (!ctx.getCron) return;
+      const scheduler = ctx.scheduler.scope();
+      schedulerHandle = scheduler;
+      const desired = buildMaintenanceCronJob(
+        config.dreaming.frequency ?? DEFAULT_MAINTENANCE_CRON
+      );
+      const reconcile = async (reason: string) => {
+        try {
+          await reconcileMaintenanceCron({ cron: ctx.getCron(), desired });
+        } catch (err) {
+          api.logger.warn(
+            `nova-mind-memory: maintenance cron reconcile (${reason}) failed: ${String((err as Error).message).slice(0, 120)}`
+          );
+        }
+      };
+      // Startup reconcile, then periodic (the dreaming.ts:455 pattern).
+      await reconcile("startup");
+      scheduler.schedule({
+        id: "nova-mind-memory-cron-reconcile",
+        delayMs: 60_000,
+        everyMs: 60 * 60 * 1000,
+        async run() {
+          await reconcile("runtime");
+        },
+      });
+    },
+    stop() {
+      // close() cancels the scheduler (TC-430-125): no further reconcile
+      // or cycle fires after the service stops.
+      schedulerHandle?.cancel();
+      schedulerHandle = undefined;
+    },
+  });
+
+  // The cron payload wakes an isolated agent turn with our event token;
+  // the before_prompt_build hook recognizes it and runs one cycle.
+  api.on("before_prompt_build", async (event, ctx) => {
+    const hookCtx = (ctx ?? {}) as Record<string, unknown>;
+    const turn = {
+      agentId: typeof hookCtx.agentId === "string" ? hookCtx.agentId : undefined,
+      sessionKey: typeof hookCtx.sessionKey === "string" ? hookCtx.sessionKey : undefined,
+      trigger: typeof hookCtx.trigger === "string" ? hookCtx.trigger : undefined,
+    };
+    const promptText = String((event as { prompt?: unknown })?.prompt ?? "");
+    if (!promptText.includes(MAINTENANCE_EVENT_TEXT)) return undefined;
+    const agentId = turn.agentId ?? resolveAgentIdFromSessionKey(turn.sessionKey) ?? "main";
+    try {
+      const result = await runMaintenanceCycle({ registry, agentId });
+      api.logger.info(
+        `nova-mind-memory: maintenance cycle agent=${agentId} ran=${result.ran} ` +
+          `passes=${result.passes.map((p) => p.pass).join(">")}`
+      );
+    } catch (err) {
+      api.logger.warn(
+        `nova-mind-memory: maintenance cycle failed: ${String((err as Error).message).slice(0, 160)}`
+      );
+    }
+    return undefined;
+  });
+
+  // ── /dreaming status|on|off (memory-core's command surface:
+  //    index.ts:419-431 + dreaming-command.ts:50-100). ──
   // ── Every-boot idempotent import (TC-430-046) from memory-core's
   //    per-agent store, fire-and-forget: a missing store or read error
   //    is recorded and skipped, never blocks the boot. ──
@@ -291,6 +372,20 @@ export {
   parseMemoryPath,
   type MemoryGetResult,
 } from "./get.js";
+export {
+  runMaintenanceCycle,
+  getMaintenanceState,
+  buildMaintenanceCronJob,
+  reconcileMaintenanceCron,
+  DEFAULT_MAINTENANCE_CRON,
+  MAINTENANCE_DECLARATION_KEY,
+  MAINTENANCE_CRON_NAME,
+  MAINTENANCE_EVENT_TEXT,
+  PASS_ORDER,
+  type PassName,
+  type MaintenanceCycleResult,
+  type MaintenanceLockClient,
+} from "./maintenance.js";
 export {
   createIntent,
   listIntents,

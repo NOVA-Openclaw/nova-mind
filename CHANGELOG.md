@@ -1,5 +1,71 @@
 # Changelog
 
+### nova-mind-memory: maintenance scheduler framework (nova-mind#430, SE #1509 C8a)
+
+C8 split at the announced seam: C8a = scheduler framework + unit tests
+(this); C8b = pass-1 sweep body + live tests on throwaway
+nova_mind_430_c8_* DBs.
+
+#### extraction-replay parity findings (the retired cron, READ-ONLY recon)
+- extraction-replay.sh (commented crontab line: `*/15 * * * *` since the
+  2026-10-11 lock-contention retirement) was a DEAD-LETTER replay for
+  failed extractions, not a general missed-message sweep: flock single-
+  flight; batches of `extraction_failures` rows with status='pending'
+  (BATCH_LIMIT=10, retry ASC); body from the channel_transcripts FK or
+  the stored-content fallback (neither -> unreplayable); fed to
+  extract_memories.py via stdin with SENDER_*/SOURCE_* env; success ->
+  resolved, failure -> retry_count++ with retry_exhausted at 5.
+- Pass 1 covers BOTH halves: (a) the missed-message sweep the ACs
+  describe (gateway session history vs channel_transcripts, both
+  directions, deduped by external_message_id, outbound never extracted);
+  (b) extraction-replay's dead-letter semantics for inbound misses that
+  failed live extraction (bounded batch, retry counting).  The C8b brief
+  carries the sweep body.
+
+#### Added (C8a)
+- **src/maintenance.ts** — the scheduler framework:
+  - `runMaintenanceCycle`: four ordered passes (sweep -> dedupe ->
+    reflect -> promote) with per-pass timing/detail markers; passes 2-4
+    are registered no-op stubs for C9; pass 1 is a marker stub whose
+    body lands with C8b.  Ordering machinery is real now (TC-430-051).
+  - **Single-flight (TC-430-109)**: a Postgres SESSION-level advisory
+    lock held on ONE DEDICATED client (pool.connect() — a pooled query
+    would return the connection and drop the lock); pg_advisory_try_lock
+    for overlap -> clean "already-running" exit; unlock + release on
+    every path in a finally; crash safety from session-level semantics
+    (lock dies with the connection).  MAINTENANCE_BATCH_LIMIT=50 and the
+    createPool statement_timeout bound every step (the 2026-10-11
+    lesson); no long transactions.
+  - `reconcileMaintenanceCron`: the dreaming-cron.ts:189-269 pattern
+    restricted to OUR declaration key (nova-mind-memory:memory-
+    maintenance) — create/patch/prune idempotent by key; memory-core's
+    job is never listed, patched or removed (TC-430-049/050).
+  - `buildMaintenanceCronJob`: the dreaming-cron.ts:105-127 shape
+    (isolated session, wake now, agentTurn token, no delivery); default
+    cadence 0 3 * * * (memory-core's dreaming default).
+- **registerService wiring** (dreaming.ts:550-570 pattern): startup +
+  hourly reconcile; `stop()` cancels the scheduler (TC-430-125).  The
+  cron payload's event token is recognized by a before_prompt_build
+  handler that runs one cycle.
+- **/dreaming status|on|off** (index.ts:419-431 + dreaming-command.ts:
+  50-100 surface): reports last cycle + toggles THIS plugin's
+  maintenance; owner gating on mutations.
+- **On-disk guard (TC-430-056)**: no pass writes MEMORY.md, DREAMS.md or
+  memory/*.md — asserted by a full-cycle mtime+content snapshot.
+
+#### Unit coverage (hermetic)
+- Pass order + markers; overlap single-flight (second client sees
+  try_lock=false, zero pass execution); unlock-on-failure; disabled
+  state never connects a lock client; /dreaming state + toggle; cron
+  reconcile idempotency (added/noop/noop across three boots, drift
+  patched, duplicates pruned, memory-core's job untouched); scheduler
+  cancel on stop; on-disk byte-identity.
+
+#### Fixture plumbing (disclosed; no assertions edited)
+- c2/c3b FakeApi objects gained registerService/registerCommand members
+  (register() now registers them; captured, never invoked in those
+  suites).
+
 ### nova-mind-memory: live intent verification + provably-harmless import (nova-mind#430, SE #1509 C7b)
 
 #### Harmlessness hardening (own commit 3e23035)

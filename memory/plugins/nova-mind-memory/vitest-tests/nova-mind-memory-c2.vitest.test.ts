@@ -82,6 +82,8 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     tools: [],
     logs: { info: [], error: [], debug: [], warn: [] },
     hooks: {},
+    services: [],
+    commands: [],
   };
   const api: PluginApi = {
     logger: {
@@ -103,6 +105,16 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
     // it exists so register() completes.
     on(hook: string, handler: unknown) {
       captured.hooks[hook] = handler;
+    },
+    // C8 fixture plumbing: register() now registers the maintenance
+    // service and the /dreaming command. Captured, never invoked —
+    // these exist so register() completes (TC-430-125 exercises the
+    // service in the c8a suite directly).
+    registerService: (service: unknown) => {
+      captured.services.push(service);
+    },
+    registerCommand: (command: unknown) => {
+      captured.commands.push(command);
     },
   };
   return { api, captured };

@@ -1,0 +1,261 @@
+/**
+ * Maintenance scheduler for nova-mind-memory (C8a).
+ *
+ * The plugin's replacement for memory-core's dreaming sweep (AC2):
+ * four ordered passes — 1 sweep, 2 dedupe/consolidate, 3 reflect,
+ * 4 promote — under the plugin's OWN idempotent cron job.
+ *
+ * Pattern citations (memory-core, read-only reference):
+ *   * Service: extensions/memory-core/index.ts:262-314 +
+ *     src/dreaming.ts:550-570 — api.registerService({ id, apiVersion: 2,
+ *     async start(ctx) { scheduler = ctx.scheduler.scope(); ... } }).
+ *   * Managed cron job: src/dreaming-cron.ts:105-127 — declarationKey,
+ *     name, enabled, schedule {kind cron}, sessionTarget "isolated",
+ *     wakeMode "now", payload agentTurn system-event, delivery none;
+ *     reconcile by key: dreaming-cron.ts:189-269 (list includeDisabled,
+ *     prune duplicates, patch+update).
+ *   * Periodic reconcile: src/dreaming.ts:455-468 — scheduler.schedule(
+ *     { id, delayMs, everyMs, async run() {...} }).
+ *   * /dreaming command: extensions/memory-core/index.ts:419-431 +
+ *     src/dreaming-command.ts:50-100 — status|on|off|help, owner/admin
+ *     gating for mutations, config mutation for on/off.
+ *
+ * Single-flight (TC-430-109, release gate): a Postgres SESSION-level
+ * advisory lock held on ONE DEDICATED CLIENT for the whole cycle.
+ * Advisory locks are per-connection: a pooled query returns the
+ * connection to the pool after each statement, which would drop the
+ * lock — so the cycle checks out one client from the pool
+ * (pool.connect()), takes pg_advisory_lock(key) on THAT client, holds
+ * it across every pass (passes use their own pooled queries), and
+ * releases it on every path in a finally.  A second overlapping
+ * invocation gets null from pg_advisory_try_lock on its own client and
+ * exits cleanly ("already running"), never interleaving.  If the
+ * process crashes, the session-level lock dies with the connection —
+ * the next cycle is never permanently blocked (TC-430-126's guarantee).
+ *
+ * Containment history (2026-10-11 lock-contention incident):
+ *   * Bounded batches (MAINTENANCE_BATCH_LIMIT per pass).
+ *   * statement_timeout rides every pooled connection (createPool).
+ *   * No long transactions: pass steps are single statements or short
+ *     batches, never one big transaction.
+ *
+ * On-disk guard (TC-430-056): NO pass ever writes MEMORY.md, DREAMS.md
+ * or memory/*.md — asserted in the guard test by watching the workspace.
+ */
+
+import type { AgentDbRegistry } from "./agent-db.js";
+import { createPool, type PgConnectionConfig } from "./shared/pg-pool.js";
+
+/** The plugin's declaration key — distinct from memory-core's, never
+ * touching memory-core:memory-dreaming-promotion (TC-430-049). */
+export const MAINTENANCE_DECLARATION_KEY = "nova-mind-memory:memory-maintenance";
+/** Cron name (memory-core names its managed job; we do too). */
+export const MAINTENANCE_CRON_NAME = "nova-mind-memory maintenance";
+/** The system-event token the cron payload carries (dreaming.ts:122
+ * precedent — a token the before_agent_reply path can recognize). */
+export const MAINTENANCE_EVENT_TEXT = "__nova_mind_memory_maintenance__";
+/** Default cadence — memory-core's dreaming default (0 3 * * *,
+ * dreaming.ts:17) so operators see no behavior change on cutover. */
+export const DEFAULT_MAINTENANCE_CRON = "0 3 * * *";
+/** Batch bound per pass step (extraction-replay's BATCH_LIMIT=10
+ * precedent, sized up to 50 for the sweep; derivation in each use). */
+export const MAINTENANCE_BATCH_LIMIT = 50;
+/** Advisory-lock key: a stable bigint derived from the declaration
+ * (hashtable salt picked once; any fixed 64-bit value works — this one
+ * is 'nmm-maint' smeared through a hash to avoid colliding with
+ * hand-picked small keys other tools commonly use). */
+export const MAINTENANCE_LOCK_KEY = 6213373700760694n;
+
+/** Ordered pass markers (TC-430-051): the recorded sequence is load-bearing. */
+export const PASS_ORDER = ["sweep", "dedupe", "reflect", "promote"] as const;
+export type PassName = (typeof PASS_ORDER)[number];
+
+/** Result of one maintenance cycle. */
+export interface MaintenanceCycleResult {
+  ran: boolean;
+  reason?: "already-running";
+  passes: Array<{ pass: PassName; startedAt: number; endedAt: number; detail: string }>;
+}
+
+/** Durable state for /dreaming status + the last cycle (health field). */
+export interface MaintenanceState {
+  enabled: boolean;
+  lastCycleAt: number | null;
+  lastCycleResult: MaintenanceCycleResult | null;
+}
+
+/** Per-registry maintenance state (the scheduler + /dreaming read it). */
+const maintenanceStates = new WeakMap<AgentDbRegistry, MaintenanceState>();
+
+export function getMaintenanceState(registry: AgentDbRegistry): MaintenanceState {
+  let state = maintenanceStates.get(registry);
+  if (!state) {
+    state = { enabled: true, lastCycleAt: null, lastCycleResult: null };
+    maintenanceStates.set(registry, state);
+  }
+  return state;
+}
+
+/** Update the recorded cycle outcome (the scheduler calls this). */
+export function recordCycle(
+  registry: AgentDbRegistry,
+  result: MaintenanceCycleResult
+): void {
+  const state = getMaintenanceState(registry);
+  state.lastCycleAt = Date.now();
+  state.lastCycleResult = result;
+}
+
+/**
+ * Run ONE full maintenance cycle for one agent, single-flighted by the
+ * advisory lock.  Passes run in the fixed order; each pass records a
+ * marker with timing + a detail line, and C9 fills the bodies of passes
+ * 2-4 (registered as real no-ops today — the ordering and recording
+ * machinery is what C8 ships).  Pass 1 (sweep) is C8b's body; here it is
+ * a registered marker-only stub so the cycle shape is end-to-end real.
+ */
+export async function runMaintenanceCycle(params: {
+  registry: AgentDbRegistry;
+  agentId: string;
+  connection?: PgConnectionConfig;
+  deps?: {
+    /** Injectable pass bodies (tests + C8b/C9); default = the stubs. */
+    passes?: Partial<Record<PassName, () => Promise<string>>>;
+    pool?: { connect: () => Promise<MaintenanceLockClient> };
+  };
+}): Promise<MaintenanceCycleResult> {
+  const { registry, agentId } = params;
+  const state = getMaintenanceState(registry);
+  if (!state.enabled) {
+    return { ran: false, reason: "already-running", passes: [] };
+  }
+
+  // ── Single-flight: ONE dedicated client holds the session lock. ──
+  const pool =
+    params.deps?.pool ??
+    ((await createPool({
+      ...(params.connection ?? {}),
+      database: registry.databaseNameFor(agentId),
+    })) as unknown as { connect: () => Promise<MaintenanceLockClient> });
+  const lockClient = await pool.connect();
+  let locked = false;
+  try {
+    // try_lock: an overlapping invocation (manual + scheduled, or two
+    // agents' cycles racing a shared DB) gets null and exits cleanly.
+    const acquired = await lockClient.query(
+      `SELECT pg_advisory_try_lock($1::bigint) AS locked`,
+      [MAINTENANCE_LOCK_KEY]
+    );
+    locked = Boolean((acquired.rows ?? [])[0]?.locked);
+    if (!locked) {
+      return { ran: false, reason: "already-running", passes: [] };
+    }
+
+    const passes: MaintenanceCycleResult["passes"] = [];
+    for (const pass of PASS_ORDER) {
+      const startedAt = Date.now();
+      const body = params.deps?.passes?.[pass] ?? defaultPassStub(pass);
+      const detail = await body();
+      passes.push({ pass, startedAt, endedAt: Date.now(), detail });
+    }
+    const result: MaintenanceCycleResult = { ran: true, passes };
+    recordCycle(registry, result);
+    return result;
+  } finally {
+    // Release on EVERY path; the session-level lock also dies with the
+    // connection if the process crashes (defense in depth).
+    if (locked) {
+      try {
+        await lockClient.query(`SELECT pg_advisory_unlock($1::bigint)`, [MAINTENANCE_LOCK_KEY]);
+      } catch {
+        /* connection teardown releases session locks anyway */
+      }
+    }
+    await lockClient.release();
+  }
+}
+
+/** The minimal client surface the single-flight needs (pg.PoolClient). */
+export interface MaintenanceLockClient {
+  query: (text: string, values?: unknown[]) => Promise<{ rows?: Record<string, unknown>[] }>;
+  release: () => void;
+}
+
+/** C8a's marker-only pass stubs (C8b owns sweep; C9 owns 2-4). */
+function defaultPassStub(pass: PassName): () => Promise<string> {
+  return async () => `pass '${pass}' registered (body lands with ${pass === "sweep" ? "C8b" : "C9"})`;
+}
+
+/**
+ * Build the managed cron job definition (the dreaming-cron.ts:105-127
+ * shape) for this plugin.  Reconcile compares by declarationKey only —
+ * it can never touch memory-core's job.
+ */
+export function buildMaintenanceCronJob(cron: string): {
+  declarationKey: string;
+  name: string;
+  description: string;
+  enabled: true;
+  schedule: { kind: "cron"; expr: string };
+  sessionTarget: "isolated";
+  wakeMode: "now";
+  payload: { kind: "agentTurn"; message: string; lightContext: true };
+  delivery: { mode: "none" };
+} {
+  return {
+    declarationKey: MAINTENANCE_DECLARATION_KEY,
+    name: MAINTENANCE_CRON_NAME,
+    description: `${MAINTENANCE_DECLARATION_KEY}: sweep, dedupe, reflect, promote (bounded batches).`,
+    enabled: true,
+    schedule: { kind: "cron", expr: cron || DEFAULT_MAINTENANCE_CRON },
+    sessionTarget: "isolated",
+    wakeMode: "now",
+    payload: { kind: "agentTurn", message: MAINTENANCE_EVENT_TEXT, lightContext: true },
+    delivery: { mode: "none" },
+  };
+}
+
+/**
+ * Reconcile the managed job by declaration key (the dreaming-cron.ts:189
+ * pattern, restricted to OUR key): create when absent, patch when the
+ * definition drifted, prune our own duplicates.  Idempotent by key —
+ * three boots in a row leave exactly one job (TC-430-050).
+ */
+export async function reconcileMaintenanceCron(params: {
+  cron: { list: (o?: { includeDisabled?: boolean }) => Promise<Array<Record<string, unknown>>>; create: (job: unknown) => Promise<unknown>; update: (id: unknown, patch: Record<string, unknown>) => Promise<unknown>; remove: (id: unknown) => Promise<unknown> };
+  desired: ReturnType<typeof buildMaintenanceCronJob>;
+  logger?: { info?: (m: string) => void };
+}): Promise<{ status: "added" | "updated" | "noop"; removed: number }> {
+  const all = await params.cron.list({ includeDisabled: true });
+  // ONLY our declaration key: memory-core's job is never listed, patched
+  // or removed here (TC-430-049's both-directions guarantee).
+  const ours = all.filter(
+    (job) => job.declarationKey === MAINTENANCE_DECLARATION_KEY
+  );
+  if (ours.length === 0) {
+    await params.cron.create(params.desired);
+    params.logger?.info?.("nova-mind-memory: created maintenance cron job.");
+    return { status: "added", removed: 0 };
+  }
+  const primary = ours[0];
+  let removed = 0;
+  for (const duplicate of ours.slice(1)) {
+    await params.cron.remove(duplicate.id);
+    removed++;
+  }
+  const patch: Record<string, unknown> = {};
+  if (primary.name !== params.desired.name) patch.name = params.desired.name;
+  if (primary.description !== params.desired.description) {
+    patch.description = params.desired.description;
+  }
+  const schedule = primary.schedule as { expr?: string } | undefined;
+  if (schedule?.expr !== params.desired.schedule.expr) {
+    patch.schedule = params.desired.schedule;
+  }
+  if (Object.keys(patch).length === 0) {
+    return { status: "noop", removed };
+  }
+  await params.cron.update(primary.id, patch);
+  params.logger?.info?.("nova-mind-memory: updated maintenance cron job.");
+  return { status: "updated", removed };
+}

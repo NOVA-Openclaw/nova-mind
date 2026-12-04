@@ -124,6 +124,10 @@ function makeFakeApi(pluginConfig: Record<string, unknown>) {
       // C7 fixture plumbing: register() subscribes to before_prompt_build
       // now; the hook is captured and never invoked by these tests.
       on: () => undefined,
+      // C8 fixture plumbing: the maintenance service and /dreaming
+      // command registrations — captured, never invoked here.
+      registerService: () => undefined,
+      registerCommand: () => undefined,
     },
     captured,
   };

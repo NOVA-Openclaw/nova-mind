@@ -150,4 +150,38 @@ export interface PluginApi {
       ctx: Record<string, unknown>
     ) => Promise<{ prependContext?: string } | undefined | void> | undefined | void
   ): void;
+  /** C8: the /dreaming command (memory-core's index.ts:419-431 surface). */
+  registerCommand(command: {
+    name: string;
+    description: string;
+    acceptsArgs: boolean;
+    exposeSenderIsOwner: boolean;
+    handler: (ctx: {
+      args?: string;
+      senderIsOwner?: boolean;
+      config?: Record<string, unknown>;
+    }) => Promise<{ text: string }>;
+  }): void;
+  /** C8: the maintenance service (dreaming.ts:550-570 shape). */
+  registerService(service: {
+    apiVersion: 2;
+    id: string;
+    reload?: { configPrefixes: readonly string[] };
+    start: (ctx: {
+      getCron?: () => {
+        list: (o?: { includeDisabled?: boolean }) => Promise<Array<Record<string, unknown>>>;
+        create: (job: unknown) => Promise<unknown>;
+        update: (id: unknown, patch: Record<string, unknown>) => Promise<unknown>;
+        remove: (id: unknown) => Promise<unknown>;
+      };
+      scheduler: {
+        scope: () => { cancel: () => void; signal: { aborted: boolean }; schedule: (entry: Record<string, unknown>) => void };
+        schedule: (entry: Record<string, unknown>) => void;
+        signal: { aborted: boolean };
+      };
+      stateDir?: string;
+      config?: Record<string, unknown>;
+    }) => Promise<void>;
+    stop?: () => void;
+  }): void;
 }

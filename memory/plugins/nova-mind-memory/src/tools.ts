@@ -23,7 +23,7 @@ import type { NormalizedPluginConfig } from "./config.js";
 import { resolveAgentIdFromSessionKey } from "./agent-db.js";
 import { resolveReadScope, type MemoryCallerAuthority } from "./audience.js";
 import { searchMemory, MAX_RESULTS_CAP } from "./search.js";
-import { SKELETON_REASON } from "./capability.js";
+import { getMemoryRecord } from "./get.js";
 
 /** MemorySearchSchema (host contract) + hard maxResults cap. */
 const MEMORY_SEARCH_PARAMETERS = {
@@ -172,24 +172,116 @@ export function createMemorySearchTool(params: {
 }
 
 /**
- * Build the memory_get tool.  C6 lands the real path addressing; until
- * then an explicit not_found keeps the contract honest (never fabricated
- * content, never a silent success).
+ * Read + validate memory_get params.  Unknown fields are rejected (the
+ * schema's additionalProperties:false, enforced in code too); corpus
+ * accepts only the host contract's memory/wiki/all — sessions is
+ * rejected here as well as by the schema (TC-430-102: the get corpus
+ * enum deliberately has no sessions value, and the rejection is loud).
  */
-export function createMemoryGetTool(): AnyAgentTool {
+function readGetParams(raw: unknown): {
+  path: string;
+  from?: number;
+  lines?: number;
+  corpus?: "memory" | "wiki" | "all";
+} {
+  const params = (raw ?? {}) as Record<string, unknown>;
+  if (typeof params.path !== "string" || params.path.trim().length === 0) {
+    throw new Error("memory_get requires a non-empty 'path' string");
+  }
+  const allowed = new Set(["path", "from", "lines", "corpus"]);
+  for (const key of Object.keys(params)) {
+    if (!allowed.has(key)) {
+      throw new Error(`memory_get: unknown parameter '${key}'`);
+    }
+  }
+  if (
+    params.corpus !== undefined &&
+    !["memory", "wiki", "all"].includes(String(params.corpus))
+  ) {
+    throw new Error(
+      `memory_get: unsupported corpus '${String(params.corpus)}' ` +
+        `(memory, wiki, all — sessions is not readable via get)`
+    );
+  }
+  if (
+    params.from !== undefined &&
+    (typeof params.from !== "number" || !Number.isInteger(params.from) || params.from < 1)
+  ) {
+    throw new Error("memory_get: from must be an integer >= 1");
+  }
+  if (
+    params.lines !== undefined &&
+    (typeof params.lines !== "number" || !Number.isInteger(params.lines) || params.lines < 1)
+  ) {
+    throw new Error("memory_get: lines must be an integer >= 1");
+  }
+  const from: number | undefined =
+    params.from !== undefined ? (params.from as number) : undefined;
+  const lines: number | undefined =
+    params.lines !== undefined ? (params.lines as number) : undefined;
+  const corpus: "memory" | "wiki" | "all" | undefined =
+    params.corpus !== undefined
+      ? (params.corpus as "memory" | "wiki" | "all")
+      : undefined;
+  return {
+    path: params.path,
+    ...(from !== undefined ? { from } : {}),
+    ...(lines !== undefined ? { lines } : {}),
+    ...(corpus !== undefined ? { corpus } : {}),
+  };
+}
+
+/**
+ * Build the memory_get tool (C6): resolves <source_type>:<source_id> and
+ * channel_transcripts:<id> paths against the agent's database with the C4
+ * audience rules, deterministic rendering, and from/lines windowing.
+ */
+export function createMemoryGetTool(params?: {
+  registry?: AgentDbRegistry;
+  ctx?: Record<string, unknown>;
+}): AnyAgentTool {
   return {
     name: "memory_get",
     label: "Memory Get",
     description:
       "Read a specific nova-mind memory record by the path returned from " +
-      "memory_search (<source_type>:<source_id>).",
+      "memory_search (<source_type>:<source_id> or channel_transcripts:<id>), " +
+      "as a deterministically rendered excerpt with continuation info.",
     parameters: MEMORY_GET_PARAMETERS,
     async execute(_toolCallId, rawParams) {
-      const params = (rawParams ?? {}) as Record<string, unknown>;
-      if (typeof params.path !== "string" || params.path.trim().length === 0) {
-        return { status: "error", error: "memory_get requires a non-empty 'path' string" };
+      try {
+        const getParams = readGetParams(rawParams);
+        if (!params?.registry) {
+          // No registry in this throwaway context: degrade, never throw.
+          return { status: "error", error: "memory_get is not wired to a registry in this context" };
+        }
+        const ctx = params.ctx ?? {};
+        const agentId =
+          (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
+          resolveAgentIdFromSessionKey(
+            typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined
+          ) ??
+          "main";
+        const audience = ctx.memoryAudience as
+          | { kind: "owner-private" | "conversation"; agentId: string; sessionKey?: string }
+          | undefined;
+        const authority: MemoryCallerAuthority = {
+          kind: "session",
+          sessionKey: typeof ctx.sessionKey === "string" ? ctx.sessionKey : "",
+          sandboxed: false,
+          ...(audience ? { audience: audience as never } : {}),
+        };
+        const scopeResolution = resolveReadScope(authority, agentId);
+        const result = await getMemoryRecord({
+          registry: params.registry,
+          agentId,
+          ...getParams,
+          ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
+        });
+        return result;
+      } catch (err) {
+        return { status: "error", error: String((err as Error).message) };
       }
-      return { status: "not_found", error: SKELETON_REASON };
     },
   };
 }

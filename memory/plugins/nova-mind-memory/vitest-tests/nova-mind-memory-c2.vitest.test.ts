@@ -270,9 +270,11 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
     await expect(search.execute("t1", { query: "anything" })).resolves.toMatchObject({
       results: [],
     });
-    // memory_get keeps its honest not_found stub until C6 (path addressing).
+    // C6 contract evolution (disclosed): memory_get is real now.  In this
+    // throwaway context it has no registry, which is a WIRING error — not
+    // an absence — so the graceful degradation is status=error.
     await expect(got.execute("t2", { path: "entity_facts:1" })).resolves.toMatchObject({
-      status: "not_found",
+      status: "error",
     });
   });
 

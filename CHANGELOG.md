@@ -1,5 +1,48 @@
 # Changelog
 
+### nova-mind-memory: memory_get — addressing, deterministic rendering, round-trips (nova-mind#430, SE #1509 C6)
+
+C6 split at the announced seam: C6a engine + hermetic unit tests; C6b live
+round-trips against the real DDL on throwaway nova_mind_430_c6_* DBs.
+
+#### Added
+- **`src/record-render.ts`** — deterministic rendering (approved Q2):
+  fixed 4-line headers (memory: type/id/created/confidence; sessions:
+  session/timestamp/role/source) then content, so line numbers and the
+  `Source: <path#line>` citation are stable; `sliceRenderedLines` windows
+  with from/lines (default 50), truncated + nextFor continuation.
+- **`src/get.ts`** — the memory_get engine: strict two-component path
+  validation (file-like/traversal shapes die before ANY I/O — zero
+  filesystem access, zero queries); open source-type addressing
+  (production inventory covers agent_chat, entity_fact, memory_file,
+  research, vocabulary, event, lesson, ...); channel_transcripts:<id>
+  session rows; SQL identifiers are compile-time constants and every
+  path component binds ($1...) — injection tokens are data, never SQL.
+  Status semantics ok/not_found/error per the host contract; audience
+  scoping via the C4 rules (conversation scopes read no memory corpus;
+  a foreign conversation's session row is a clean not_found that does
+  not leak existence); corpus filter honoured (memory excludes session
+  paths; wiki explicit not-registered; sessions rejected at the tool
+  schema layer per TC-430-102).
+- **Tool + provider wiring**: memory_get is real everywhere (the C2 stub
+  and C4 placeholder are gone); assertCurrent discipline around every
+  await, same as search.
+
+#### Verified
+- Unit (C6a, 9 tests): path parsing across record types, traversal and
+  injection rejection with zero queries, deterministic rendering and
+  byte-stability, from/lines/nextFrom windows, unknown-path not_found,
+  corpus filters, audience rules, non-top-hit round-trips.
+- Live (C6b, 5 tests, real DDL + real Ollama): every search hit round-
+  trips including 2nd/3rd ranked (content identity); the `Source:
+  <path>#1` citation window round-trips; session hits round-trip with
+  own-conversation readable and foreign-conversation clean not_found;
+  unknown paths clean; traversal dies pre-query while the DB keeps
+  serving (no injection executed).  Disclosed assertion edit: the c2
+  stub assertion for memory_get flipped not_found → error (no-registry
+  is a wiring error, not an absence — the honest semantics of a real
+  tool).
+
 ### nova-mind-memory: corpus=sessions + deploy-path hardening (nova-mind#430, SE #1509 C5c)
 
 #### Deploy-path verification (migration 090, own commit)

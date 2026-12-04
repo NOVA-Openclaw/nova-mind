@@ -61,6 +61,28 @@ Tools are registered under **exactly** `memory_search` and `memory_get` —
 the host hardcodes these names in doctor, the tool-surface fallback,
 core-tool-facts, and status reactions (unlike the memory-lancedb precedent).
 
+## Record addressing and rendering (approved decision Q2)
+
+`memory_get` resolves the paths `memory_search` returns:
+
+- **`<source_type>:<source_id>`** — memory_embeddings records.  The type
+  set is open (production inventory: agent_chat, entity_fact, memory_file,
+  research, research_finding, vocabulary, event, lesson, workflow_run,
+  entity, ...); a well-formed but absent type/id is a clean `not_found`.
+- **`channel_transcripts:<id>`** — session transcript rows.
+
+Every record renders as a **deterministic text block** with a stable field
+order — a fixed 4-line header (memory: type/id/created/confidence;
+sessions: session/timestamp/role/source), then the full content — so line
+numbers and the `Source: <path#line>` citation format are stable across
+reads.  `from`/`lines` (1-based, ≥1) window the block; omitted lines
+default to a 50-line bounded excerpt; `truncated` + `nextFrom` carry
+continuation.  Status semantics: `ok` = excerpt read; `not_found` = every
+available corpus missed; `error` = the read failed.  File-like/traversal
+paths are rejected before any I/O with zero filesystem access; path
+components reach the database only as bind parameters (SQL identifiers
+are constants).
+
 ## Configuration keys
 
 | Key | Meaning |

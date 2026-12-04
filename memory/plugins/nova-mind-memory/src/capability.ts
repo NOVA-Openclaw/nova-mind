@@ -26,6 +26,7 @@ import {
   type ReadScopeResolution,
 } from "./audience.js";
 import { searchMemory } from "./search.js";
+import { getMemoryRecord } from "./get.js";
 import type { NormalizedPluginConfig } from "./config.js";
 
 /** Provider identity for provider-scoped hit references (host contract). */
@@ -169,13 +170,24 @@ export function buildProviderRuntime(params: {
             return { hits: [], warnings: [String((err as Error).message)] };
           }
         },
-        async get(_request) {
+        async get(request) {
           try {
             assertReadAllowed();
-            // C6 lands the <table>:<id> addressing; until then the only
-            // honest answer is an explicit not_found.
-            loggerDebug?.(`get agent=${agentId}: awaiting C6 path addressing`);
-            return { status: "not_found" };
+            const raw = (request ?? {}) as Record<string, unknown>;
+            const result = await getMemoryRecord({
+              registry,
+              agentId,
+              path: typeof raw.path === "string" ? raw.path : "",
+              ...(typeof raw.from === "number" ? { from: raw.from } : {}),
+              ...(typeof raw.lines === "number" ? { lines: raw.lines } : {}),
+              ...(typeof raw.corpus === "string"
+                ? { corpus: raw.corpus as "memory" | "wiki" | "all" }
+                : {}),
+              ...(resolution.scope ? { scope: resolution.scope } : {}),
+              deps: { assertCurrent },
+            });
+            assertCurrent();
+            return result;
           } catch (err) {
             return { status: "not_found", warnings: [String((err as Error).message)] };
           }

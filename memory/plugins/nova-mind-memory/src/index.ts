@@ -92,7 +92,11 @@ export default function register(api: PluginApi): void {
     (ctx) => createMemorySearchTool({ registry, config, ctx: ctx as Record<string, unknown> }),
     { names: ["memory_search"] }
   );
-  api.registerTool(() => createMemoryGetTool(), { names: ["memory_get"] });
+  api.registerTool(
+    (ctx) =>
+      createMemoryGetTool({ registry, ctx: ctx as Record<string, unknown> }),
+    { names: ["memory_get"] }
+  );
 }
 
 // Re-exports for tests and the C3+ chunks.
@@ -158,3 +162,16 @@ export {
   EmbeddingModelMismatchError,
   EmbeddingUnavailableError,
 } from "./embedding.js";
+export {
+  getMemoryRecord,
+  parseMemoryPath,
+  type MemoryGetResult,
+} from "./get.js";
+export {
+  renderMemoryRecord,
+  renderSessionRecord,
+  sliceRenderedLines,
+  MEMORY_HEADER_LINES,
+  SESSION_HEADER_LINES,
+  DEFAULT_GET_LINES,
+} from "./record-render.js";

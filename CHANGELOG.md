@@ -1,5 +1,66 @@
 # Changelog
 
+### nova-mind-memory: pass-1 sweep, dead-letter parity, zero-model claim, durable state (nova-mind#430, SE #1509 C8b)
+
+Three review-item fixes (each in its own named commit) + the pass-1 body:
+
+#### Review item 1 — the maintenance turn never reaches the model (a423818)
+- Switched from the C8a before_prompt_build token check to the
+  before_agent_reply CLAIM mechanism memory-core uses for dreaming
+  (dreaming.ts:607-653): trigger must be cron/heartbeat, token in
+  cleanedBody, { handled: true } means the host never dispatches the
+  model — zero LLM tokens, no delivered output.  Disabled-job parity with
+  dreaming.ts:629-631 (a disabled schedule still claims).  Tested: the
+  registered handler claims cron+token turns and leaves normal turns
+  unclaimed.
+
+#### Review item 2 — durable state (3f3e722)
+- Migration 092: nova_maintenance_state (agent_id PK singleton; enabled,
+  last_cycle_at, per-pass JSONB), auto-applied + declared in schema.sql.
+  loadMaintenanceState/persistMaintenanceState; register() loads per
+  agent; the claim handler persists after every cycle; /dreaming on|off
+  persists the toggle.  Missing table / unreachable DB degrade to
+  in-memory defaults — maintenance never blocks on its own state.
+  Tested: state survives a registry restart.
+
+#### Review item 3 — verified live session store (read-only, metadata only)
+- Live transcripts are in the per-agent openclaw-agent.sqlite (the SAME
+  file C7 reads), table transcript_events (session_id, seq, event_json,
+  message_role; ~76k events, roles user/assistant/toolResult), message
+  events carrying { type:'message', id, timestamp, message:{role,
+  content, timestamp} } — NO platform messageId.  agents/<id>/sessions/
+  holds ~6.7k *.trajectory-path.json pointers (zero live JSONL; real
+  JSONL only under sessions-archive/).  No plugin-facing session-history
+  API exists in host source — the sweep reads the SQLite store directly
+  under the C7 harmlessness rules (readOnly MODE, 250ms busy timeout,
+  warn-and-skip, ONE bounded SELECT, fixtures only in tests).
+
+#### Pass-1 body (src/sweep.ts)
+- readMissedWindow: last-7-days window (derivation: 7x the nightly
+  cadence — a miss survives six consecutive failed cycles), one bounded
+  SELECT (200), session-node join deduped against fan-out.
+- insertMissingTranscripts: swept ids carry the gw: prefix (collision
+  with C1's numeric platform ids impossible); dedupe via the
+  (session_id, external_message_id) unique index; inserts counted by
+  RETURNING so re-sweeps are pure no-ops.  Outbound rows inserted, NEVER
+  extracted (#748 item 3); new inbound rows dead-letter-enqueued.
+- replayFailedExtractions: extraction-replay.sh parity — pending batches
+  ordered by retry_count (LIMIT 50), body from the transcript FK or the
+  content fallback (neither -> unreplayable), fed via stdin + env (never
+  shell args), resolved / retry_count++ / retry_exhausted at 5.  The
+  extractor is injectable; tests use stubs, never the real script.
+- runSweepPass composes both halves into the pass-1 detail line; wired as
+  the sweep pass of runMaintenanceCycle via register().
+
+#### Unit coverage
+- TC-430-052 (unit half): both directions swept, deduped across cycles;
+  window bounds; missing/junk stores warn-and-skip; the full dead-letter
+  matrix (resolved/failed/exhausted/unreplayable) with stdin+env
+  recorded; durable state across restart; the zero-model claim.
+
+Live tests (real advisory locks on throwaway nova_mind_430_c8_* DBs)
+are C8c, announced.
+
 ### nova-mind-memory: maintenance scheduler framework (nova-mind#430, SE #1509 C8a)
 
 C8 split at the announced seam: C8a = scheduler framework + unit tests

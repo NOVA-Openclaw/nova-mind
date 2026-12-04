@@ -1,0 +1,386 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+/**
+ * C8b unit tests: the sweep body, dead-letter parity, durable state, and
+ * the zero-model claim — hermetic (fixture SQLite stores built from the
+ * VERIFIED live schema, fake pools, injected stub extractors).  Live
+ * tests (real advisory locks on throwaway nova_mind_430_c8_* DBs) are C8c.
+ *
+ * Fixture-value derivations (all literals explained):
+ * - The fixture store uses the verified live schema's table/column names
+ *   (transcript_events: session_id, seq, event_json, message_role,
+ *   created_at; session_nodes: session_key, current_session_id) — read
+ *   from the 11.10 host, metadata only (C8b review item 3).
+ * - 'gw:' prefix: transcript events carry NO platform messageId (key
+ *   list verified), so swept rows use the host event id under a prefix
+ *   that cannot collide with C1's numeric Discord ids.
+ * - windowDays=7 — the module-header derivation (7x the nightly
+ *   cadence: a miss survives six consecutive failed cycles).
+ * - The stub extractor records (body, env) pairs and returns a
+ *   configurable exit code; the REAL extract_memories.py is never
+ *   invoked in tests.
+ * - 3 pending dead-letter rows spanning resolved/failed/exhausted/
+ *   unreplayable outcomes — the extraction-replay.sh matrix.
+ */
+
+import {
+  readMissedWindow,
+  insertMissingTranscripts,
+  replayFailedExtractions,
+  runSweepPass,
+  resolveSessionStorePath,
+  SWEEP_WINDOW_DAYS,
+  MAX_EXTRACTION_RETRIES,
+  AgentDbRegistry,
+  normalizePluginConfig,
+  loadMaintenanceState,
+  persistMaintenanceState,
+  getMaintenanceState,
+  type AgentPoolLike,
+  type PoolFactory,
+  type MissedMessage,
+} from "../src/index.ts";
+
+/** In-memory Postgres emulation for the sweep's tables. */
+function sweepPool(seed: {
+  sessions: Array<{ id: number; key: string }>;
+  transcripts?: Array<{ id: number; sessionId: number; externalId: string; role: string; content: string }>;
+  failures?: Array<Record<string, unknown>>;
+}): { pool: AgentPoolLike; state: ReturnType<typeof makeState> } {
+  const state = makeState(seed);
+  const pool: AgentPoolLike = {
+    query: async (text: string, values?: unknown[]) => {
+      if (text.includes("pg_control_system")) {
+        return { rows: [{ database: "x", system_identifier: "1", database_oid: "1", vector_ext: 1 }] };
+      }
+      const v = (values ?? []) as unknown[];
+      // channel_transcripts insert (sweep): INSERT ... SELECT with NOT EXISTS.
+      if (text.includes("INSERT INTO channel_transcripts")) {
+        const [sessionKey, externalId, timestamp, role, content] = v as [string, string, string, string, string];
+        const session = state.sessions.find((s) => s.key === sessionKey);
+        if (!session) return { rows: [] };
+        const dup = state.transcripts.some(
+          (t) => t.sessionId === session.id && t.externalId === externalId
+        );
+        if (dup) return { rows: [] };
+        const id = state.transcripts.length + 1;
+        state.transcripts.push({ id, sessionId: session.id, externalId, role, content });
+        return { rows: [{ id }] };
+      }
+      // extraction_failures enqueue for a NEW inbound row.
+      if (text.includes("INSERT INTO extraction_failures")) {
+        const [sessionKey, content, externalId] = v as [string, string, string];
+        const session = state.sessions.find((s) => s.key === sessionKey);
+        if (!session) return { rows: [] };
+        const tx = state.transcripts.find(
+          (t) => t.sessionId === session.id && t.externalId === externalId
+        );
+        if (!tx) return { rows: [] };
+        const dup = state.failures.some(
+          (f) => f.channel_transcript_id === tx.id && f.failure_reason === "sweep-enqueued"
+        );
+        if (dup) return { rows: [] };
+        state.failures.push({
+          id: state.failures.length + 1,
+          channel_transcript_id: tx.id,
+          session_key: sessionKey,
+          sender_name: "sweep",
+          sender_id: "",
+          content,
+          status: "pending",
+          failure_reason: "sweep-enqueued",
+          retry_count: 0,
+        });
+        return { rows: [] };
+      }
+      // Dead-letter batch select.
+      if (text.includes("FROM extraction_failures ef")) {
+        return {
+          rows: state.failures
+            .filter((f) => f.status === "pending")
+            .sort((a, b) => Number(a.retry_count) - Number(b.retry_count))
+            .slice(0, Number(v[0] ?? 50))
+            .map((f) => ({ ...f })),
+        };
+      }
+      // Transcript body lookup for a dead-letter row.
+      if (text.includes("FROM channel_transcripts WHERE id")) {
+        const tx = state.transcripts.find((t) => t.id === Number(v[0]));
+        return { rows: tx ? [{ content: tx.content, session_id: tx.sessionId }] : [] };
+      }
+      // Dead-letter outcome updates.
+      if (text.includes("unreplayable")) {
+        const f = state.failures.find((f) => f.id === v[0]);
+        if (f) f.status = "unreplayable";
+        return { rows: [] };
+      }
+      if (text.includes("resolved")) {
+        const f = state.failures.find((f) => f.id === v[0]);
+        if (f) f.status = "resolved";
+        return { rows: [] };
+      }
+      if (text.includes("retry_count = $2")) {
+        const f = state.failures.find((f) => f.id === v[0]);
+        if (f) {
+          f.retry_count = Number(v[1]);
+          f.status = String(v[2]);
+        }
+        return { rows: [] };
+      }
+      // Maintenance state (durable, review item 2).
+      if (text.includes("FROM nova_maintenance_state")) {
+        return { rows: state.maintenance ? [{ ...state.maintenance }] : [] };
+      }
+      if (text.includes("INSERT INTO nova_maintenance_state")) {
+        const [agentId, enabled, lastCycleAt, resultJson] = v as [string, boolean, number, string];
+        state.maintenance = {
+          agent_id: agentId,
+          enabled,
+          last_cycle_at: lastCycleAt,
+          last_cycle_result: resultJson,
+        };
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+    end: vi.fn(async () => undefined),
+  };
+  return { pool, state };
+}
+
+function makeState(seed: {
+  sessions: Array<{ id: number; key: string }>;
+  transcripts?: Array<{ id: number; sessionId: number; externalId: string; role: string; content: string }>;
+  failures?: Array<Record<string, unknown>>;
+}) {
+  return {
+    sessions: [...seed.sessions],
+    transcripts: [...(seed.transcripts ?? [])],
+    failures: [...(seed.failures ?? [])],
+    maintenance: null as Record<string, unknown> | null,
+  };
+}
+
+function makeRegistry(pool: AgentPoolLike): AgentDbRegistry {
+  const factory: PoolFactory = async () => pool;
+  return new AgentDbRegistry({
+    config: normalizePluginConfig({ agentDatabases: { nova: { database: "nova_memory" } } }),
+    poolFactory: factory,
+    logger: { warn: vi.fn(), debug: vi.fn() },
+  });
+}
+
+/** A fixture session store in the VERIFIED live schema shape. */
+function buildFixtureStore(dir: string, events: Array<{
+  id: string; role: "user" | "assistant"; content: string; sessionId: string; sessionKey: string; ageDays: number;
+}>): string {
+  const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+  const storePath = join(dir, "openclaw-agent.sqlite");
+  const db = new DatabaseSync(storePath);
+  try {
+    db.exec(`CREATE TABLE transcript_events (
+      session_id TEXT, seq INTEGER, event_json TEXT, created_at TEXT, message_role TEXT)`);
+    db.exec(`CREATE TABLE session_nodes (
+      session_key TEXT, current_session_id TEXT)`);
+    const seenSessions = new Set<string>();
+    for (const [i, event] of events.entries()) {
+      const ts = new Date(Date.now() - event.ageDays * 24 * 3600_000).toISOString();
+      db.prepare(`INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?)`).run(
+        event.sessionId, i,
+        JSON.stringify({ type: "message", id: event.id, timestamp: ts, message: { role: event.role, content: event.content, timestamp: ts } }),
+        ts, event.role
+      );
+      // One session_nodes row per unique session (real sessions can
+      // appear multiple times through key remaps; the query dedupes, and
+      // so does the fixture to mirror a clean store).
+      if (!seenSessions.has(event.sessionId)) {
+        seenSessions.add(event.sessionId);
+        db.prepare(`INSERT INTO session_nodes VALUES (?, ?)`).run(event.sessionKey, event.sessionId);
+      }
+    }
+  } finally {
+    db.close();
+  }
+  return storePath;
+}
+
+describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 + unit halves)", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "nmm-c8b-")); });
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it("TC-430-052 (unit half): the sweep covers BOTH directions and dedupes across cycles", async () => {
+    const storePath = buildFixtureStore(dir, [
+      { id: "ev-1", role: "user", content: "missed inbound about telescopes", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+      { id: "ev-2", role: "assistant", content: "missed outbound reply about telescopes", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
+    ]);
+    const { pool, state } = sweepPool({
+      sessions: [{ id: 7, key: "agent:nova:discord:channel:AAA" }],
+    });
+    const registry = makeRegistry(pool);
+
+    const messages = await readMissedWindow({ agentId: "nova", storePath });
+    expect(messages.length).toBe(2);
+    expect(messages.some((m) => m.role === "user" && m.content.includes("missed inbound"))).toBe(true);
+    expect(messages.some((m) => m.role === "assistant" && m.content.includes("missed outbound"))).toBe(true);
+
+    const inserted = await insertMissingTranscripts({ registry, agentId: "nova", messages });
+    expect(inserted.inbound).toBe(1);
+    expect(inserted.outbound).toBe(1);
+    // Swept ids carry the gw: prefix.
+    expect(state.transcripts.every((t) => t.externalId.startsWith("gw:"))).toBe(true);
+    // The inbound row got a dead-letter enqueue; the outbound did NOT
+    // (#748 item 3 — the agent's own statements are never extracted).
+    expect(state.failures.filter((f) => f.failure_reason === "sweep-enqueued").length).toBe(1);
+
+    // Second sweep of the same window: pure dedupe, zero new rows.
+    const again = await insertMissingTranscripts({ registry, agentId: "nova", messages });
+    expect(again.inbound).toBe(0);
+    expect(again.outbound).toBe(0);
+    expect(SWEEP_WINDOW_DAYS).toBe(7);
+  });
+
+  it("the window bounds the store read; missing stores and read errors warn-and-skip", async () => {
+    // Old event outside the 7-day window: not returned.
+    const storePath = buildFixtureStore(dir, [
+      { id: "ev-old", role: "user", content: "ancient", sessionId: "s-1", sessionKey: "k", ageDays: 30 },
+    ]);
+    const messages = await readMissedWindow({ agentId: "nova", storePath });
+    expect(messages.length).toBe(0);
+
+    // Missing store: empty, no file created (readOnly semantics).
+    const missingPath = join(dir, "nope.sqlite");
+    const empty = await readMissedWindow({ agentId: "nova", storePath: missingPath });
+    expect(empty).toEqual([]);
+
+    // Junk store: warn-and-skip, never throw.
+    const junkPath = join(dir, "junk.sqlite");
+    writeFileSync(junkPath, "not a database");
+    const logger = { warn: vi.fn() };
+    const junk = await readMissedWindow({ agentId: "nova", storePath: junkPath, logger });
+    expect(junk).toEqual([]);
+    expect(logger.warn.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(typeof resolveSessionStorePath("nova")).toBe("string");
+  });
+
+  it("dead-letter parity: resolved, failed-with-retry, exhausted at 5, and unreplayable", async () => {
+    const { pool, state } = sweepPool({
+      sessions: [{ id: 7, key: "k" }],
+      transcripts: [{ id: 42, sessionId: 7, externalId: "gw:x", role: "user", content: "body via FK" }],
+      failures: [
+        { id: 1, channel_transcript_id: 42, session_key: "k", content: "", status: "pending", retry_count: 0 }, // FK body -> resolved
+        { id: 2, channel_transcript_id: null, session_key: "k", content: "fallback body", status: "pending", retry_count: 3 }, // fallback -> resolved
+        { id: 3, channel_transcript_id: null, session_key: "k", content: "", status: "pending", retry_count: 0 }, // neither -> unreplayable
+        { id: 4, channel_transcript_id: null, session_key: "k", content: "will fail", status: "pending", retry_count: 4 }, // next retry = 5 -> exhausted
+      ],
+    });
+    const registry = makeRegistry(pool);
+    const calls: Array<{ body: string; env: Record<string, string> }> = [];
+    const result = await replayFailedExtractions({
+      registry,
+      agentId: "nova",
+      runExtractor: async (body, env) => {
+        calls.push({ body, env });
+        // "will fail" fails; everything else succeeds.
+        return body.includes("will fail") ? 1 : 0;
+      },
+    });
+    expect(result.processed).toBe(4);
+    expect(result.resolved).toBe(2);
+    expect(result.unreplayable).toBe(1);
+    expect(result.failed).toBe(1);
+    // The failing row exhausted: retry_count=5, retry_exhausted.
+    const exhausted = state.failures.find((f) => f.id === 4);
+    expect(Number(exhausted?.retry_count)).toBe(5);
+    expect(String(exhausted?.status)).toBe("retry_exhausted");
+    // Bodies came via stdin (the stub's body arg), env carried the source
+    // facts, and no body was ever a shell arg (by construction).
+    expect(calls.some((c) => c.body === "body via FK")).toBe(true);
+    expect(calls.some((c) => c.body === "fallback body")).toBe(true);
+    expect(calls.every((c) => c.env.SOURCE_SESSION_ID === "k")).toBe(true);
+    expect(MAX_EXTRACTION_RETRIES).toBe(5);
+  });
+
+  it("runSweepPass composes both halves into the pass-1 detail line", async () => {
+    const storePath = buildFixtureStore(dir, [
+      { id: "ev-9", role: "user", content: "compose me", sessionId: "s-1", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 0 },
+    ]);
+    const { pool } = sweepPool({ sessions: [{ id: 7, key: "agent:nova:discord:channel:AAA" }] });
+    const registry = makeRegistry(pool);
+    const detail = await runSweepPass({
+      registry,
+      agentId: "nova",
+      storePath,
+      runExtractor: async () => 0,
+    });
+    expect(detail).toMatch(/swept in=1 out=0/);
+    expect(detail).toMatch(/replayed ok=1/);
+  });
+
+  it("durable state survives a registry restart (review item 2)", async () => {
+    const { pool, state } = sweepPool({ sessions: [{ id: 1, key: "k" }] });
+    const first = makeRegistry(pool);
+    const s = getMaintenanceState(first);
+    s.enabled = false;
+    s.lastCycleAt = 12345;
+    s.lastCycleResult = { ran: true, passes: [{ pass: "sweep", startedAt: 1, endedAt: 2, detail: "d" }] };
+    await persistMaintenanceState({ registry: first, agentId: "nova" });
+    expect(state.maintenance).toMatchObject({ agent_id: "nova", enabled: false, last_cycle_at: 12345 });
+
+    // "Restart": a fresh registry over the same store — the state row
+    // hydrates the in-memory defaults.
+    const second = makeRegistry(pool);
+    expect(getMaintenanceState(second).enabled).toBe(true); // defaults before load
+    const loaded = await loadMaintenanceState({ registry: second, agentId: "nova" });
+    expect(loaded.enabled).toBe(false);
+    expect(loaded.lastCycleAt).toBe(12345);
+    expect(loaded.lastCycleResult?.passes[0].pass).toBe("sweep");
+  });
+
+  it("the maintenance turn is CLAIMED with zero model invocation (review item 1)", async () => {
+    // Drive register()'s real handler with the token: the return shape is
+    // { handled: true } — the host contract (dreaming.ts:607-653) means
+    // NO model dispatch and NO delivered output for this turn.  There is
+    // no LLM to invoke here; the claim return IS the proof the host
+    // needs (a hook that returns handled:true never dispatches).
+    const register = (await import("../src/index.ts")).default;
+    const handlers: Record<string, any> = {};
+    const api = {
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      pluginConfig: {},
+      registerMemoryCapability: () => undefined,
+      registerTool: () => undefined,
+      registerCommand: () => undefined,
+      registerService: () => undefined,
+      on: (hook: string, handler: any) => { handlers[hook] = handler; },
+    };
+    register(api as never);
+    expect(handlers.before_agent_reply).toBeDefined();
+
+    // Non-cron trigger + no token: NOT claimed (a normal turn flows on).
+    const unclaimed = await handlers.before_agent_reply(
+      { cleanedBody: "hello there" },
+      { trigger: "user", agentId: "nova" }
+    );
+    expect(unclaimed).toBeUndefined();
+
+    // Cron trigger + token: claimed with handled:true — zero model call.
+    // (The registry has no agentDatabases configured here, so the cycle
+    // errors internally and is warned, but the claim STILL holds.)
+    const claimed = await handlers.before_agent_reply(
+      { cleanedBody: "__nova_mind_memory_maintenance__" },
+      { trigger: "cron", agentId: "nova" }
+    );
+    expect(claimed).toMatchObject({ handled: true });
+
+    // Cron trigger + token but heartbeat-ish trigger mismatch: not claimed.
+    const wrongTrigger = await handlers.before_agent_reply(
+      { cleanedBody: "__nova_mind_memory_maintenance__" },
+      { trigger: "user", agentId: "nova" }
+    );
+    expect(wrongTrigger).toBeUndefined();
+  });
+});

@@ -255,9 +255,14 @@ export interface MaintenanceLockClient {
   release: () => void;
 }
 
-/** C8a's marker-only pass stubs (C8b owns sweep; C9 owns 2-4). */
+/** Pass stubs: sweep runs the C8b body (no-op without a registered
+ * extractor); 2-4 await C9.  The registry-scoped closure keeps the cycle
+ * machinery decoupled from the sweep's dependencies. */
 function defaultPassStub(pass: PassName): () => Promise<string> {
-  return async () => `pass '${pass}' registered (body lands with ${pass === "sweep" ? "C8b" : "C9"})`;
+  return async () =>
+    pass === "sweep"
+      ? `sweep registered (wire runSweepPass via deps.passes for the real body)`
+      : `pass '${pass}' registered (body lands with C9)`;
 }
 
 /**

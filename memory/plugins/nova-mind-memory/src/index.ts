@@ -24,6 +24,8 @@
  */
 
 import { normalizePluginConfig, type PluginConfigError } from "./config.js";
+import { join } from "node:path";
+import { homedir } from "node:os";
 import type { PluginApi } from "./plugin-types.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
@@ -49,6 +51,7 @@ import {
   MAINTENANCE_EVENT_TEXT,
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
+import { runSweepPass } from "./sweep.js";
 
 export default function register(api: PluginApi): void {
   // Validate config at registration time: a wrong-typed value fails HERE
@@ -220,7 +223,25 @@ export default function register(api: PluginApi): void {
       return { handled: true, reason: "nova-mind-memory: maintenance disabled" };
     }
     try {
-      const result = await runMaintenanceCycle({ registry, agentId });
+      const result = await runMaintenanceCycle({
+        registry,
+        agentId,
+        deps: {
+          passes: {
+            // Pass 1's real body (C8b): the missed-message sweep in both
+            // directions + dead-letter parity.  The extractor is the
+            // same script extraction-replay.sh invoked; env-resolved the
+            // same way memory-extract resolves it.
+            sweep: () =>
+              runSweepPass({
+                registry,
+                agentId,
+                runExtractor: (body, env) => runExtractorViaStdin(body, env),
+                logger: { warn: (m) => api.logger.warn(m) },
+              }),
+          },
+        },
+      });
       api.logger.info(
         `nova-mind-memory: maintenance cycle agent=${agentId} ran=${result.ran} ` +
           `passes=${result.passes.map((p) => p.pass).join(">")}`
@@ -332,6 +353,34 @@ function createIntentTool(params: {
   };
 }
 
+/**
+ * Run the extraction script with body on stdin + env (extraction-replay
+ * parity; never shell args).  The script + interpreter resolve exactly
+ * like memory-extract's handler (EXTRACTION_*_OVERRIDE, then the
+ * ~/.openclaw/scripts defaults).
+ */
+function runExtractorViaStdin(
+  body: string,
+  env: Record<string, string>
+): Promise<number> {
+  const { spawn } = require("node:child_process") as typeof import("node:child_process");
+  const script =
+    process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE ||
+    join(homedir(), ".openclaw", "scripts", "extract_memories.py");
+  const python =
+    process.env.EXTRACTION_PYTHON_CMD_OVERRIDE || "python3";
+  return new Promise((resolve) => {
+    const child = spawn(python, [script], {
+      stdio: ["pipe", "ignore", "ignore"],
+      env: { ...process.env, ...env },
+    });
+    child.on("error", () => resolve(1));
+    child.on("close", (code) => resolve(code ?? 1));
+    child.stdin.write(body);
+    child.stdin.end();
+  });
+}
+
 // Re-exports for tests and the C3+ chunks.
 export {
   normalizePluginConfig,
@@ -396,6 +445,15 @@ export {
   EmbeddingUnavailableError,
 } from "./embedding.js";
 export {
+  runSweepPass,
+  readMissedWindow,
+  insertMissingTranscripts,
+  replayFailedExtractions,
+  resolveSessionStorePath,
+  SWEEP_WINDOW_DAYS,
+  MAX_EXTRACTION_RETRIES,
+} from "./sweep.js";
+export {
   getMemoryRecord,
   parseMemoryPath,
   type MemoryGetResult,
@@ -403,6 +461,8 @@ export {
 export {
   runMaintenanceCycle,
   getMaintenanceState,
+  loadMaintenanceState,
+  persistMaintenanceState,
   buildMaintenanceCronJob,
   reconcileMaintenanceCron,
   DEFAULT_MAINTENANCE_CRON,

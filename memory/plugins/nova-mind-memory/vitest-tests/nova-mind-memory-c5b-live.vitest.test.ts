@@ -517,14 +517,15 @@ describe("nova-mind-memory C5b: live engine against real DDL + real Ollama", () 
         query: "solar panels",
         config: normalizePluginConfig({}),
       } as const;
-      const sessions = await searchMemory({ ...base, corpus: "sessions" });
-      expect(sessions.corpusOutcomes.sessions).toBe("unavailable");
-      const all = await searchMemory({ ...base, corpus: "all" });
-      expect(all.corpusOutcomes).toEqual({
-        memory: "ok",
-        wiki: "not-registered",
-        sessions: "unavailable",
-      });
+      // C5c flip (disclosed): sessions is now SERVED, so corpus=all runs
+      // the sessions query too — which needs the channel_transcripts tables
+      // these memory-only fixtures don't carry.  Both the sessions corpus
+      // and corpus=all are asserted in the c5c live suite against the real
+      // migration-067 DDL; here only the table-free corpora run.
+      const wiki = await searchMemory({ ...base, corpus: "wiki" });
+      expect(wiki.corpusOutcomes.wiki).toBe("not-registered");
+      const memory = await searchMemory({ ...base, corpus: "memory" });
+      expect(memory.corpusOutcomes.memory).toBe("ok");
     },
     60_000
   );

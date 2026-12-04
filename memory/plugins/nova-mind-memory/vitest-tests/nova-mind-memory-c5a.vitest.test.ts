@@ -41,6 +41,7 @@ import {
 function enginePool(options: {
   integrity?: { n: number; sample_ids: string };
   hybridRows?: Array<Record<string, unknown>>;
+  sessionRows?: Array<Record<string, unknown>>;
   failWith?: { code: string };
 }): { pool: AgentPoolLike; queries: Array<{ text: string; values?: unknown[] }> } {
   const queries: Array<{ text: string; values?: unknown[] }> = [];
@@ -64,6 +65,15 @@ function enginePool(options: {
       }
       if (text.includes("memory_embeddings")) {
         return { rows: (options.hybridRows ?? []).map((row) => ({ ...row })) };
+      }
+      // C5c sessions corpus: live capability detection says NO transcript
+      // embedding column (information_schema empty -> keyword half only),
+      // and the transcript keyword query returns the seeded session rows.
+      if (text.includes("information_schema.columns")) {
+        return { rows: [] };
+      }
+      if (text.includes("channel_transcripts")) {
+        return { rows: (options.sessionRows ?? []).map((row) => ({ ...row })) };
       }
       return { rows: [] };
     },
@@ -287,15 +297,31 @@ describe("nova-mind-memory C5a: hybrid search engine (TC-430-034/035/036/038/039
   });
 
   // ── TC-430-101: corpus honoured or rejected, never ignored ──
+  // C5c assertion flip (disclosed in the C5c report): corpus=sessions is
+  // now SERVED from channel_transcripts (keyword half; the fake reports no
+  // transcript embedding column, so the result says the vector half was
+  // skipped).  Previously asserted unavailable — the C5a-era behaviour.
   it("TC-430-101: each corpus value is honoured or explicitly rejected", async () => {
-    const { pool } = enginePool({ hybridRows: [] });
+    const { pool } = enginePool({
+      hybridRows: [],
+      // Session fixtures with positive keyword ranks so they score.
+      sessionRows: [
+        { id: "901", content: "session transcript hit about topic q", kw_rank: 0.02, vec_sim: null },
+      ],
+    });
     const registry = makeRegistry(pool);
     const base = { registry, agentId: "nova", query: "q", config: normalizePluginConfig({}), deps: { embedFn: stubEmbed } } as const;
 
     const sessions = await searchMemory({ ...base, corpus: "sessions" });
-    expect(sessions.results).toEqual([]);
-    expect(sessions.corpusOutcomes.sessions).toBe("unavailable");
-    expect(sessions.warning).toMatch(/sessions/);
+    expect(sessions.corpusOutcomes.sessions).toBe("ok");
+    expect(sessions.results.length).toBe(1);
+    expect(sessions.results[0].corpus).toBe("sessions");
+    expect(sessions.results[0].path).toBe("channel_transcripts:901");
+    // The result SAYS which vector half ran.
+    expect(sessions.sessionsVectorHalf).toBe("skipped-no-transcript-embeddings");
+    // Keyword half only, so no embedding call was even needed — and no
+    // memory-corpus query ran.
+    expect(sessions.warning).toBeUndefined();
 
     const wiki = await searchMemory({ ...base, corpus: "wiki" });
     expect(wiki.corpusOutcomes.wiki).toBe("not-registered");
@@ -304,7 +330,7 @@ describe("nova-mind-memory C5a: hybrid search engine (TC-430-034/035/036/038/039
     expect(all.corpusOutcomes).toEqual({
       memory: "ok",
       wiki: "not-registered",
-      sessions: "unavailable",
+      sessions: "ok",
     });
 
     const memory = await searchMemory({ ...base, corpus: "memory" });

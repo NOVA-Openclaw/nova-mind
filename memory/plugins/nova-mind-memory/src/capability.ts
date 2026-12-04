@@ -144,6 +144,10 @@ export function buildProviderRuntime(params: {
               ...(typeof raw.corpus === "string"
                 ? { corpus: raw.corpus as "memory" | "wiki" | "all" | "sessions" }
                 : {}),
+              // The audience-derived scope (C4 rules) also scopes the
+              // sessions corpus: conversation audiences read their own
+              // session's transcripts only.
+              ...(resolution.scope ? { scope: resolution.scope } : {}),
               config,
               deps: { assertCurrent, ...(deps?.embedFn ? { embedFn: deps.embedFn } : {}) },
             });

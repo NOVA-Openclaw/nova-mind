@@ -1,5 +1,42 @@
 # Changelog
 
+### nova-mind-memory: corpus=sessions + deploy-path hardening (nova-mind#430, SE #1509 C5c)
+
+#### Deploy-path verification (migration 090, own commit)
+- Installer findings (read-only): agent-install.sh:1027 applies
+  <plugin>/database/migrations/*.sql via `psql -v ON_ERROR_STOP=1 -f`
+  (autocommit — the DO-block COMMIT is legal); pre-migrations use the same
+  flags via _schema_ddl_psql (agent-install.sh:1390-1392/1457); the schema
+  stage is pgschema over database/schema.sql (agent-install.sh:1419) and
+  plugin stages run AFTER it; memory/migrations/ has NO installer runner
+  (operator-applied, 087 precedent).
+- Migration 090 moved to the plugin's database/migrations/ so the installer
+  applies it automatically, post-schema, in the correct order; header
+  documents the exact manual command and why -1 wrapping is forbidden.
+- database/schema.sql now declares embedding_model + the partial index +
+  the citing COMMENT (087 precedent) so pgschema converges instead of
+  fighting the migration.  Backfill stays in the migration only.
+
+#### corpus=sessions (C5c)
+- Served from channel_transcripts joined to channel_sessions (the real
+  migration-067 DDL): keyword half ALWAYS runs (ts_rank); the vector half
+  runs only when the transcripts table carries an embedding column —
+  detected live, and the result SAYS which half ran
+  (sessionsVectorHalf).  Audience scoping per the C4 rules: owner-private
+  = agent-wide sessions, conversation = its own session only; per-agent
+  databases make cross-agent access impossible.  corpus=all includes
+  sessions; wiki stays not-registered.  Session hits carry paths from the
+  shared <table>:<id> builder (channel_transcripts:<id>) for C6
+  round-trips.
+- Sessions-only searches do not touch the embedding service or the memory
+  corpus at all (a sessions-only query works with the embedder down).
+- TC-430-101 assertions flipped (disclosed): sessions now "ok"; c5b's
+  memory-only fixture trimmed to the table-free corpora with sessions/all
+  coverage moved to the c5c live suite against the migration-067 DDL.
+- 4 live tests on throwaway nova_mind_430_c5_* DBs: agent-wide sessions,
+  conversation isolation both directions, corpus=all merge ordering,
+  honest-empty on non-matching queries; guardrails as C3b.
+
 ### nova-mind-memory: live engine verification + verified backfill (nova-mind#430, SE #1509 C5b)
 
 C5b closes the split, plus the four ruling items:

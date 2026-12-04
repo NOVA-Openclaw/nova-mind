@@ -21,6 +21,7 @@ import type { AnyAgentTool } from "./plugin-types.js";
 import type { AgentDbRegistry } from "./agent-db.js";
 import type { NormalizedPluginConfig } from "./config.js";
 import { resolveAgentIdFromSessionKey } from "./agent-db.js";
+import { resolveReadScope, type MemoryCallerAuthority } from "./audience.js";
 import { searchMemory, MAX_RESULTS_CAP } from "./search.js";
 import { SKELETON_REASON } from "./capability.js";
 
@@ -139,10 +140,26 @@ export function createMemorySearchTool(params: {
             typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined
           ) ??
           "main";
+        // Audience scoping for the sessions corpus: the host grants plugin
+        // tools a memoryAudience on the ctx (owner-private or
+        // conversation); resolve it with the same C4 rules the provider
+        // handle uses.  No audience => no sessions scope => sessions reads
+        // are denied by resolveReadScope, surfaced as an explicit warning.
+        const audience = (ctx as Record<string, unknown>).memoryAudience as
+          | { kind: "owner-private" | "conversation"; agentId: string; sessionKey?: string }
+          | undefined;
+        const authority: MemoryCallerAuthority = {
+          kind: "session",
+          sessionKey: typeof ctx.sessionKey === "string" ? ctx.sessionKey : "",
+          sandboxed: false,
+          ...(audience ? { audience: audience as never } : {}),
+        };
+        const scopeResolution = resolveReadScope(authority, agentId);
         const outcome = await searchMemory({
           registry: params.registry,
           agentId,
           ...searchParams,
+          ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
           config: params.config,
         });
         return outcome;

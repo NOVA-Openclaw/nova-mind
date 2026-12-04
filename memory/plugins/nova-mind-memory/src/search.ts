@@ -23,6 +23,7 @@ import type { AgentDbRegistry, AgentPoolLike } from "./agent-db.js";
 import { resolveTypeWeight, type NormalizedPluginConfig } from "./config.js";
 import { SUPPORTED_EMBEDDING_MODEL } from "./config.js";
 import { EmbeddingUnavailableError } from "./embedding.js";
+import type { ReadScope } from "./audience.js";
 
 /** Hybrid merge weights: symmetric, documented, tunable (TC-430-038/039). */
 export const W_VECTOR = 0.5;
@@ -45,10 +46,13 @@ export interface SearchHit {
   score: number;
   startLine: number;
   endLine: number;
-  corpus: "memory";
+  corpus: "memory" | "sessions";
 }
 
 export type CorpusOutcome = "ok" | "unavailable" | "not-registered";
+
+/** Whether the sessions corpus's vector half ran — the result says which. */
+export type SessionsVectorHalf = "ran" | "skipped-no-transcript-embeddings";
 
 /** The search result: hits + per-corpus outcomes + top-level warning. */
 export interface SearchOutcome {
@@ -56,6 +60,8 @@ export interface SearchOutcome {
   corpusOutcomes: Record<string, CorpusOutcome>;
   /** Present ONLY when results are partial — callers must surface it. */
   warning?: string;
+  /** Set when the sessions corpus was requested: did its vector half run? */
+  sessionsVectorHalf?: SessionsVectorHalf;
 }
 
 /**
@@ -170,6 +176,8 @@ export async function searchMemory(params: {
   maxResults?: number;
   minScore?: number;
   corpus?: "memory" | "wiki" | "all" | "sessions";
+  /** Audience-derived read scope (C4 rules); scopes the sessions corpus. */
+  scope?: ReadScope;
   config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
   deps?: {
     embedFn?: (text: string) => Promise<number[]>;
@@ -213,19 +221,23 @@ export async function searchMemory(params: {
   }
   for (const corpus of requested) {
     corpusOutcomes[corpus] =
-      corpus === "memory" ? "ok" : corpus === "sessions" ? "unavailable" : "not-registered";
+      corpus === "memory" || corpus === "sessions" ? "ok" : "not-registered";
   }
-  if (!requested.includes("memory")) {
+  if (!requested.includes("memory") && !requested.includes("sessions")) {
     // Nothing this plugin can serve: explicit outcome, never silent empty.
     return { results: [], corpusOutcomes, warning: `corpus ${requested.join(",")} is not available in nova-mind-memory` };
   }
 
   const warnings: string[] = [];
+  const wantsMemory = requested.includes("memory");
 
   // ── Embed the query (single model, no fallback — TC-430-034/036) ──
+  // Only when the memory corpus is requested: the sessions keyword half
+  // needs no embedding, and a sessions-only search must not fail just
+  // because the embedding service is down.
   let queryVector: number[] | null = null;
   let keywordOnly = false;
-  try {
+  if (wantsMemory) try {
     queryVector = await (deps.embedFn ?? (async (text: string) => embedQueryDefault(text)))(query);
     assertCurrent();
   } catch (err) {
@@ -245,23 +257,25 @@ export async function searchMemory(params: {
   );
 
   // ── Integrity scan: rows embedded with a different model (TC-430-035) ──
-  const mismatched = await registry.withAgent(agentId, async (pool) => {
+  const mismatched = wantsMemory
+    ? await registry.withAgent(agentId, async (pool) => {
     // Two independent scalar subqueries: a total count and a bounded id
     // sample.  (An earlier draft cross-joined them, which multiplied the
     // count — caught in review before any run; kept as a note because the
     // dc8d81d lesson says SQL must be checked against reality, not fakes.)
-    const result = await pool.query(
-      `SELECT ` +
-        `(SELECT count(*)::int FROM memory_embeddings ` +
-        ` WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1) AS n, ` +
-        `(SELECT coalesce(string_agg(coalesce(source_id, id::text), ',' ORDER BY id), '') ` +
-        ` FROM (SELECT id, source_id FROM memory_embeddings ` +
-        `  WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1 ` +
-        `  ORDER BY id LIMIT 5) s) AS sample_ids`,
-      [SUPPORTED_EMBEDDING_MODEL]
-    );
-    return result.rows?.[0] ?? { n: 0, sample_ids: "" };
-  });
+      const result = await pool.query(
+        `SELECT ` +
+          `(SELECT count(*)::int FROM memory_embeddings ` +
+          ` WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1) AS n, ` +
+          `(SELECT coalesce(string_agg(coalesce(source_id, id::text), ',' ORDER BY id), '') ` +
+          ` FROM (SELECT id, source_id FROM memory_embeddings ` +
+          `  WHERE embedding IS NOT NULL AND embedding_model IS DISTINCT FROM $1 ` +
+          `  ORDER BY id LIMIT 5) s) AS sample_ids`,
+        [SUPPORTED_EMBEDDING_MODEL]
+      );
+      return result.rows?.[0] ?? { n: 0, sample_ids: "" };
+    })
+    : { n: 0, sample_ids: "" };
   assertCurrent();
   const mismatchCount = Number(mismatched?.n ?? 0);
   if (mismatchCount > 0) {
@@ -275,17 +289,40 @@ export async function searchMemory(params: {
   }
 
   // ── The hybrid query itself ──
-  const rows: HybridRow[] = await registry.withAgent(agentId, async (pool: AgentPoolLike) => {
+  const rows: HybridRow[] = wantsMemory
+    ? await registry.withAgent(agentId, async (pool: AgentPoolLike) => {
     // Overfetch 4x the requested cap, then rank+slice in-process: the SQL
     // cannot rank by type-weighted hybrid score (weights are live config),
     // so it must not pre-truncate the candidate set at maxResults.
     const values = keywordOnly
       ? [params.query, SUPPORTED_EMBEDDING_MODEL, maxResults * 4]
       : [params.query, vectorLiteral(queryVector!), SUPPORTED_EMBEDDING_MODEL, maxResults * 4];
-    const result = await pool.query(buildHybridSql(keywordOnly), values);
-    return ((result.rows ?? []) as unknown) as HybridRow[];
-  });
+      const result = await pool.query(buildHybridSql(keywordOnly), values);
+      return ((result.rows ?? []) as unknown) as HybridRow[];
+    })
+    : [];
   assertCurrent();
+
+  // ── Sessions corpus (C5c): served from channel_transcripts + the
+  // migration-067 join.  Keyword half ALWAYS runs; the vector half runs
+  // only when transcript embeddings exist (detected live; the result says
+  // which via sessionsVectorHalf).  Audience scoping is the C4 rule set:
+  // owner-private = agent-wide, conversation = its own session only.
+  const sessionHits: SearchHit[] = [];
+  let sessionsVectorHalf: SessionsVectorHalf | undefined;
+  if (requested.includes("sessions")) {
+    sessionsVectorHalf = await runSessionsSearch({
+      registry,
+      agentId,
+      query: params.query,
+      maxResults,
+      minScore: params.minScore,
+      scope: params.scope,
+      queryVector: keywordOnly ? null : queryVector,
+      emitHits: (hits) => sessionHits.push(...hits),
+    });
+    assertCurrent();
+  }
 
   // ── Rank, filter, shape (TC-430-092) ──
   const scored = rows
@@ -303,22 +340,147 @@ export async function searchMemory(params: {
     .sort((a, b) => b.score - a.score)
     .slice(0, maxResults);
 
+  const memoryHits: SearchHit[] = scored.map(({ row, score }) => ({
+    path: memoryRecordPath(row.source_type, row.source_id ?? row.id),
+    // Snippet bound: 240 chars keeps a hit's excerpt useful without
+    // dumping full rows into tool output (memory-core's snippet scale).
+    snippet: String(row.content ?? "").slice(0, 240),
+    score: Number(score.toFixed(4)),
+    // Bounds for a single-record hit: the record IS one addressable unit;
+    // C6's rendered text blocks refine these for citation purposes.
+    startLine: 1,
+    endLine: 1,
+    corpus: "memory" as const,
+  }));
+
+  // Merge corpora, best score first (each corpus already capped at
+  // maxResults, so the merged list is bounded at 2x maxResults).
+  const merged = [...memoryHits, ...sessionHits].sort((a, b) => b.score - a.score);
   return {
-    results: scored.map(({ row, score }) => ({
-      path: memoryRecordPath(row.source_type, row.source_id ?? row.id),
-      // Snippet bound: 240 chars keeps a hit's excerpt useful without
-      // dumping full rows into tool output (memory-core's snippet scale).
-      snippet: String(row.content ?? "").slice(0, 240),
-      score: Number(score.toFixed(4)),
-      // Bounds for a single-record hit: the record IS one addressable unit;
-      // C6's rendered text blocks refine these for citation purposes.
-      startLine: 1,
-      endLine: 1,
-      corpus: "memory" as const,
-    })),
+    results: merged,
     corpusOutcomes,
     ...(warnings.length > 0 ? { warning: warnings.join("; ") } : {}),
+    ...(sessionsVectorHalf ? { sessionsVectorHalf } : {}),
   };
+}
+
+/**
+ * Sessions-corpus search over channel_transcripts (C5c).
+ *
+ * Keyword half ALWAYS runs (ts_rank over the transcript content).  The
+ * vector half runs only if channel_transcripts carries an embedding column
+ * — detected live via information_schema, because whether transcript
+ * embeddings exist is a schema fact, not a config claim.  The returned
+ * value tells the caller which half ran.
+ *
+ * Audience scoping (C4 rules): owner-private/operator -> every session in
+ * the agent's own database (per-agent DBs make cross-agent impossible by
+ * construction); conversation -> ONLY the audience's own session key.
+ */
+async function runSessionsSearch(params: {
+  registry: AgentDbRegistry;
+  agentId: string;
+  query: string;
+  maxResults: number;
+  minScore?: number;
+  scope?: ReadScope;
+  queryVector: number[] | null;
+  emitHits: (hits: SearchHit[]) => void;
+}): Promise<SessionsVectorHalf> {
+  const rows = await params.registry.withAgent(params.agentId, async (pool) => {
+    // Live capability detection: does the transcripts table carry vectors?
+    const embeddingColumn = await pool.query(
+      `SELECT 1 FROM information_schema.columns ` +
+        `WHERE table_name = 'channel_transcripts' AND column_name = 'embedding'`
+    );
+    const hasEmbeddings = (embeddingColumn.rows ?? []).length > 0;
+
+    // Narrow in the ternary itself: TS cannot hold narrowing across async
+    // callback boundaries (the capability.ts lesson).
+    const conversationScope =
+      params.scope?.kind === "conversation" ? params.scope : undefined;
+
+    // Placeholder numbering per variant (an unused positional parameter
+    // fails server-side type inference with 42P18 — the C5 lesson):
+    //   keyword-only, agent-wide:        $1 query,        $2 limit
+    //   keyword-only, conversation:      $1 query, $2 key, $3 limit
+    //   vector,     agent-wide:          $1 query, $2 vec, $3 limit
+    //   vector,     conversation:        $1 query, $3 key, $2 vec, $4 limit
+    if (hasEmbeddings && params.queryVector) {
+      const vectorParam = 2;
+      const limitParam = conversationScope ? 4 : 3;
+      const sql =
+        `SELECT ct.id::text AS id, ct.content, ` +
+        `ts_rank(to_tsvector('english', ct.content), plainto_tsquery('english', $1)) AS kw_rank, ` +
+        `1 - (ct.embedding <=> $${vectorParam}::vector) AS vec_sim ` +
+        `FROM channel_transcripts ct ` +
+        `JOIN channel_sessions cs ON cs.id = ct.session_id ` +
+        (conversationScope ? `WHERE cs.session_key = $3 AND ` : `WHERE `) +
+        `to_tsvector('english', ct.content) @@ plainto_tsquery('english', $1) ` +
+        `ORDER BY ct.id LIMIT $${limitParam}`;
+      const values = conversationScope
+        ? [params.query, vectorLiteral(params.queryVector), conversationScope.sessionKey, params.maxResults * 4]
+        : [params.query, vectorLiteral(params.queryVector), params.maxResults * 4];
+      const result = await pool.query(sql, values);
+      return { rows: ((result.rows ?? []) as unknown) as SessionRow[], vectorRan: true };
+    }
+    const limitParam = conversationScope ? 3 : 2;
+    const sql =
+      `SELECT ct.id::text AS id, ct.content, ` +
+      `ts_rank(to_tsvector('english', ct.content), plainto_tsquery('english', $1)) AS kw_rank, ` +
+      `NULL::double precision AS vec_sim ` +
+      `FROM channel_transcripts ct ` +
+      `JOIN channel_sessions cs ON cs.id = ct.session_id ` +
+      (conversationScope ? `WHERE cs.session_key = $2 AND ` : `WHERE `) +
+      `to_tsvector('english', ct.content) @@ plainto_tsquery('english', $1) ` +
+      `ORDER BY ct.id LIMIT $${limitParam}`;
+    const values = conversationScope
+      ? [params.query, conversationScope.sessionKey, params.maxResults * 4]
+      : [params.query, params.maxResults * 4];
+    const result = await pool.query(sql, values);
+    return { rows: ((result.rows ?? []) as unknown) as SessionRow[], vectorRan: false };
+  });
+
+  const scored = rows.rows
+    .map((row) => ({
+      row,
+      score: scoreCandidate({
+        vectorSimilarity: row.vec_sim === null ? null : Number(row.vec_sim),
+        keywordRank: row.kw_rank === null ? null : Number(row.kw_rank),
+        // Transcript rows carry no memory_type; the neutral default weight
+        // (1.0) keeps the math identical to the memory corpus.
+        memoryType: "sessions",
+        priorities: {},
+      }),
+    }))
+    .filter((entry) => entry.score > 0)
+    .filter((entry) =>
+      params.minScore === undefined ? true : entry.score >= params.minScore
+    )
+    .sort((a, b) => b.score - a.score)
+    .slice(0, params.maxResults);
+
+  params.emitHits(
+    scored.map(({ row, score }) => ({
+      // Shared path builder (TC-430-095): <table>:<id> so C6's memory_get
+      // round-trips session hits exactly like memory hits.
+      path: memoryRecordPath("channel_transcripts", row.id),
+      snippet: String(row.content ?? "").slice(0, 240),
+      score: Number(score.toFixed(4)),
+      startLine: 1,
+      endLine: 1,
+      corpus: "sessions" as const,
+    }))
+  );
+  return rows.vectorRan ? "ran" : "skipped-no-transcript-embeddings";
+}
+
+/** Row shape returned by the sessions SQL. */
+interface SessionRow {
+  id: string;
+  content: string;
+  vec_sim: number | null;
+  kw_rank: number | null;
 }
 
 /** Production default embedder (kept last for a single import site). */

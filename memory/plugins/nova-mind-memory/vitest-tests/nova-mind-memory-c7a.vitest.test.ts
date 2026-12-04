@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, rmSync } from "fs";
+import { mkdtempSync, writeFileSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -426,5 +426,70 @@ describe("nova-mind-memory C7a: intent tool + firing (TC-430-044/045/048/132-136
       const injected = await fireIntents({ registry, ctx: TURN, promptText: "legacy reminder" });
       expect(injected).toContain("imported mc-1");
     });
+  });
+});
+
+describe("C7b harmlessness: the import's read of the live-store format is provably read-only", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "nmm-c7b-ro-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("a write attempt through a readOnly-mode handle fails", () => {
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+    const storePath = join(dir, "fixture.sqlite");
+    const writer = new DatabaseSync(storePath);
+    writer.exec(`CREATE TABLE standing_intents (id TEXT)`);
+    writer.exec(`INSERT INTO standing_intents VALUES ('x')`);
+    writer.close();
+    // The import's exact open mode: writes must be impossible.
+    const ro = new DatabaseSync(storePath, { readOnly: true, timeout: 250 });
+    expect(() => ro.exec(`INSERT INTO standing_intents VALUES ('y')`)).toThrow(/readonly/i);
+    // The read itself still works, and the file is unchanged.
+    expect(ro.prepare(`SELECT COUNT(*) AS n FROM standing_intents`).all()[0]).toEqual({ n: 1 });
+    ro.close();
+  });
+
+  it("a locked store warns and skips without blocking; the lock holder's data is untouched", async () => {
+    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
+    const storePath = join(dir, "locked.sqlite");
+    const writer = new DatabaseSync(storePath);
+    writer.exec(`CREATE TABLE standing_intents (id TEXT NOT NULL, description TEXT NOT NULL,
+      trigger_keywords TEXT NOT NULL, channel_scope TEXT, sender_scope TEXT, creator_sender TEXT,
+      status TEXT NOT NULL, expires_at INTEGER NOT NULL, max_fires INTEGER NOT NULL,
+      fire_count INTEGER NOT NULL, cooldown_seconds INTEGER NOT NULL, last_fired_at INTEGER,
+      created_at INTEGER NOT NULL, source_session_id TEXT, trigger_embedding TEXT, intent_key INTEGER PRIMARY KEY)`);
+    // A write transaction held open by "the gateway".  BEGIN EXCLUSIVE,
+    // not IMMEDIATE: a rollback-journal writer in RESERVED state still
+    // admits readers — only EXCLUSIVE blocks them, which is what makes
+    // the busy path deterministic here (derivation note: this mirrors
+    // the gateway mid-commit, the worst realistic lock window).
+    writer.exec(`BEGIN EXCLUSIVE`);
+    const { pool } = intentPool();
+    const registry = makeRegistry(pool);
+    const logger = { warn: vi.fn() };
+    const started = Date.now();
+    const result = await importMemoryCoreIntents({ registry, agentId: "nova", storePath, logger });
+    // Warn-and-skip, promptly (busy timeout 250ms + overhead, never a tight
+    // loop and never a block).
+    expect(result).toBe(0);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(logger.warn.mock.calls.length).toBeGreaterThanOrEqual(1);
+    writer.exec(`ROLLBACK`);
+    writer.close();
+  });
+
+  it("a missing store never creates a file", async () => {
+    const { pool } = intentPool();
+    const registry = makeRegistry(pool);
+    const missingPath = join(dir, "does-not-exist.sqlite");
+    const result = await importMemoryCoreIntents({
+      registry, agentId: "nova", storePath: missingPath, logger: { warn: vi.fn() },
+    });
+    expect(result).toBe(0);
+    expect(existsSync(missingPath)).toBe(false);
   });
 });

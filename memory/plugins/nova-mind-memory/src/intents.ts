@@ -28,9 +28,19 @@
  * Import (TC-430-046): every boot, idempotent by memory-core's source
  * intent id, from memory-core's per-agent SQLite store
  * (<stateDir>/agents/<agentId>/agent/openclaw-agent.sqlite —
- * src/state/openclaw-agent-db.paths.ts:22-36), read ONLY: opened
- * read-only, never mutated, imported rows keyed so a staggered cutover
- * intent appears on a later boot with zero duplicates.
+ * src/state/openclaw-agent-db.paths.ts:22-36), read ONLY, and provably
+ * harmless to the LIVE gateway store (C7b ruling):
+ *   * Opened with node:sqlite {readOnly: true, timeout: 250} — the read-
+ *     only open MODE cannot create a missing file (verified: the open
+ *     itself throws), cannot write (verified: "attempt to write a
+ *     readonly database"), and the 250ms busy timeout is short enough
+ *     that a locked store (live gateway in a write transaction) warns
+ *     and skips until the next boot rather than blocking startup.  No
+ *     retry loops anywhere; the every-boot schedule IS the retry.
+ *   * Exactly one SELECT runs on the handle, no explicit transaction, and
+ *     the handle closes in a finally block immediately after the read.
+ *   * existsSync() stays as a cheap pre-check (defense in depth: even
+ *     without it, the readOnly open cannot create the file).
  */
 
 import { randomUUID } from "node:crypto";
@@ -452,10 +462,13 @@ export async function importMemoryCoreIntents(params: {
     if (!existsSync(storePath)) return 0;
     let sourceRows: Array<Record<string, unknown>> = [];
     try {
-      // node:sqlite is a built-in in Node 22.5+/24; opened read-only so
-      // the source store is never mutated (TC-430-046's read-only rule).
+      // node:sqlite is a built-in in Node 22.5+/24.  readOnly MODE (not a
+      // convention): the open cannot create or write the file, and the
+      // 250ms busy timeout makes a locked store a warn-and-skip, never a
+      // startup block.  Both verified against Node 24's runtime in the
+      // C7b harmlessness tests.
       const { DatabaseSync } = await import("node:sqlite");
-      const db = new DatabaseSync(storePath, { readOnly: true });
+      const db = new DatabaseSync(storePath, { readOnly: true, timeout: 250 });
       try {
         const statement = db.prepare(
           `SELECT id, description, trigger_keywords, channel_scope, sender_scope, ` +

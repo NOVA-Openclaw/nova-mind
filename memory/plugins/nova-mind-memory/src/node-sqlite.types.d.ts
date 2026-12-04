@@ -15,6 +15,8 @@ declare module "node:sqlite" {
   }
   export interface DatabaseSyncOptions {
     readOnly?: boolean;
+    /** Busy timeout in ms (Node's option name; verified accepted on 24.x). */
+    timeout?: number;
   }
   export class DatabaseSync {
     constructor(path: string, options?: DatabaseSyncOptions);

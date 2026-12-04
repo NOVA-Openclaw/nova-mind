@@ -79,14 +79,19 @@ export default function register(api: PluginApi): void {
   api.registerMemoryCapability(
     buildMemoryCapability({
       registry,
+      config,
       loggerDebug: (message) => api.logger.debug?.(message),
     })
   );
 
   // ── Exact-name tool registration.  The factory form (ctx => tool) matches
-  //    the host contract used by the lancedb precedent; the skeleton ignores
-  //    ctx until C3/C5/C6 need per-agent resolution from it. ──
-  api.registerTool(() => createMemorySearchTool(), { names: ["memory_search"] });
+  //    the host contract: the host builds the tool per session and hands us
+  //    the per-turn ctx, whose agentId/sessionKey drive per-agent resolution
+  //    (subagents share the parent peer's database). ──
+  api.registerTool(
+    (ctx) => createMemorySearchTool({ registry, config, ctx: ctx as Record<string, unknown> }),
+    { names: ["memory_search"] }
+  );
   api.registerTool(() => createMemoryGetTool(), { names: ["memory_get"] });
 }
 
@@ -131,3 +136,25 @@ export {
   type ReadScopeResolution,
 } from "./audience.js";
 export { PROVIDER_ID } from "./capability.js";
+export {
+  searchMemory,
+  buildHybridSql,
+  scoreCandidate,
+  calibrateKeywordRank,
+  memoryRecordPath,
+  vectorLiteral,
+  W_VECTOR,
+  W_KEYWORD,
+  KEYWORD_CALIBRATION,
+  DEFAULT_MAX_RESULTS,
+  MAX_RESULTS_CAP,
+  type SearchHit,
+  type SearchOutcome,
+  type CorpusOutcome,
+} from "./search.js";
+export {
+  embedQuery,
+  loadEmbeddingServiceConfig,
+  EmbeddingModelMismatchError,
+  EmbeddingUnavailableError,
+} from "./embedding.js";

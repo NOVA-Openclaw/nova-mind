@@ -23,9 +23,10 @@ import type { AgentDbRegistry } from "./agent-db.js";
 import {
   resolveReadScope,
   type MemoryCallerAuthority,
-  type ReadScope,
   type ReadScopeResolution,
 } from "./audience.js";
+import { searchMemory } from "./search.js";
+import type { NormalizedPluginConfig } from "./config.js";
 
 /** Provider identity for provider-scoped hit references (host contract). */
 export const PROVIDER_ID = "nova-mind-memory";
@@ -54,9 +55,12 @@ export const SKELETON_REASON =
  */
 export function buildProviderRuntime(params: {
   registry: AgentDbRegistry;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  /** Injectable embedder: production uses src/embedding.ts (local Ollama). */
+  deps?: { embedFn?: (text: string) => Promise<number[]> };
   loggerDebug?: (message: string) => void;
 }): MemoryProviderRuntime {
-  const { registry, loggerDebug } = params;
+  const { registry, config, deps, loggerDebug } = params;
   return {
     async open({ agentId, context }) {
       // Lazily probe the agent's database; a bad status is surfaced by the
@@ -95,47 +99,65 @@ export function buildProviderRuntime(params: {
           candidates: [],
           projectFilter: false,
         },
-        async search(_request) {
+        async search(request) {
           try {
             // Denial fires BEFORE any query: a caller without a valid
             // audience never reaches the database at all (TC-430-023).
             assertReadAllowed();
-            const rows = await registry.withAgent(agentId, async (pool) => {
-              // Schema reality (migration 067): channel_transcripts has NO
-              // session_key column — the conversation key lives on
-              // channel_sessions and transcripts reference it by session_id
-              // FK.  The C4a draft queried a nonexistent column; C4b's live
-              // run against the real migration exposed it.
-              const sql =
-                resolution.scope?.kind === "conversation"
-                  ? // Conversation audience: the host-minted session key is
-                    // the ONLY scope — parameterized, never interpolated.
-                    "SELECT ct.id::text, cs.session_key, ct.content " +
+
+            if (resolution.scope?.kind === "conversation") {
+              // Conversation audience: the host-minted session key is the
+              // ONLY scope — the C4 transcript probe (schema reality:
+              // migration 067's channel_sessions/channel_transcripts join).
+              // Narrow before the closure: TS cannot hold narrowing across
+              // async callback boundaries.
+              const conversationScope = resolution.scope;
+              const rows = await registry.withAgent(agentId, async (pool) => {
+                const result = await pool.query(
+                  "SELECT ct.id::text, cs.session_key, ct.content " +
                     "FROM channel_transcripts ct " +
                     "JOIN channel_sessions cs ON cs.id = ct.session_id " +
-                    "WHERE cs.session_key = $1 ORDER BY ct.id LIMIT 50"
-                  : // Owner-private/operator: agent-wide over the agent's
-                    // own database.  C5 replaces both bodies with the hybrid
-                    // ranker, keeping this scope parameterization.
-                    "SELECT ct.id::text, cs.session_key, ct.content " +
-                    "FROM channel_transcripts ct " +
-                    "JOIN channel_sessions cs ON cs.id = ct.session_id " +
-                    "ORDER BY ct.id LIMIT 50";
-              const values =
-                resolution.scope?.kind === "conversation"
-                  ? [resolution.scope.sessionKey]
-                  : [];
-              const result = await pool.query(sql, values);
-              return result.rows ?? [];
+                    "WHERE cs.session_key = $1 ORDER BY ct.id LIMIT 50",
+                  [conversationScope.sessionKey]
+                );
+                return result.rows ?? [];
+              });
+              assertCurrent();
+              return {
+                hits: rows.map((row) => ({
+                  reference: { providerId: PROVIDER_ID, id: row.id },
+                  excerpt: String(row.content ?? "").slice(0, 500),
+                })),
+              };
+            }
+
+            // Owner-private / operator: the real C5 hybrid engine over the
+            // agent's memory_embeddings corpus, with the caller-currency
+            // hook threaded through every await (C4 discipline preserved).
+            const raw = (request ?? {}) as Record<string, unknown>;
+            const outcome = await searchMemory({
+              registry,
+              agentId,
+              query: typeof raw.query === "string" ? raw.query : "",
+              ...(typeof raw.maxResults === "number" ? { maxResults: raw.maxResults } : {}),
+              ...(typeof raw.minScore === "number" ? { minScore: raw.minScore } : {}),
+              ...(typeof raw.corpus === "string"
+                ? { corpus: raw.corpus as "memory" | "wiki" | "all" | "sessions" }
+                : {}),
+              config,
+              deps: { assertCurrent, ...(deps?.embedFn ? { embedFn: deps.embedFn } : {}) },
             });
-            // Re-validate AFTER the await: results computed under an
-            // authority that went stale mid-flight are denied, not served.
             assertCurrent();
             return {
-              hits: rows.map((row) => ({
-                reference: { providerId: PROVIDER_ID, id: row.id },
-                excerpt: String(row.content ?? "").slice(0, 500),
+              hits: outcome.results.map((hit) => ({
+                reference: { providerId: PROVIDER_ID, id: hit.path },
+                excerpt: hit.snippet,
+                score: hit.score,
               })),
+              ...(outcome.warning ? { warnings: [outcome.warning] } : {}),
+              ...(Object.keys(outcome.corpusOutcomes).length > 0
+                ? { corpusOutcomes: outcome.corpusOutcomes }
+                : {}),
             };
           } catch (err) {
             // Denials, staleness aborts and database failures all surface as
@@ -229,6 +251,8 @@ export async function resolveFlushPlan(): Promise<MemoryFlushToolsPlan | null> {
  */
 export function buildMemoryCapability(params: {
   registry: AgentDbRegistry;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  deps?: { embedFn?: (text: string) => Promise<number[]> };
   loggerDebug?: (message: string) => void;
 }): MemoryPluginCapability {
   return {

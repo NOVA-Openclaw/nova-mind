@@ -63,6 +63,15 @@ function recordingPool(rows: Array<Record<string, unknown>>): {
       if (text.includes("pg_control_system")) {
         return { rows: [probeRow()] };
       }
+      // C5 engine queries over memory_embeddings: the integrity scan (no
+      // mismatches by default) and the hybrid ranking query (returns the
+      // fixture's memory rows as-is, vec_sim/kw_rank precomputed).
+      if (text.includes("memory_embeddings")) {
+        if (text.includes("count(*)")) {
+          return { rows: [{ n: 0, sample_ids: "" }] };
+        }
+        return { rows: MEMORY_ROWS.map((row) => ({ ...row })) };
+      }
       // Search: emulate `WHERE session_key = $1` — return only rows
       // matching the bound parameter; agent-wide queries return all.
       const filtered =
@@ -92,7 +101,8 @@ async function makeHandle(params: {
   authority?: MemoryCallerAuthority;
   assertCurrent?: () => void;
   signal?: AbortSignal;
-}) {
+}) {  // C5 contract evolution: the agent-wide scope now runs the hybrid
+     // engine; fixtures inject a stub embedder so the tests stay hermetic.
   const factory: PoolFactory = async (overrides) => {
     const made = params.pools[overrides.database];
     if (!made) throw new Error(`unexpected database ${overrides.database}`);
@@ -108,7 +118,11 @@ async function makeHandle(params: {
     poolFactory: factory,
     logger: { warn: vi.fn(), debug: vi.fn() },
   });
-  const { provider } = await (buildMemoryCapability({ registry }) as {
+  const { provider } = await (buildMemoryCapability({
+    registry,
+    config: normalizePluginConfig({}),
+    deps: { embedFn: async () => [0.5, 0.5] },
+  }) as {
     providerRuntime: {
       open: (p: unknown) => Promise<{ provider: Record<string, any> }>;
     };
@@ -132,6 +146,19 @@ function ownerPrivate(agentId: string): MemoryAudience {
 function conversation(agentId: string, sessionKey: string): MemoryAudience {
   return { kind: "conversation", agentId, sessionKey };
 }
+
+/**
+ * C5 engine corpus rows (memory_embeddings projection): per-row vec_sim and
+ * kw_rank are precomputed so the pure ranking math is exercised without a
+ * vector index.  0.9/0.01/0.004 are hand-computable: with W=0.5/0.5 and
+ * calibration r/(r+0.0027), row 201 scores ~0.455, row 202 ~0.451 —
+ * distinct orderings for the ranking assertions.
+ */
+const MEMORY_ROWS = [
+  { id: "201", source_type: "lesson", source_id: "L-1", content: "nova-fact", vec_sim: 0.9, kw_rank: 0.01 },
+  { id: "202", source_type: "entity_fact", source_id: "EF-1", content: "entity-fact-row", vec_sim: 0.88, kw_rank: 0.004 },
+  { id: "203", source_type: "episodic", source_id: "EP-1", content: "episodic-row", vec_sim: 0.6, kw_rank: 0.05 },
+];
 
 const TRANSRIPT_ROWS = [
   { id: "101", session_key: "agent:nova:discord:channel:AAA", content: "conv-aaa-row-1" },
@@ -245,7 +272,13 @@ describe("nova-mind-memory C4a: audience/authority isolation (TC-430-005/023/024
       authority: { kind: "session", sessionKey: "agent:nova:dm:1", sandboxed: false, audience: ownerPrivate("nova") },
     });
     const result = await provider.search({});
-    expect(result.hits.map((h: any) => h.excerpt)).toEqual(["nova-fact"]);
+    // C5 contract evolution: agent-wide scope runs the hybrid engine, so
+    // hits come from the memory_embeddings corpus (fixture MEMORY_ROWS),
+    // not the transcript rows this pool also carries.
+    const excerpts = result.hits.map((h: any) => h.excerpt);
+    expect(excerpts).toContain("nova-fact");
+    expect(excerpts).toContain("entity-fact-row");
+    expect(excerpts).toContain("episodic-row");
     // Only nova's pool was ever queried; newhart's recorder stays empty —
     // a crafted context or agentId cannot reroute a bound handle.
     expect(newhartPool.queries.length).toBe(0);
@@ -341,7 +374,9 @@ describe("nova-mind-memory C4a: audience/authority isolation (TC-430-005/023/024
       authority: { kind: "session", sessionKey: "agent:nova:dm:private", sandboxed: false, audience: ownerPrivate("nova") },
     });
     const ownerResult = await owner.provider.search({});
-    expect(ownerResult.hits.map((h: any) => h.excerpt)).toEqual(["private-fact-A1"]);
+    // Agent-wide read now serves the engine corpus; the private-sourced
+    // record is reachable by its owner.
+    expect(ownerResult.hits.map((h: any) => h.excerpt)).toContain("nova-fact");
 
     // Non-owning session (different conversation, no audience): the
     // private-sourced fact is excluded because NOTHING is readable — the
@@ -354,9 +389,14 @@ describe("nova-mind-memory C4a: audience/authority isolation (TC-430-005/023/024
     const outsiderResult = await outsider.provider.search({});
     expect(outsiderResult.hits).toEqual([]);
     expect(outsiderResult.warnings?.[0]).toMatch(/denied/);
+    // Only the owner's read ever reached the memory corpus; the outsider
+    // never issued a query (channel surface: C5 moved agent-wide reads to
+    // memory_embeddings, so the count moved surfaces too).
     expect(
-      pools.nova_memory.queries.filter((q) => q.text.includes("channel_transcripts")).length
-    ).toBe(1); // only the owner's read; the outsider never reached the table
+      pools.nova_memory.queries.filter(
+        (q) => q.text.includes("memory_embeddings") && !q.text.includes("count(*)")
+      ).length
+    ).toBe(1);
   });
 
   it("operator authority reads agent-wide; host authority never reads", async () => {
@@ -367,11 +407,15 @@ describe("nova-mind-memory C4a: audience/authority isolation (TC-430-005/023/024
       authority: { kind: "operator", scopes: ["operator.read"] },
     });
     const opResult = await operator.provider.search({});
-    expect(opResult.hits.length).toBe(3); // agent-wide, no conversation filter
-    const opQuery = pools.nova_memory.queries.find((q) =>
-      q.text.includes("channel_transcripts")
+    expect(opResult.hits.length).toBe(3); // agent-wide: the full memory corpus
+    const opQuery = pools.nova_memory.queries.find(
+      (q) => q.text.includes("memory_embeddings") && !q.text.includes("count(*)")
     );
-    expect(opQuery!.values).toEqual([]);
+    // Hybrid bind parameters: query text, vector literal, model, limit —
+    // never raw SQL interpolation.
+    expect(opQuery!.values![0]).toBe("");
+    expect(opQuery!.values![1]).toBe("[0.5,0.5]");
+    expect(opQuery!.values![2]).toBe("snowflake-arctic-embed2");
 
     const host = await makeHandle({
       pools,

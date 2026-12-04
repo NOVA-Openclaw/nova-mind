@@ -244,10 +244,17 @@ async function openHandle(params: {
   return provider;
 }
 
-const operator: MemoryCallerAuthority = { kind: "operator" };
+/** Conversation authority for one agent+conversation (C5 note: agent-wide
+ *  operator scope now runs the memory_embeddings engine, whose fixtures
+ *  arrive with C5b — these concurrency tests exercise the conversation
+ *  transcript surface, which is what cross-attribution was about anyway). */
+function conversationAuthority(agentId: string, sessionKey: string): MemoryCallerAuthority {
+  return { kind: "session", sessionKey, sandboxed: false, audience: { kind: "conversation", agentId, sessionKey } };
+}
 function conversationAudience(agentId: string, sessionKey: string): MemoryAudience {
   return { kind: "conversation", agentId, sessionKey };
 }
+const operator: MemoryCallerAuthority = { kind: "operator" };
 
 describe("nova-mind-memory C4b: live concurrency (TC-430-037)", () => {
   it(
@@ -264,10 +271,13 @@ describe("nova-mind-memory C4b: live concurrency (TC-430-037)", () => {
 
       // Open all three handles concurrently (different agents — also
       // exercises concurrent pool creation across registries' entries).
+      // C5 contract evolution: conversation audiences keep these on the
+      // transcript surface (agent-wide would run the memory_embeddings
+      // engine, whose live fixtures land with C5b).
       const [novaH, nhH, gbH] = await Promise.all([
-        openHandle({ registry, agentId: "nova", authority: operator }),
-        openHandle({ registry, agentId: "newhart", authority: operator }),
-        openHandle({ registry, agentId: "graybeard", authority: operator }),
+        openHandle({ registry, agentId: "nova", authority: conversationAuthority("nova", "agent:nova:discord:channel:AAA") }),
+        openHandle({ registry, agentId: "newhart", authority: conversationAuthority("newhart", "agent:newhart:discord:channel:CCC") }),
+        openHandle({ registry, agentId: "graybeard", authority: conversationAuthority("graybeard", "agent:graybeard:discord:channel:DDD") }),
       ]);
 
       // 5 concurrent rounds x 3 agents = 15 overlapping agent-wide searches
@@ -281,8 +291,10 @@ describe("nova-mind-memory C4b: live concurrency (TC-430-037)", () => {
         const novaExcerpts = novaRes.hits.map((h: any) => h.excerpt);
         const nhExcerpts = nhRes.hits.map((h: any) => h.excerpt);
         const gbExcerpts = gbRes.hits.map((h: any) => h.excerpt);
-        // Exact seeded counts, every row its own agent's marker.
-        expect(novaExcerpts.length).toBe(5); // 3 AAA + 2 BBB
+        // Exact seeded counts, every row its own agent's marker.  nova's
+        // conversation audience scopes to AAA only (3 rows — the agent-wide
+        // 5-row variant moves to C5b's engine fixtures).
+        expect(novaExcerpts.length).toBe(3);
         expect(nhExcerpts.length).toBe(3);
         expect(gbExcerpts.length).toBe(2);
         for (const excerpt of novaExcerpts) expect(excerpt).toMatch(/^nova-/);
@@ -364,7 +376,7 @@ describe("nova-mind-memory C4b: live concurrency (TC-430-037)", () => {
       // leak every extra one for the process lifetime.
       const handles = await Promise.all(
         Array.from({ length: 5 }, () =>
-          openHandle({ registry, agentId: "nova", authority: operator })
+          openHandle({ registry, agentId: "nova", authority: conversationAuthority("nova", "agent:nova:discord:channel:AAA") })
         )
       );
       expect(poolCreations).toBe(1);
@@ -377,7 +389,7 @@ describe("nova-mind-memory C4b: live concurrency (TC-430-037)", () => {
       );
       for (const result of immediate) {
         expect(result.warnings ?? []).toEqual([]);
-        expect(result.hits.length).toBe(5);
+        expect(result.hits.length).toBe(3); // AAA conversation scope
       }
     },
     30_000

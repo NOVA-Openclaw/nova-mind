@@ -57,6 +57,7 @@ import register, {
   buildMemoryCapability,
   buildPromptSection,
   createMemorySearchTool,
+  AgentDbRegistry,
   createMemoryGetTool,
   loadPgConfig,
   getPool,
@@ -250,15 +251,29 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
     expect(names).toContain("memory_get");
     expect(names).not.toContain("memory_recall");
 
-    // The stub tools degrade gracefully (recoverable, not a throw).
-    const search = createMemorySearchTool();
+    // C5 contract evolution: memory_search is no longer a stub — it runs
+    // the hybrid engine.  With no registry behind this throwaway instance
+    // the engine fails closed and the tool degrades gracefully into an
+    // explicit warning result (recoverable, not a throw).
+    const brokenRegistry = new AgentDbRegistry({
+      config: normalizePluginConfig({}),
+      poolFactory: async () => {
+        throw new Error("fixture pool unavailable");
+      },
+      logger: { warn: () => undefined },
+    });
+    const search = createMemorySearchTool({
+      registry: brokenRegistry,
+      config: normalizePluginConfig({}),
+    });
     const got = createMemoryGetTool();
-    await expect(
-      search.execute("t1", { query: "anything" })
-    ).resolves.toMatchObject({ unavailable: true });
-    await expect(got.execute("t2", { path: "entity_facts:1" })).resolves.toMatchObject(
-      { unavailable: true }
-    );
+    await expect(search.execute("t1", { query: "anything" })).resolves.toMatchObject({
+      results: [],
+    });
+    // memory_get keeps its honest not_found stub until C6 (path addressing).
+    await expect(got.execute("t2", { path: "entity_facts:1" })).resolves.toMatchObject({
+      status: "not_found",
+    });
   });
 
   // ── TC-430-012: core-tool-facts entries exist for these exact names ──

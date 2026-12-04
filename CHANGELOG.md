@@ -1,5 +1,47 @@
 # Changelog
 
+### nova-mind-memory: hybrid memory_search engine (nova-mind#430, SE #1509 C5a)
+
+C5 split at the named seam.  C5a: the engine + hermetic unit tests.  C5b
+(announced, next): live tests against real migration DDL + the real local
+Ollama on throwaway nova_mind_430_c5_* databases (the dc8d81d lesson — every
+new SQL path must run against the real schema, not only fakes).
+
+#### Added
+- **`src/embedding.ts`** — the canonical TS snowflake-arctic-embed2 client
+  (none existed; turn-context shells to Python).  Follows the #781
+  embedding-config.json convention; model pinned to the single supported one
+  with NO fallback branch anywhere (TC-430-034, enforced by a code-only
+  static tripwire); wrong model or dimensions are loud errors.
+- **`src/search.ts`** — the hybrid engine: pgvector cosine half + keyword
+  half (ts_rank calibrated r/(r+0.0027) per the host's documented curve)
+  over the product's real memory_embeddings store, merged 0.5/0.5 and
+  multiplied by memory_type_priorities (TC-430-038/039 — weight ×
+  relevance, never replacement).  Mixed-model rows are excluded from BOTH
+  halves, named in an integrity warning, and degrade health (TC-430-035,
+  migration 090 adds the embedding_model provenance column, backfilled to
+  snowflake-arctic-embed2).  Embedding-service failure yields an explicit
+  keyword-only partial result with a TOP-LEVEL warning, never a silent
+  empty (TC-430-036); recovery clears the degraded state automatically.
+  All variable input is bind-parameterized; the vector literal serializer
+  rejects non-finite elements (TC-430-100).  Output carries path (shared
+  `<source_type>:<source_id>` builder for C6 round-trips), snippet, score,
+  bounds and per-corpus outcomes; every corpus value is honoured or
+  explicitly rejected (TC-430-101).
+- **Tightened tool schemas**: memory_search/memory_get now mirror the host
+  contract with additionalProperties:false and bounded fields
+  (maxResults capped at 100); unknown parameters are rejected, not ignored.
+- **conversationRecall decision (documented)**: the host-granted pass is
+  parsed by the audience module but admitted NOTHING in v1 — the scope
+  stays exactly the audience-derived one until the active-memory lane work
+  defines which hits the pass covers.  Recorded as an open question.
+
+#### Contract evolution (existing-test edits, all disclosed)
+- The provider handle's agent-wide search now runs the engine
+  (memory_embeddings) instead of the C4 transcript probe; the conversation
+  scope keeps the C4 probe.  Consequent fixture/assertion updates in the
+  c2, c4a and c4b test files are enumerated in the C5a report.
+
 ### nova-mind-memory: live concurrency verification (nova-mind#430, SE #1509 C4b)
 
 C4b closes the split: TC-430-037 live, plus two C4a defect fixes it drove

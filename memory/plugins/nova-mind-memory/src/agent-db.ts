@@ -105,6 +105,14 @@ interface AgentEntry {
   status: EntryStatus;
   /** Machine-readable reason code; never carries DSN or credentials. */
   reason?: string;
+  /**
+   * Non-fatal search-layer issue (embedding service down, mixed-model
+   * rows found): the database itself is healthy, but search quality is
+   * degraded.  Health reports the agent as degraded while this is set
+   * (TC-430-035/036's degraded-health requirement) and clears it on the
+   * next clean search.
+   */
+  embeddingIssue?: string | null;
 }
 
 /** Aggregate health shape: operational fields only, no DSN, no secrets. */
@@ -328,9 +336,22 @@ export class AgentDbRegistry {
   }
 
   /**
+   * Record or clear a non-fatal search-layer issue for one agent
+   * (TC-430-035/036): set by the C5 search engine when the embedding
+   * service is down or mixed-model rows are found; cleared on a clean
+   * search so recovery is automatic, like the connection degrade path.
+   */
+  noteEmbeddingIssue(agentId: string, issue: string | null): void {
+    const entry = this.entries.get(agentId);
+    if (entry) entry.embeddingIssue = issue;
+  }
+
+  /**
    * Aggregate health for ANY authenticated caller (TC-430-006/029):
    * per-agent status codes and counts only — never database names, hosts,
    * DSNs or credentials.  Never throws: health must answer everyone.
+   * A ready database with an embeddingIssue reports DEGRADED with the
+   * issue as its reason (TC-430-035's "degraded, not healthy" ruling).
    */
   health(): RegistryHealth {
     const agents: RegistryHealth["details"]["agents"] = {};
@@ -339,9 +360,17 @@ export class AgentDbRegistry {
     let anyKnown = false;
     for (const entry of this.entries.values()) {
       anyKnown = true;
-      agents[entry.agentId] = { status: entry.status, ...(entry.reason ? { reason: entry.reason } : {}) };
-      if (entry.status === "ready") ready++;
-      if (entry.status !== "ready") allGood = false;
+      const degradedByIssue = entry.status === "ready" && entry.embeddingIssue;
+      agents[entry.agentId] = {
+        status: degradedByIssue ? "degraded" : entry.status,
+        ...(degradedByIssue
+          ? { reason: entry.embeddingIssue! }
+          : entry.reason
+            ? { reason: entry.reason }
+            : {}),
+      };
+      if (entry.status === "ready" && !degradedByIssue) ready++;
+      if (entry.status !== "ready" || degradedByIssue) allGood = false;
     }
     return {
       status: !anyKnown ? "unavailable" : allGood ? "ready" : ready > 0 ? "degraded" : "unavailable",

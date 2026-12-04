@@ -126,7 +126,8 @@ export interface MemoryPluginCapability {
   /** Legacy file-shaped runtime. Explicitly undefined on purpose (see above). */
   runtime: unknown;
   promptBuilder: (params: MemoryPromptSectionParams) => string[];
-  providerFlushPlanResolver: (params: unknown) => Promise<MemoryFlushToolsPlan | null>;
+  /** Sync by host contract: memory-state.ts:410 calls resolve() without await. */
+  providerFlushPlanResolver: (params: unknown) => MemoryFlushToolsPlan | null;
   recallToolNames: readonly string[];
   deterministicRecallToolName: string;
   supportsPrivateTranscriptRecall: boolean;

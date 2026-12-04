@@ -256,12 +256,15 @@ export function buildPromptSection(params: MemoryPromptSectionParams): string[] 
  * (registry-contribution-types.ts:213), so memory-core's file flush is
  * structurally impossible from our plan.
  *
+ * The resolver is SYNCHRONOUS by host contract — memory-state.ts:410
+ * calls source.resolve(params) WITHOUT await, so an async resolver's
+ * Promise would be treated as the plan itself (C12a-beta-2 finding).
  * The host honours ONLY the selected slot owner's tools plan
  * (memory-flush-plan.ts:83-86 skips non-owners): deployed config sets
  * slots.memory = "nova-mind-memory" with memory-core unloaded, so OURS
  * is the honoured plan (proved in the c10a tests).
  */
-export async function resolveFlushPlan(): Promise<MemoryFlushToolsPlan | null> {
+export function resolveFlushPlan(): MemoryFlushToolsPlan | null {
   return buildFlushToolsPlan();
 }
 

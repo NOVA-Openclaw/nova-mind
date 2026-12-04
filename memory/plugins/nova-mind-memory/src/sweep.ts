@@ -247,9 +247,15 @@ export const DEDUPE_TIMESTAMP_WINDOW_MS = 24_820;
  * timestamps, so the content hash catches what the id prefix cannot.
  *
  * Only rows that pass the content dedupe (true misses) are inserted;
- * only truly-new inbound rows are dead-letter-enqueued (review item 2:
- * a row C1 already captured was already extracted by the live path —
+ * only truly-new inbound rows are enqueued (review item 2: a row C1
+ * already captured was already extracted by the live path —
  * re-enqueuing would extract it twice and duplicate facts).
+ *
+ * NOTE (flint): the within-loop dedupe (fetch candidates + JS compare)
+ * is NOT transaction-isolated.  Two concurrent sweeps could race.  The
+ * single-flight advisory lock (runMaintenanceCycle) is the guard — it
+ * ensures only one sweep runs at a time.  This dependency is
+ * structural: without the lock, the dedupe would be advisory only.
  */
 export async function insertMissingTranscripts(params: {
   registry: AgentDbRegistry;
@@ -307,15 +313,18 @@ export async function insertMissingTranscripts(params: {
     }
     if (message.role === "user") {
       inbound++;
-      // Dead-letter enqueue for the TRUE MISS only (review item 2): a
-      // row C1 already captured was already extracted by the live path.
+      // Enqueue into the DEDICATED sweep queue (C8 fix loop, HIGH):
+      // the extraction_failures CHECK constraint forbids new reasons,
+      // so the sweep uses nova_sweep_extraction_queue (migration 094)
+      // instead.  A row C1 already captured was already extracted live —
+      // only true misses land here (review item 2).
       await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
         await pool.query(
-          `INSERT INTO extraction_failures (channel_transcript_id, session_key, sender_name, sender_id, content, status, failure_reason) ` +
-          `SELECT ct.id, $1, 'sweep', '', $2, 'pending', 'sweep-enqueued' ` +
+          `INSERT INTO nova_sweep_extraction_queue (channel_transcript_id, session_key, content, status) ` +
+          `SELECT ct.id, $1, $2, 'pending' ` +
           `FROM channel_transcripts ct JOIN channel_sessions cs ON cs.id = ct.session_id ` +
           `WHERE cs.session_key = $1 AND ct.external_message_id = $3 ` +
-          `AND NOT EXISTS (SELECT 1 FROM extraction_failures ef WHERE ef.channel_transcript_id = ct.id AND ef.failure_reason = 'sweep-enqueued')`,
+          `AND NOT EXISTS (SELECT 1 FROM nova_sweep_extraction_queue q WHERE q.channel_transcript_id = ct.id)`,
           [message.sessionKey, message.content.slice(0, 65535), externalId]
         );
       });
@@ -413,6 +422,61 @@ export async function replayFailedExtractions(params: {
       failed++;
     }
   }
+  // Drain the sweep queue too (same extraction-replay semantics, but
+  // keyed on nova_sweep_extraction_queue — the dedicated queue that
+  // avoids the extraction_failures CHECK constraint).
+  const sweepQueueRows = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+    const result = await pool.query(
+      `SELECT q.id, q.channel_transcript_id, q.session_key, q.content, q.retry_count ` +
+        `FROM nova_sweep_extraction_queue q WHERE q.status = 'pending' ` +
+        `ORDER BY q.retry_count ASC, q.created_at ASC, q.id ASC LIMIT $1`,
+      [limit]
+    );
+    return result.rows ?? [];
+  });
+  for (const row of sweepQueueRows) {
+    processed++;
+    const body = String(row.content ?? "");
+    if (!body) {
+      await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        await pool.query(
+          `UPDATE nova_sweep_extraction_queue SET status = 'unreplayable', updated_at = NOW() WHERE id = $1`,
+          [row.id]
+        );
+      });
+      unreplayable++;
+      continue;
+    }
+    const exitCode = await params.runExtractor(body, {
+      SENDER_NAME: "sweep",
+      SENDER_ID: "",
+      IS_GROUP: "false",
+      SOURCE_SESSION_ID: String(row.session_key ?? ""),
+      SOURCE_TIMESTAMP: new Date().toISOString(),
+      SOURCE_CHANNEL_TRANSCRIPT_ID: String(row.channel_transcript_id ?? ""),
+      SOURCE_CHANNEL_SESSION_ID: "",
+    });
+    if (exitCode === 0) {
+      await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        await pool.query(
+          `UPDATE nova_sweep_extraction_queue SET status = 'resolved', updated_at = NOW() WHERE id = $1`,
+          [row.id]
+        );
+      });
+      resolved++;
+    } else {
+      const nextRetry = Number(row.retry_count ?? 0) + 1;
+      const status = nextRetry >= maxRetries ? "failed" : "pending";
+      await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        await pool.query(
+          `UPDATE nova_sweep_extraction_queue SET retry_count = $2, last_attempt_at = NOW(), status = $3, updated_at = NOW() WHERE id = $1`,
+          [row.id, nextRetry, status]
+        );
+      });
+      failed++;
+    }
+  }
+
   return { processed, resolved, failed, unreplayable };
 }
 

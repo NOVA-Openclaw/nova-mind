@@ -1,5 +1,35 @@
 # Changelog
 
+### nova-mind-memory: C8 fix loop — sweep dead-letter constraint (HIGH) + /dreaming wiring (LOW) (nova-mind#430, SE #1509)
+
+Independent verification of 700712f returned FAIL; two fixes, one named
+commit each.
+
+#### Fix 1 (HIGH): sweep enqueue violated extraction_failures CHECK
+- The sweep's dead-letter insert used failure_reason='sweep-enqueued',
+  which the extraction_failures_failure_reason_check CHECK constraint
+  (database/schema.sql:1419) forbids — every true-miss enqueue would
+  fail in production.  Chosen option (a): a dedicated additive queue
+  table nova_sweep_extraction_queue (migration 094, declared in
+  database/schema.sql); the pass-1 replay drains it with the same
+  extraction-replay semantics; extraction_failures untouched, no CHECK
+  redefinition, no DROPs (additive-only ruling 2026-08-17).
+- Test-gap fix (dc8d81d lesson, third time): the c8c live fixture now
+  builds extraction_failures from the REAL database/schema.sql DDL
+  slice and applies migration 094 via psql; a new live assertion
+  proves the old 'sweep-enqueued' insert REJECTS against the real
+  constraint, so a hand-written fixture DDL can never hide it again.
+- Single-flight dependency documented in sweep.ts: the within-loop
+  dedupe is not transaction-isolated; the advisory lock is the guard
+  (flint finding, information-only).
+
+#### Fix 2 (LOW): /dreaming was never actually registered
+- register() now calls api.registerCommand for /dreaming
+  (status|on|off, owner-gated toggles, durable-state persist
+  best-effort).  New register-level test drives the REAL register()
+  and invokes the captured command handler end-to-end (status → off →
+  non-owner rejection → on).
+
 ### nova-mind-memory: maintenance passes 2-3 — dedupe/consolidate + theme reflection (nova-mind#430, SE #1509 C9a)
 
 C9 split at the announced seam: C9a = passes 2-3 + citation fix; C9b =

@@ -2089,6 +2089,29 @@ CREATE INDEX IF NOT EXISTS idx_nova_reflections_agent
 COMMENT ON TABLE nova_reflections IS 'Theme-reflection artifacts from the nova-mind-memory maintenance pass 3 (issue #430, migration 093). Deterministic v1: keyword co-occurrence clustering over entity_facts, scoped by agent and audience. The cycle_id unique constraint makes double-runs verified no-ops (TC-430-108).';
 
 --
+-- Name: nova_sweep_extraction_queue; Type: TABLE; Schema: -; Owner: -
+-- Dedicated queue for sweep-found missed inbound messages (issue #430,
+-- migration 094).
+--
+
+CREATE TABLE IF NOT EXISTS nova_sweep_extraction_queue (
+    id BIGSERIAL PRIMARY KEY,
+    channel_transcript_id BIGINT NOT NULL,
+    session_key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'failed', 'unreplayable')),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_attempt_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_sweep_queue_pending
+    ON nova_sweep_extraction_queue (status, created_at);
+
+COMMENT ON TABLE nova_sweep_extraction_queue IS 'Dedicated queue for sweep-found missed inbound messages awaiting extraction (issue #430, migration 094). The pass-1 sweep enqueues here, NOT into extraction_failures (whose CHECK constraint forbids new reasons). The dead-letter replay drains this queue with the same extraction-replay semantics.';
+
+--
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
 --
 

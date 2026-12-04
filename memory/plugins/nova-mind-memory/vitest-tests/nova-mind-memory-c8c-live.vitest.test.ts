@@ -112,14 +112,24 @@ beforeAll(async () => {
       join(import.meta.dirname, "..", "database", "migrations", migration),
     ]);
   }
-  // extraction_failures table for the dead-letter path.
-  await pool.query(`CREATE TABLE IF NOT EXISTS extraction_failures (
-    id BIGSERIAL PRIMARY KEY, channel_transcript_id BIGINT,
-    session_key TEXT, sender_name TEXT, sender_id TEXT, content TEXT,
-    stderr_tail TEXT DEFAULT '', stdout_tail TEXT DEFAULT '',
-    exit_code INTEGER, failure_reason TEXT, status TEXT DEFAULT 'pending',
-    retry_count INTEGER DEFAULT 0, resolved_at TIMESTAMPTZ, last_attempt_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ DEFAULT NOW(), updated_at TIMESTAMPTZ DEFAULT NOW())`);
+  // extraction_failures from the REAL schema DDL (the C8 fix lesson:
+  // the hand-written fixture missed the CHECK constraint that the
+  // sweep-enqueued reason violated).  Slice from database/schema.sql.
+  const schemaSql = readFileSync(
+    join(import.meta.dirname, "..", "..", "..", "..", "database", "schema.sql"),
+    "utf8"
+  );
+  const efStart = schemaSql.indexOf("CREATE TABLE IF NOT EXISTS extraction_failures (");
+  const efEnd = schemaSql.indexOf(");", efStart) + 2;
+  await pool.query(schemaSql.slice(efStart, efEnd));
+  // Migration 094: the dedicated sweep queue.
+  await execFileAsync("psql", [
+    `host=${SOCKET_HOST} dbname=${DB_NAME}`,
+    "-v",
+    "ON_ERROR_STOP=1",
+    "-f",
+    join(import.meta.dirname, "..", "database", "migrations", "094_sweep_extraction_queue.sql"),
+  ]);
 }, 180_000);
 
 afterEach(async () => {
@@ -295,6 +305,19 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
          VALUES ($1, '123456789', NOW() - INTERVAL '2 days', 'user', 'message C1 already captured live')`,
         [sessionId]
       );
+      // C8 fix proof: the fixture now builds extraction_failures from
+      // the REAL schema.sql DDL.  The OLD sweep behavior —
+      // failure_reason='sweep-enqueued' — must REJECT against the real
+      // CHECK constraint (this is the exact violation flint reproduced;
+      // if this assertion ever fails, the fixture has regressed to a
+      // hand-written DDL — the dc8d81d lesson).
+      await expect(
+        seedPool.query(
+          `INSERT INTO extraction_failures (channel_transcript_id, session_key, sender_name, sender_id, content, status, failure_reason) ` +
+          `SELECT ct.id, 'agent:nova:discord:channel:AAA', 'sweep', '', 'x', 'pending', 'sweep-enqueued' ` +
+          `FROM channel_transcripts ct LIMIT 1`
+        )
+      ).rejects.toThrow(/extraction_failures_failure_reason_check/);
 
       // Build a fixture session store with matching + non-matching events.
       const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");

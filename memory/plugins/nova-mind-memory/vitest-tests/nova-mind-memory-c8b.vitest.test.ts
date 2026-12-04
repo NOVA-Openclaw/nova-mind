@@ -71,8 +71,9 @@ function sweepPool(seed: {
         state.transcripts.push({ id, sessionId: session.id, externalId, role, content });
         return { rows: [{ id }] };
       }
-      // extraction_failures enqueue for a NEW inbound row.
-      if (text.includes("INSERT INTO extraction_failures")) {
+      // Sweep queue enqueue for a NEW inbound row (C8 fix: dedicated
+      // nova_sweep_extraction_queue, NOT extraction_failures).
+      if (text.includes("INSERT INTO nova_sweep_extraction_queue")) {
         const [sessionKey, content, externalId] = v as [string, string, string];
         const session = state.sessions.find((s) => s.key === sessionKey);
         if (!session) return { rows: [] };
@@ -80,21 +81,37 @@ function sweepPool(seed: {
           (t) => t.sessionId === session.id && t.externalId === externalId
         );
         if (!tx) return { rows: [] };
-        const dup = state.failures.some(
-          (f) => f.channel_transcript_id === tx.id && f.failure_reason === "sweep-enqueued"
+        const dup = state.sweepQueue.some(
+          (q) => q.channel_transcript_id === tx.id
         );
         if (dup) return { rows: [] };
-        state.failures.push({
-          id: state.failures.length + 1,
+        state.sweepQueue.push({
+          id: state.sweepQueue.length + 1,
           channel_transcript_id: tx.id,
           session_key: sessionKey,
-          sender_name: "sweep",
-          sender_id: "",
           content,
           status: "pending",
-          failure_reason: "sweep-enqueued",
           retry_count: 0,
         });
+        return { rows: [] };
+      }
+      // Sweep queue batch select (the replay drain).
+      if (text.includes("FROM nova_sweep_extraction_queue")) {
+        return {
+          rows: state.sweepQueue
+            .filter((q) => q.status === "pending")
+            .sort((a, b) => Number(a.retry_count) - Number(b.retry_count))
+            .slice(0, Number(v[0] ?? 50))
+            .map((q) => ({ ...q })),
+        };
+      }
+      // Sweep queue status updates (resolved / retry bump).
+      if (text.includes("nova_sweep_extraction_queue SET status")) {
+        const q = state.sweepQueue.find((q2) => q2.id === v[0]);
+        if (q) {
+          q.retry_count = Number(v[1] ?? q.retry_count);
+          q.status = String(v[2] ?? "resolved");
+        }
         return { rows: [] };
       }
       // Content-hash dedupe (C8c fix 1): the SQL narrows by session +
@@ -174,6 +191,7 @@ function makeState(seed: {
     sessions: [...seed.sessions],
     transcripts: [...(seed.transcripts ?? [])],
     failures: [...(seed.failures ?? [])],
+    sweepQueue: [] as Array<Record<string, unknown>>,
     maintenance: null as Record<string, unknown> | null,
   };
 }
@@ -261,7 +279,7 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
 
     // ONLY the true miss was enqueued (review item 2): ev-1, which C1
     // already extracted live, has NO dead-letter row.
-    expect(state.failures.filter((f) => f.failure_reason === "sweep-enqueued").length).toBe(1);
+    expect(state.sweepQueue.filter((q) => q.status === "pending").length).toBe(1);
 
     // Re-sweep: pure dedupe, zero inserts and zero enqueues.
     const again = await insertMissingTranscripts({ registry, agentId: "nova", messages });

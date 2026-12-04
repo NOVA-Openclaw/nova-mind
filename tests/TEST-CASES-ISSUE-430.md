@@ -928,3 +928,34 @@ All Round-1 pushback items are now resolved:
 QA has no remaining disagreements with the Step 4 design as of this round.
 
 ---
+
+---
+
+## Area 20 — Intent firing via before_prompt_build (TC-430-132..136)
+
+**Added in step 5 (C7), pending QA review.** Approved by Project Leadership (Q3 ruling: firing must match memory-core or the intent tool is inert). The contract matched is extensions/memory-core/src/standing-intents-model.ts (eligibility 303-315, injection 284-300, defaults 1-5, scope encodings 74-105) and extensions/memory-core/index.ts:375-412 (the hook).
+
+### TC-430-132: an armed intent fires on an eligible user turn and injects memory-core's exact context format
+**Type:** integration | **CI:** dual
+Create an intent with a trigger keyword; drive before_prompt_build with an eligible turn (trigger user, session, channel identity) whose prompt contains the keyword. Assert the injected `prependContext` equals `<standing_intents>\nStanding intent (created YYYY-MM-DD): <description>\n</standing_intents>` and the fire is recorded (fireCount, lastFiredAt).
+**Pass:** exact format match; fire recorded.
+
+### TC-430-133: ineligible turns never fire
+**Type:** unit + integration | **CI:** dual
+Non-user triggers (heartbeat/cron), sessions without channel identity (and not webchat), and missing session keys never inject and never record fires (isEligibleIntentTurn parity with standing-intents-model.ts:303-315).
+**Pass:** no injection, fireCount unchanged.
+
+### TC-430-134: cooldown suppresses refire; maxFires exhaustion flips status to fired; expiry gates
+**Type:** integration | **CI:** dual
+Within the cooldown window a matching prompt does not refire. After the window it fires again; at fire_count >= max_fires the status moves to `fired` and no further fires occur. Expired intents never match.
+**Pass:** suppression window honored, exhaustion terminal, expiry gated.
+
+### TC-430-135: injection caps of 3 intents / 1200 chars mirror memory-core
+**Type:** integration | **CI:** dual
+Five matching intents; the injection contains at most 3 lines and stays under 1200 characters (INTENT_INJECTION_MAX_COUNT/CHARS parity, model.ts:4-5).
+**Pass:** caps enforced.
+
+### TC-430-136: channel/sender scoping admits only matching turns
+**Type:** integration | **CI:** dual
+A channel-scoped intent fires for its channel/conversation identity and never for another (memory-core's encoded scope arrays, model.ts:74-105); senderScope=anyone admits other senders, sender admits only the creator's sender id.
+**Pass:** no cross-channel or cross-sender injection.

@@ -174,6 +174,23 @@ export async function reembedPendingFlushNotes(params: {
 }): Promise<number> {
   const embedFn = params.deps?.embedFn ?? embedQuery;
   const limit = params.batchLimit ?? CLI_INDEX_BATCH;
+  // CONCURRENCY (C12b-2 item 3, "advisory lock or comment why harmless"):
+  // harmless WITHOUT a lock, by construction —
+  // 1. The claim UPDATE below guards on `AND embedding IS NULL`, so two
+  //    concurrent `openclaw memory index` runs can only ever RACE on
+  //    compute, never on writes: the loser's UPDATE matches 0 rows and
+  //    its work is discarded.  No double-write, no corruption, identical
+  //    final state.
+  // 2. Wasted compute is bounded by CLI_INDEX_BATCH (100) per run, and
+  //    this is an operator-invoked CLI command, not a scheduler.
+  // 3. A session-scoped advisory lock would be UNSOUND here, not merely
+  //    unnecessary: withAgent hands the pg POOL, and each pool.query
+  //    checks out its own connection — a lock acquired on one session
+  //    would not serialize the batch's queries (which may run on other
+  //    sessions), giving false mutual exclusion while the pool rotates
+  //    connections.  The sweep's single-flight lock (sweep.ts) is
+  //    correct because the sweep holds one transaction; this path does
+  //    not, so the guarded UPDATE is the structural guard.
   const rows = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
     const result = await pool.query(
       `SELECT id, content FROM nova_flush_notes

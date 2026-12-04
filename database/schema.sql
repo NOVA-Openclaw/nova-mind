@@ -2112,6 +2112,31 @@ CREATE INDEX IF NOT EXISTS idx_nova_sweep_queue_pending
 COMMENT ON TABLE nova_sweep_extraction_queue IS 'Dedicated queue for sweep-found missed inbound messages awaiting extraction (issue #430, migration 094). The pass-1 sweep enqueues here, NOT into extraction_failures (whose CHECK constraint forbids new reasons). The dead-letter replay drains this queue with the same extraction-replay semantics.';
 
 --
+-- Name: nova_flush_notes; Type: TABLE; Schema: -; Owner: -
+-- Pre-compaction flush notes (issue #430, migration 095, SE #1509 C10).
+--
+
+CREATE TABLE IF NOT EXISTS nova_flush_notes (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    flush_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    embedding vector(1024),
+    embedding_model text,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_nova_flush_notes_flush_id UNIQUE (flush_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_agent
+    ON nova_flush_notes (agent_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_vector
+    ON nova_flush_notes USING ivfflat (embedding vector_cosine_ops);
+
+COMMENT ON TABLE nova_flush_notes IS 'Pre-compaction flush notes (issue #430, migration 095, SE #1509 C10). Written only by the memory_flush_save tool during a tools-arm flush run; deduped on the host-derived flush_id so retried flushes insert nothing; searchable through memory_search (memory corpus: owner-private/operator scopes).';
+
+--
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
 --
 

@@ -53,7 +53,19 @@ import {
 } from "./maintenance.js";
 import { runSweepPass } from "./sweep.js";
 import { runIntentSweepPass } from "./intent-sweep.js";
+import { createMemoryFlushSaveTool, FLUSH_SAVE_TOOL_NAME } from "./flush.js";
 export { runIntentSweepPass } from "./intent-sweep.js";
+export {
+  createMemoryFlushSaveTool,
+  persistFlushNote,
+  buildFlushToolsPlan,
+  FLUSH_SAVE_TOOL_NAME,
+  FLUSH_PROMPT,
+  FLUSH_SYSTEM_PROMPT,
+  FLUSH_NOTES_MAX_CHARS,
+  FLUSH_SAVE_TOOL_PARAMETERS,
+  type FlushPersistResult,
+} from "./flush.js";
 import { runDedupePass, runPromotePass, runReflectPass } from "./passes.js";
 
 export default function register(api: PluginApi): void {
@@ -130,6 +142,15 @@ export default function register(api: PluginApi): void {
   api.registerTool((ctx) => createIntentTool({ registry, ctx: ctx as Record<string, unknown> }), {
     names: ["intent"],
   });
+  // ── The flush-save tool (C10): the tools-arm plan's ONLY persistence
+  //    surface.  The host projects it during a flush run
+  //    (agent-tools.memory-flush.ts projectMemoryFlushTools filters by
+  //    ownerPluginId) and hands the factory ctx its memoryFlush.flushId
+  //    (tool-types.ts:138). ──
+  api.registerTool(
+    (ctx) => createMemoryFlushSaveTool({ registry, ctx: ctx as Record<string, unknown> }),
+    { names: [FLUSH_SAVE_TOOL_NAME] }
+  );
 
   // ── Firing (approved Q3): before_prompt_build mirrors memory-core's
   //    hook (index.ts:375-412) — eligibility gate, scope/keyword match,

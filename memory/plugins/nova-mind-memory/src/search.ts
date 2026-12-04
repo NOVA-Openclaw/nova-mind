@@ -141,12 +141,30 @@ interface HybridRow {
  * (TC-430-040/041) with the other half contributing zero — an either/or
  * union would drop that nuance.
  */
-export function buildHybridSql(keywordOnly: boolean): string {
+/**
+ * Whether the memory corpus includes flush notes: nova_flush_notes exists
+ * (migration 095).  Probed once per search via to_regclass — a
+ * pre-migration database (or a fresh throwaway without 095) serves the
+ * memory corpus exactly as before, never an error.
+ */
+async function flushNotesPresent(pool: AgentPoolLike): Promise<boolean> {
+  try {
+    const result = await pool.query(`SELECT to_regclass('nova_flush_notes') AS t`);
+    return Boolean((result.rows ?? [])[0]?.t);
+  } catch {
+    return false;
+  }
+}
+
+export function buildHybridSql(keywordOnly: boolean, includeFlushNotes: boolean = true): string {
   const modelParam = keywordOnly ? "$2" : "$3";
   const limitParam = keywordOnly ? "$3" : "$4";
   const vectorPart = keywordOnly
     ? "NULL::double precision"
     : `CASE WHEN me.embedding IS NULL THEN NULL ELSE 1 - (me.embedding <=> $2::vector) END`;
+  const flushVectorPart = keywordOnly
+    ? "NULL::double precision"
+    : `CASE WHEN fn.embedding IS NULL THEN NULL ELSE 1 - (fn.embedding <=> $2::vector) END`;
   return (
     `SELECT me.id::text AS id, me.source_type, me.source_id, me.content, ` +
     `${vectorPart} AS vec_sim, ` +
@@ -156,7 +174,26 @@ export function buildHybridSql(keywordOnly: boolean): string {
     `AND (to_tsvector('english', me.content) @@ plainto_tsquery('english', $1)` +
     (keywordOnly ? "" : ` OR me.embedding IS NOT NULL`) +
     `) ` +
-    `ORDER BY me.id LIMIT ${limitParam}`
+    // C10: flush notes (nova_flush_notes, migration 095) join the MEMORY
+    // corpus so pre-compaction notes are searchable (TC-430-062).  The
+    // UNION ALL branch computes BOTH halves per row exactly like the
+    // embeddings branch — a row matched by only one half still surfaces
+    // with the other contributing zero (TC-430-040/041's nuance, kept).
+    // embedding_model NULL = keyword-only degraded flush note: it still
+    // surfaces via the keyword half.  Included ONLY when the table exists
+    // (flushNotesPresent) — pre-migration DBs keep the legacy query.
+    (includeFlushNotes
+      ? `UNION ALL ` +
+        `SELECT fn.id::text AS id, 'flush_note' AS source_type, fn.flush_id AS source_id, fn.content, ` +
+        `${flushVectorPart} AS vec_sim, ` +
+        `ts_rank(to_tsvector('english', fn.content), plainto_tsquery('english', $1)) AS kw_rank ` +
+        `FROM nova_flush_notes fn ` +
+        `WHERE (fn.embedding_model = ${modelParam} OR fn.embedding_model IS NULL) ` +
+        `AND (to_tsvector('english', fn.content) @@ plainto_tsquery('english', $1)` +
+        (keywordOnly ? "" : ` OR fn.embedding IS NOT NULL`) +
+        `) `
+      : "") +
+    `ORDER BY id LIMIT ${limitParam}`
   );
 }
 
@@ -297,7 +334,10 @@ export async function searchMemory(params: {
     const values = keywordOnly
       ? [params.query, SUPPORTED_EMBEDDING_MODEL, maxResults * 4]
       : [params.query, vectorLiteral(queryVector!), SUPPORTED_EMBEDDING_MODEL, maxResults * 4];
-      const result = await pool.query(buildHybridSql(keywordOnly), values);
+      const result = await pool.query(
+        buildHybridSql(keywordOnly, await flushNotesPresent(pool)),
+        values
+      );
       return ((result.rows ?? []) as unknown) as HybridRow[];
     })
     : [];

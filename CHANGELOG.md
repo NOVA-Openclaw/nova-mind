@@ -1,5 +1,50 @@
 # Changelog
 
+### nova-mind-memory: C10a — the pre-compaction flush, tools arm (nova-mind#430)
+
+The C2 null stub is replaced by the real MemoryFlushToolsPlan
+(src/plugins/registry-contribution-types.ts:207-218):
+prompt + systemPrompt + persistenceToolNames [memory_flush_save] +
+lookupToolNames [memory_search, memory_get]; timing omitted (the host
+fills it, memory-flush-plan.ts:96-102) and relativePath absent by
+contract (:213) — memory-core's file flush is structurally impossible
+from our plan, and with memory-core unloaded
+(config.example.json: slots.memory = nova-mind-memory, entries without
+memory-core) ours is the honoured plan (memory-flush-plan.ts:83-86).
+
+- Storage: NEW table nova_flush_notes (migration 095, declared in
+  schema.sql, additive only) — memory_embeddings has no session lineage
+  and no usable unique constraint (a retrofitted UNIQUE risks colliding
+  with existing rows: not additive in spirit).  flush_id UNIQUE is the
+  retry dedupe (the host derives it per sourceSessionId +
+  lifecycleRevision + compactionCount,
+  agent-tools.memory-flush.types.ts:2-8).
+- Search: buildHybridSql UNION ALLs nova_flush_notes into the memory
+  corpus (both halves computed per row, TC-430-040/041's nuance kept),
+  included ONLY when the table exists (to_regclass probe —
+  pre-migration DBs keep the legacy query).  Embedded via the
+  snowflake-arctic-embed2 client; a flush-time embedding outage
+  degrades to keyword-only (NULL embedding), stated, never a blocked
+  flush.
+- Audience: the write carries agent_id + session_key of the compacting
+  session (per-agent DB isolation on top); reads serve flush notes
+  through the memory corpus (owner-private/operator scopes, the C4/C5
+  rule).
+- Failure: persistFlushNote never throws — DB unreachable resolves to a
+  clean unavailable result the tool surfaces as an error result; the
+  single-row INSERT is atomic (no partial rows on rollback).
+- Tool: memory_flush_save registered via the host factory ctx; reads
+  ctx.memoryFlush.flushId (tool-types.ts:138); params bounded
+  (notes maxLength 60000, additionalProperties:false); outside a flush
+  run it refuses with zero writes.
+
+TCs: 020/060 (plan + slot ownership), 061 (flushId dedupe, live retried
+flush = 1 row), 062 (searchable via memory_search, embedded AND
+keyword-only live), 063 (guard simulation + deployed-config proof), 064
+(clean failure, unit + live).  Disclosed assertion edits: c2
+TC-430-004 (null -> tools plan), c9b-live TC-430-106 negative (3 -> 4
+registered surfaces, flush tool driven and refused without flush ctx).
+
 ### nova-mind-memory: C9c — pass 5 intent sweep / terminalization (memory-core semantics, nova-mind#430)
 
 The maintenance cycle is FIVE passes: sweep, dedupe, reflect, promote,

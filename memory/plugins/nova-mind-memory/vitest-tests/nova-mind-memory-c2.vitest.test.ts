@@ -274,7 +274,7 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
     expect(statusOn.text).toMatch(/nova-mind-memory maintenance: enabled/);
   });
 
-  it("TC-430-004: publicArtifacts.listArtifacts resolves to [] and the flush resolver returns null (C10 skip)", async () => {
+  it("TC-430-004/020: publicArtifacts.listArtifacts resolves to [] and the flush resolver returns the C10 TOOLS plan", async () => {
     const { api, captured } = makeFakeApi();
     register(api);
     const capability = captured.capabilities[0];
@@ -282,9 +282,19 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
     await expect(capability.publicArtifacts.listArtifacts({})).resolves.toEqual(
       []
     );
-    // Null = provider-specific skip; the host logs it and compaction
-    // proceeds without a flush attempt until C10 lands.
-    await expect(capability.providerFlushPlanResolver({})).resolves.toBeNull();
+    // C10 (disclosed assertion edit — the C2-era null stub is replaced):
+    // the resolver now returns the tools-arm plan — persistence through
+    // OUR memory_flush_save tool, never a workspace file
+    // (registry-contribution-types.ts:213 relativePath?: never).
+    const plan = (await capability.providerFlushPlanResolver({})) as {
+      persistenceToolNames?: readonly string[];
+      lookupToolNames?: readonly string[];
+      relativePath?: string;
+    };
+    expect(plan).not.toBeNull();
+    expect(plan!.persistenceToolNames).toEqual(["memory_flush_save"]);
+    expect(plan!.lookupToolNames).toEqual(["memory_search", "memory_get"]);
+    expect(plan!.relativePath).toBeUndefined();
   });
 
   it("TC-430-005 (shape smoke): providerRuntime.open returns a conformant handle for the skeleton", async () => {

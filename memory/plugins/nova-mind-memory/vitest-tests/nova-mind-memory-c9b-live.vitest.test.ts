@@ -331,7 +331,9 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
         on: vi.fn(),
       } as unknown as PluginApi;
       register(api);
-      expect(toolFactories.length).toBe(3);
+      // C10 (disclosed assertion edit): the flush-save tool is the FOURTH
+      // registered surface; the negative test drives all of them.
+      expect(toolFactories.length).toBe(4);
 
       const ctx = {
         agentId: "nova",
@@ -347,7 +349,7 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
           await tool.execute("t-search", { query: "telescope calibration" });
         } else if (name === "memory_get" || tool.name === "memory_get") {
           await tool.execute("t-get", { path: "entity_facts:1" });
-        } else {
+        } else if (name === "intent" || tool.name === "intent") {
           // intent: create + list + cancel (the TC-430-106 adjacent
           // write — it must land in nova_intents, NEVER entity_facts).
           await tool.execute("t-intent-create", {
@@ -357,6 +359,12 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
             scope: "channel",
           });
           await tool.execute("t-intent-list", { action: "list" });
+        } else {
+          // memory_flush_save (C10): outside a flush run this ctx has NO
+          // memoryFlush.flushId, so the tool refuses — zero writes of any
+          // kind, let alone entity_facts.
+          const flushResult = await tool.execute("t-flush", { notes: "probe" });
+          expect((flushResult as { status: string }).status).toBe("error");
         }
       }
 

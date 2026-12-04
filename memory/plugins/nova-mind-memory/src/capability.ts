@@ -26,6 +26,7 @@ import {
   type ReadScopeResolution,
 } from "./audience.js";
 import { searchMemory } from "./search.js";
+import { buildFlushToolsPlan } from "./flush.js";
 import { getMemoryRecord } from "./get.js";
 import type { NormalizedPluginConfig } from "./config.js";
 
@@ -243,18 +244,25 @@ export function buildPromptSection(params: MemoryPromptSectionParams): string[] 
 }
 
 /**
- * providerFlushPlanResolver — the pre-compaction memory flush (Area 8).
+ * providerFlushPlanResolver — the pre-compaction memory flush (Area 8,
+ * tools arm — C10).
  *
- * Returns null, which the host treats as "provider-specific skip":
- * compaction proceeds without a flush attempt and the skip is logged by the
- * host (memory-flush-plan.ts guard).  C10 replaces the body with the
- * tools-arm plan persisting to the per-agent DB.  The KEY is registered now
- * so the defence-in-depth argument (ruling C) holds from the first boot.
+ * The REAL plan (the C2 null stub is replaced): prompt + systemPrompt +
+ * persistenceToolNames [memory_flush_save] + lookupToolNames
+ * [memory_search, memory_get] — the contract shape at
+ * src/plugins/registry-contribution-types.ts:207-218.  Timing stays
+ * omitted (the host fills it, memory-flush-plan.ts:96-102) and
+ * `relativePath` stays absent: a tools plan never names a workspace file
+ * (registry-contribution-types.ts:213), so memory-core's file flush is
+ * structurally impossible from our plan.
+ *
+ * The host honours ONLY the selected slot owner's tools plan
+ * (memory-flush-plan.ts:83-86 skips non-owners): deployed config sets
+ * slots.memory = "nova-mind-memory" with memory-core unloaded, so OURS
+ * is the honoured plan (proved in the c10a tests).
  */
 export async function resolveFlushPlan(): Promise<MemoryFlushToolsPlan | null> {
-  // Deliberate null: a flush that persisted nowhere would silently lose the
-  // pre-compaction context it claims to save.
-  return null;
+  return buildFlushToolsPlan();
 }
 
 /**

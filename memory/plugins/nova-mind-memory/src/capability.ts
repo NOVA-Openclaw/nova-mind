@@ -101,17 +101,26 @@ export function buildProviderRuntime(params: {
             // audience never reaches the database at all (TC-430-023).
             assertReadAllowed();
             const rows = await registry.withAgent(agentId, async (pool) => {
+              // Schema reality (migration 067): channel_transcripts has NO
+              // session_key column — the conversation key lives on
+              // channel_sessions and transcripts reference it by session_id
+              // FK.  The C4a draft queried a nonexistent column; C4b's live
+              // run against the real migration exposed it.
               const sql =
                 resolution.scope?.kind === "conversation"
                   ? // Conversation audience: the host-minted session key is
                     // the ONLY scope — parameterized, never interpolated.
-                    "SELECT id::text, session_key, content FROM channel_transcripts " +
-                    "WHERE session_key = $1 ORDER BY id LIMIT 50"
+                    "SELECT ct.id::text, cs.session_key, ct.content " +
+                    "FROM channel_transcripts ct " +
+                    "JOIN channel_sessions cs ON cs.id = ct.session_id " +
+                    "WHERE cs.session_key = $1 ORDER BY ct.id LIMIT 50"
                   : // Owner-private/operator: agent-wide over the agent's
                     // own database.  C5 replaces both bodies with the hybrid
                     // ranker, keeping this scope parameterization.
-                    "SELECT id::text, session_key, content FROM channel_transcripts " +
-                    "ORDER BY id LIMIT 50";
+                    "SELECT ct.id::text, cs.session_key, ct.content " +
+                    "FROM channel_transcripts ct " +
+                    "JOIN channel_sessions cs ON cs.id = ct.session_id " +
+                    "ORDER BY ct.id LIMIT 50";
               const values =
                 resolution.scope?.kind === "conversation"
                   ? [resolution.scope.sessionKey]

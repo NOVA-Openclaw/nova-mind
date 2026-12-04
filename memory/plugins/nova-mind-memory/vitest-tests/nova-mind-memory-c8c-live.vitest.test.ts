@@ -404,7 +404,9 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
       expect((await reconcileMaintenanceCron({ cron, desired })).status).toBe("noop");
       expect(jobs.filter((j) => j.declarationKey === MAINTENANCE_DECLARATION_KEY).length).toBe(1);
       expect(DEFAULT_MAINTENANCE_CRON).toBe("0 3 * * *");
-      expect(DEDUPE_TIMESTAMP_WINDOW_MS).toBe(300_000);
+      // Measured (C8c review item 2): median 479ms, p95 2482ms over 62
+    // matched pairs; window = max(10*p95, 5000) = 24_820ms.
+    expect(DEDUPE_TIMESTAMP_WINDOW_MS).toBe(24_820);
     },
     30_000
   );

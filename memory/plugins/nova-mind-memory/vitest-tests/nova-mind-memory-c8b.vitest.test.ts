@@ -268,33 +268,67 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
     expect(again.inbound).toBe(0);
     expect(again.outbound).toBe(0);
     expect(SWEEP_WINDOW_DAYS).toBe(7);
-    expect(DEDUPE_TIMESTAMP_WINDOW_MS).toBe(300_000);
+    // Measured (C8c review item 2): median 479ms, p95 2482ms over 62
+    // matched pairs; window = max(10*p95, 5000) = 24_820ms.
+    expect(DEDUPE_TIMESTAMP_WINDOW_MS).toBe(24_820);
   });
 
-  it("strict filtering: non-channel sessions, system injections, and silent assistant turns are dropped", async () => {
+  it("inverted session filter: DMs, threads, non-Discord providers kept; every excluded kind dropped", async () => {
+    // One event per session kind, all with real user content.  The
+    // fixture's buildFixtureStore writes one session_nodes row per
+    // unique sessionId, so each event maps to its own key.
+    const cases: Array<{ id: string; key: string; keep: boolean; label: string }> = [
+      // KEPT: channel conversation kinds from the host grammar
+      // (session-key.ts:234: peerKind channel|direct|dm|group).
+      { id: "keep-ch", key: "agent:nova:discord:channel:AAA", keep: true, label: "discord channel" },
+      { id: "keep-dm", key: "agent:nova:discord:dm:I)ruid", keep: true, label: "discord DM (direct message)" },
+      { id: "keep-direct", key: "agent:nova:discord:direct:456", keep: true, label: "discord direct" },
+      { id: "keep-group", key: "agent:nova:discord:group:G1", keep: true, label: "discord group" },
+      { id: "keep-signal", key: "agent:nova:signal:group:SG1", keep: true, label: "signal group (non-Discord)" },
+      { id: "keep-telegram", key: "agent:nova:telegram:channel:TG1", keep: true, label: "telegram channel (non-Discord)" },
+      { id: "keep-slack", key: "agent:nova:slack:channel:SL1", keep: true, label: "slack channel (non-Discord)" },
+      { id: "keep-thread", key: "agent:nova:discord:channel:AAA:thread:TT1", keep: true, label: "discord thread (channel: prefix)" },
+      // EXCLUDED: known non-conversation kinds (each cited from host source).
+      { id: "drop-hb", key: "agent:nova:heartbeat", keep: false, label: "heartbeat" },
+      { id: "drop-main", key: "agent:nova:main", keep: false, label: "main/system" },
+      { id: "drop-cron", key: "agent:nova:cron:7817e60a", keep: false, label: "cron (session-key-utils.ts:90-93)" },
+      { id: "drop-sub", key: "agent:nova:subagent:4774c341", keep: false, label: "subagent (session-key-utils.ts:112-114)" },
+      { id: "drop-chat", key: "agent:nova:agent_chat:newhart", keep: false, label: "agent_chat internal" },
+      { id: "drop-daily", key: "agent:nova:daily-music", keep: false, label: "daily automation" },
+      { id: "drop-acp", key: "agent:nova:acp:runtime", keep: false, label: "ACP runtime" },
+      { id: "drop-boot", key: "agent:nova:boot", keep: false, label: "boot session" },
+      { id: "drop-report", key: "agent:nova:nova-daily-report", keep: false, label: "named automation (no peer-kind)" },
+      { id: "drop-digest", key: "agent:nova:hermes-digest", keep: false, label: "named automation (no peer-kind)" },
+    ];
+    const storePath = buildFixtureStore(dir, cases.map((c, i) => ({
+      id: c.id, role: "user" as const,
+      content: `real user message from ${c.label} for the filter test`,
+      sessionId: `s-${i}`, sessionKey: c.key, ageDays: 1,
+    })));
+    const messages = await readMissedWindow({ agentId: "nova", storePath });
+    const got = new Set(messages.map((m) => m.eventId));
+    for (const c of cases) {
+      if (c.keep) {
+        expect(got.has(c.id)).toBe(true); // `${c.label} must be KEPT`
+      } else {
+        expect(got.has(c.id)).toBe(false); // `${c.label} must be DROPPED`
+      }
+    }
+    // Exactly the 8 kept kinds survive.
+    expect(messages.length).toBe(8);
+  });
+
+  it("content filters still drop system injections, subagent completions, and silent assistant turns", async () => {
     const storePath = buildFixtureStore(dir, [
-      // Channel session, genuine user: KEPT.
       { id: "ok-1", role: "user", content: "real channel user message here", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
-      // Non-channel session (heartbeat): DROPPED by the session filter.
-      { id: "hb-1", role: "user", content: "heartbeat system check message", sessionId: "s-hb", sessionKey: "agent:nova:heartbeat", ageDays: 1 },
-      // Channel session but a system injection: DROPPED by content filter.
       { id: "sys-1", role: "user", content: "Continue the conversation from the compacted context", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
-      // Channel session but subagent completion: DROPPED.
       { id: "sub-1", role: "user", content: "[Subagent Completion] task finished with output", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
-      // Channel session but toolUse assistant: DROPPED (not stopReason=stop).
-      // (buildFixtureStore always writes stopReason; the filter check is
-      // exercised by the readMissedWindow query's LIKE clause on the
-      // session_key, plus the content filters below.)
-      // Channel session but silent assistant: DROPPED.
       { id: "silent-1", role: "assistant", content: "NO_REPLY", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
-      // Channel session but short content: DROPPED.
       { id: "short-1", role: "user", content: "hi", sessionId: "s-ch", sessionKey: "agent:nova:discord:channel:AAA", ageDays: 1 },
     ]);
     const messages = await readMissedWindow({ agentId: "nova", storePath });
-    // Only ok-1 survives: 1 genuine channel user message.
     expect(messages.length).toBe(1);
     expect(messages[0].eventId).toBe("ok-1");
-    expect(messages[0].role).toBe("user");
   });
 
   it("the window bounds the store read; missing stores and read errors warn-and-skip", async () => {

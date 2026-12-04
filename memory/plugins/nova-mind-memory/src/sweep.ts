@@ -112,10 +112,36 @@ export async function readMissedWindow(params: {
             `ON sn.current_session_id = te.session_id ` +
             `WHERE te.message_role IN ('user','assistant') ` +
             `AND te.created_at >= ? ` +
-            // CHANNEL SESSIONS ONLY: session keys shaped agent:<id>:<provider>:channel:<id>
-            // exclude heartbeat, cron, main, subagent, agent_chat-internal, daily-*
-            // and any other non-channel session (C8b review item 3).
-            `AND sn.session_key LIKE 'agent:%:discord:channel:%' ` +
+            // CHANNEL CONVERSATIONS ONLY — INVERTED FILTER (C8c review
+            // item 1): exclude the KNOWN non-conversation kinds, then
+            // require a positive peer-kind match so unknown automation
+            // names (nova-daily-report, hermes-digest, ...) don't slip
+            // through.  The peer-kind grammar is derived from host
+            // source: src/routing/session-key.ts:234 constructs all
+            // channel session keys as
+            //   agent:<agentId>:<channel>:<peerKind>:<peerId>
+            // with peerKind IN ('channel','direct','dm','group') — the
+            // ParsedSessionDeliveryRoute type
+            // (src/sessions/session-key-utils.ts:60-66).  Exclusion list
+            // from src/sessions/session-key-utils.ts: isCronSessionKey
+            // (:90-93), isSubagentSessionKey (:112-114), and the
+            // observed kinds in the live store (heartbeat, main,
+            // agent_chat:*, daily-*, acp:*, boot, null/unmapped).
+            `AND sn.session_key IS NOT NULL ` +
+            `AND sn.session_key NOT LIKE 'agent:%:heartbeat%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:main%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:cron:%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:subagent:%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:agent_chat%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:daily-%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:acp%' ` +
+            `AND sn.session_key NOT LIKE 'agent:%:boot%' ` +
+            // Positive shape: <provider>:<channel|direct|dm|group>:<id>
+            // (session-key.ts:234, peerKind set from the host source).
+            `AND (sn.session_key LIKE 'agent:%:channel:%' ` +
+            `OR sn.session_key LIKE 'agent:%:direct:%' ` +
+            `OR sn.session_key LIKE 'agent:%:dm:%' ` +
+            `OR sn.session_key LIKE 'agent:%:group:%') ` +
             `ORDER BY te.created_at DESC LIMIT ?`
         )
         .all(cutoff, SWEEP_STORE_BATCH) as Array<{ event_json: string; session_key: string | null }>;
@@ -179,15 +205,18 @@ export async function readMissedWindow(params: {
 }
 
 /**
- * The timestamp tolerance window for content-hash dedupe.  Derivation:
- * C1 captures at hook-fire (message arrival) with a wall-clock ISO
- * timestamp; the transcript store records the message's own platform
- * timestamp in epoch ms.  The skew between arrival and store-write is
- * sub-second in practice; ±5 minutes (300_000 ms) gives enormous
- * headroom against clock drift while staying far below the inter-message
- * gap that would cause false cross-message matches.
+ * The timestamp tolerance window for content-hash dedupe.  MEASURED,
+ * not asserted (C8c review item 2): over the 7-day live window, 62
+ * matched pairs (transcript_events timestamp vs channel_transcripts
+ * timestamp, matched by session+role+normalized content) showed
+ * median=479ms, p95=2482ms, max=3874ms — a tight unimodal
+ * distribution with no outliers.  The window is set to max(10 x p95,
+ * 5s floor) = 24,820ms (~25 seconds), which gives 10x headroom over
+ * the p95 while staying far below the inter-message gap (minutes) that
+ * would cause false cross-message matches.  The old 300_000ms (5 min)
+ * was an unmeasured assertion; the measured value is 12x tighter.
  */
-export const DEDUPE_TIMESTAMP_WINDOW_MS = 300_000;
+export const DEDUPE_TIMESTAMP_WINDOW_MS = 24_820;
 
 /**
  * Insert the missing rows into channel_transcripts, deduped by

@@ -401,12 +401,98 @@ export async function runPromotePass(params: {
     (r) => r.recurrenceCount >= PROMOTION_MIN_RECURRENCE
   );
 
+  // ── Contradiction neutrality (review adjustment 2, the
+  //     fact-judgement directive: "both sides of a contradiction persist
+  //     and both degrade equally; no mechanism to artificially suppress
+  //     one side").  Pass 4 NEVER changes confidence — on any fact.  And
+  //     durability/last_confirmed_at promotions apply ONLY to facts with
+  //     NO contradicting sibling (same entity + key, different value):
+  //     promoting one side of a live contradiction would tilt the
+  //     testimony toward whichever side happened to recur.  A fact WITH a
+  //     contradicting sibling is left byte-identical, and so is the
+  //     sibling. ──
+  const contradictionNeutralFactIds = new Set<number>();
+  {
+    // Gather every fact id the qualifying reflections touch (one query,
+    // bounded by the batch limit twice: reflections <= limit).
+    const batchIds = [
+      ...new Set(qualifying.flatMap((r) => r.factIds)),
+    ].slice(0, limit * 2);
+    if (batchIds.length > 0) {
+      // The batch facts themselves (entity_id/key/value for sibling
+      // matching; entity_id/key NULL facts can never contradict).
+      const batchFacts = await params.registry.withAgent(
+        params.agentId,
+        async (pool: AgentPoolLike) => {
+          const result = await pool.query(
+            `SELECT id, entity_id, key, value FROM entity_facts WHERE id = ANY($1::int[])`,
+            [batchIds]
+          );
+          return (result.rows ?? []).map((row) => ({
+            id: Number(row.id),
+            entityId: row.entity_id === null ? null : Number(row.entity_id),
+            key: row.key === null ? null : String(row.key),
+            value: String(row.value ?? ""),
+          }));
+        }
+      );
+      // Siblings: every OTHER fact sharing (entity_id, key) with a batch
+      // fact.  One query, set-driven; bounded by the same batch slice.
+      const keyed = batchFacts.filter((f) => f.entityId !== null && f.key !== null);
+      const contradicting = new Set<number>();
+      if (keyed.length > 0) {
+        const siblings = await params.registry.withAgent(
+          params.agentId,
+          async (pool: AgentPoolLike) => {
+            const result = await pool.query(
+              `SELECT ef1.id AS batch_id, ef2.id AS sibling_id, ef2.value AS sibling_value
+               FROM entity_facts ef1
+               JOIN entity_facts ef2
+                 ON ef2.entity_id = ef1.entity_id
+                AND ef2.key = ef1.key
+                AND ef2.id <> ef1.id
+               WHERE ef1.id = ANY($1::int[])`,
+              [keyed.map((f) => f.id)]
+            );
+            return (result.rows ?? []).map((row) => ({
+              batchId: Number(row.batch_id),
+              siblingId: Number(row.sibling_id),
+              siblingValue: String(row.sibling_value ?? ""),
+            }));
+          }
+        );
+        // Same-entity+key with a DIFFERENT normalized value = a live
+        // contradiction (pass 2's strict boundary, JS-side).  BOTH ids
+        // go in the neutral set: the recurring side must not gain
+        // durability/confirmation, and the sibling must not either.
+        const valueById = new Map(batchFacts.map((f) => [f.id, f.value]));
+        for (const row of siblings) {
+          const batchValue = valueById.get(row.batchId);
+          if (
+            batchValue !== undefined &&
+            !isValueEquivalent(batchValue, row.siblingValue)
+          ) {
+            contradicting.add(row.batchId);
+            contradicting.add(row.siblingId);
+          }
+        }
+      }
+      for (const id of contradicting) contradictionNeutralFactIds.add(id);
+    }
+  }
+
+  let contradictedSkipped = 0;
   for (const reflection of qualifying) {
-    // (a) Metadata-only promotion on the EXISTING source facts.  The
-    // SET list is exhaustive and fixed: durability/confidence/
-    // last_confirmed_at.  `value`, `key`, visibility, privacy_scope and
-    // extraction_count never appear (TC-430-107d/e).
-    if (reflection.factIds.length > 0) {
+    // (a) Metadata-only promotion on the EXISTING source facts, MINUS
+    //     the contradicting ones.  The SET list is exhaustive and fixed:
+    //     durability/last_confirmed_at — NEVER confidence (rule 1 of the
+    //     adjustment), and `value`, `key`, visibility, privacy_scope and
+    //     extraction_count never appear (TC-430-107d/e).
+    const promotableFactIds = reflection.factIds.filter(
+      (id) => !contradictionNeutralFactIds.has(id)
+    );
+    contradictedSkipped += reflection.factIds.length - promotableFactIds.length;
+    if (promotableFactIds.length > 0) {
       const updated = await params.registry.withAgent(
         params.agentId,
         async (pool: AgentPoolLike) => {
@@ -414,10 +500,9 @@ export async function runPromotePass(params: {
             `UPDATE entity_facts SET
                durability = CASE WHEN durability IN ('long_term', 'permanent')
                                  THEN durability ELSE 'long_term' END,
-               confidence = LEAST(1.0, confidence + $2::double precision),
                last_confirmed_at = NOW()
              WHERE id = ANY($1::int[])`,
-            [reflection.factIds, PROMOTION_CONFIDENCE_STEP]
+            [promotableFactIds]
           );
           // AgentPoolLike's query result types `rows` only; rowCount is
           // the pg driver field the real pool always returns (cast, not
@@ -427,12 +512,15 @@ export async function runPromotePass(params: {
       );
       promotedFacts += Number(updated);
     }
+  }
 
-    // (b) Lesson promotion — ONLY behind maintenance.promoteLessons
-    // (default false; the review directive). Deduped by normalized text:
-    // merge into the existing lesson by weight (reinforced_at) instead
-    // of inserting a near-duplicate (TC-430-108).
-    if (!promoteLessons) continue;
+  // (b) Lesson promotion — ONLY behind maintenance.promoteLessons
+  // (default false; the review directive), and NEVER touching lesson
+  // confidence either (rule 1: pass 4 changes confidence nowhere).
+  // Deduped by normalized text: merge into the existing lesson by
+  // weight (reinforced_at) instead of a near-duplicate (TC-430-108).
+  if (promoteLessons) {
+  for (const reflection of qualifying) {
     const lesson = lessonTextForTheme(
       reflection.theme,
       reflection.keywords,
@@ -442,12 +530,11 @@ export async function runPromotePass(params: {
     const existing = lessons.find((l) => l.normalized === normalized);
     if (existing) {
       await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
+        // Weight = reinforced_at ONLY: pass 4 never changes confidence
+        // anywhere (rule 1 of the contradiction-neutrality adjustment).
         await pool.query(
-          `UPDATE lessons SET
-             reinforced_at = NOW(),
-             confidence = LEAST(1.0, confidence + $2::double precision)
-           WHERE id = $1`,
-          [existing.id, PROMOTION_CONFIDENCE_STEP]
+          `UPDATE lessons SET reinforced_at = NOW() WHERE id = $1`,
+          [existing.id]
         );
       });
       mergedLessons++;
@@ -468,5 +555,6 @@ export async function runPromotePass(params: {
     createdLessons++;
     lessons.push({ id: -1, lesson, normalized });
   }
-  return `promoted ${promotedFacts} fact-metadata, lessons created ${createdLessons} merged ${mergedLessons}`;
+  }
+  return `promoted ${promotedFacts} fact-metadata (neutral ${contradictedSkipped} contradicted), lessons created ${createdLessons} merged ${mergedLessons}`;
 }

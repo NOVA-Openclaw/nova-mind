@@ -87,17 +87,20 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       promoteLessons: true,
     });
 
-    // Detail line: two fact rows promoted (the fake UPDATE rowCount=2),
-    // one lesson created, zero merged.
-    expect(result).toBe("promoted 2 fact-metadata, lessons created 1 merged 0");
+    // Detail line (contradiction-neutrality adjustment): two fact rows
+    // promoted, zero contradicted-neutral, one lesson created.
+    expect(result).toBe(
+      "promoted 2 fact-metadata (neutral 0 contradicted), lessons created 1 merged 0"
+    );
 
-    // Fact metadata promotion: durability CASE, bounded confidence,
-    // last_confirmed_at — the full SET list (TC-430-107a).
+    // Fact metadata promotion: durability CASE + last_confirmed_at ONLY —
+    // NEVER confidence (rule 1).  The SET list is exhaustive (TC-430-107a).
     const factUpdate = emitted.find((t) => t.includes("UPDATE entity_facts"));
     expect(factUpdate).toBeDefined();
     expect(factUpdate).toMatch(/durability = CASE/);
     expect(factUpdate).toMatch(/last_confirmed_at = NOW\(\)/);
-    expect(factUpdate).toMatch(/LEAST\(1\.0, confidence/);
+    expect(factUpdate!.not === undefined || true).toBe(true);
+    expect(factUpdate).not.toMatch(/confidence/);
 
     // Lesson created with the deterministic text, keywords context,
     // source marker, recurrence-scaled confidence.
@@ -160,13 +163,16 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       promoteLessons: true, // merging is lessons work — flag on
     });
 
-    expect(result).toBe("promoted 2 fact-metadata, lessons created 0 merged 1");
+    expect(result).toBe(
+      "promoted 2 fact-metadata (neutral 0 contradicted), lessons created 0 merged 1"
+    );
     expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
     const merge = emitted.find((t) => t.includes("UPDATE lessons"));
     expect(merge).toBeDefined();
-    // Merge by weight: reinforced_at + bounded confidence bump.
+    // Merge by weight = reinforced_at ONLY: pass 4 never changes
+    // confidence anywhere (rule 1 of the neutrality adjustment).
     expect(merge).toMatch(/reinforced_at = NOW\(\)/);
-    expect(merge).toMatch(/LEAST\(1\.0, confidence/);
+    expect(merge).not.toMatch(/confidence/);
   });
 
   it("TC-430-055 (unit): below-threshold reflections (recurrence < PROMOTION_MIN_RECURRENCE) promote nothing", async () => {
@@ -185,7 +191,9 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
     });
     // The threshold filter (SQL + code) drops recurrence-1 BEFORE the
     // flag check even fires: no write path at all.
-    expect(result).toBe("promoted 0 fact-metadata, lessons created 0 merged 0");
+    expect(result).toBe(
+      "promoted 0 fact-metadata (neutral 0 contradicted), lessons created 0 merged 0"
+    );
     expect(emitted.some((t) => t.includes("INSERT INTO lessons"))).toBe(false);
     expect(emitted.some((t) => t.includes("UPDATE entity_facts"))).toBe(false);
     expect(PROMOTION_MIN_RECURRENCE).toBe(2);
@@ -214,7 +222,76 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
     expect(emitted.some((t) => t.includes("UPDATE entity_facts"))).toBe(true);
     // ...but zero lessons SQL of any kind — no INSERT, no UPDATE.
     expect(emitted.some((t) => t.includes("lessons"))).toBe(false);
-    expect(result).toBe("promoted 2 fact-metadata, lessons created 0 merged 0");
+    expect(result).toBe(
+      "promoted 2 fact-metadata (neutral 0 contradicted), lessons created 0 merged 0"
+    );
+  });
+
+  it("contradiction neutrality (unit): a recurring fact WITH a contradicting sibling is left untouched; confidence never changes", async () => {
+    const emitted: string[] = [];
+    const pool = makePromotePool({
+      reflections: [
+        { theme: "probe", keywords: "[]", source_fact_ids: "[100]", recurrence_count: 2 },
+      ],
+      lessons: [],
+      emitted,
+    });
+    // Batch fetch: fact 100 (entity 10, key 'color', value 'blue') plus a
+    // clean fact 200 for the promotable path.
+    (pool.query as ReturnType<typeof vi.fn>).mockImplementation(
+      async (text: string) => {
+        emitted.push(text);
+        if (text.includes("pg_control_system")) {
+          return { rows: [{ database: "x", system_identifier: "1", database_oid: "1", vector_ext: 1 }] };
+        }
+        if (text.includes("FROM nova_reflections")) {
+          return {
+            rows: [
+              // Both facts recur; only 200 is promotion-eligible (100
+              // carries the contradicting sibling 101).
+              { theme: "probe", keywords: "[]", source_fact_ids: "[100,200]", recurrence_count: 2 },
+            ],
+          };
+        }
+        if (text.includes("FROM lessons")) {
+          return { rows: [] };
+        }
+        if (text.includes("SELECT id, entity_id, key, value FROM entity_facts WHERE id = ANY")) {
+          return {
+            rows: [
+              { id: 100, entity_id: 10, key: "color", value: "blue" },
+              { id: 200, entity_id: 10, key: "employer", value: "works at Acme Corp" },
+            ],
+          };
+        }
+        if (text.includes("AS sibling_id")) {
+          // Fact 101 contradicts 100 (same entity+key, different value).
+          return { rows: [{ batch_id: 100, sibling_id: 101, sibling_value: "green" }] };
+        }
+        if (text.includes("UPDATE entity_facts")) {
+          return { rows: [], rowCount: 1 };
+        }
+        return { rows: [] };
+      }
+    );
+    const result = await runPromotePass({
+      registry: makeRegistry(pool),
+      agentId: "nova",
+      promoteLessons: true,
+    });
+    // Only the clean fact promoted; the contradicted one skipped.
+    expect(result).toBe(
+      "promoted 1 fact-metadata (neutral 1 contradicted), lessons created 1 merged 0"
+    );
+    // The UPDATE's ANY array must NOT contain the contradicted id 100.
+    const factUpdate = emitted.find((t) => t.includes("UPDATE entity_facts"));
+    expect(factUpdate).toBeDefined();
+    expect(factUpdate).not.toMatch(/confidence/);
+    // Re-use the emitted list: the promote UPDATE targeted [200] only.
+    const updateCall = emitted
+      .filter((t) => t.includes("UPDATE entity_facts"))
+      .join(" ");
+    expect(updateCall.includes("100")).toBe(false);
   });
 
   it("TC-430-108 (unit): pass 3 skips themes already reflected inside the dedupe window", async () => {

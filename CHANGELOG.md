@@ -1,5 +1,26 @@
 # Changelog
 
+### nova-mind-memory: pass-4 contradiction neutrality — confidence never changes; contradicted facts stay byte-identical (review adjustment 2, nova-mind#430)
+
+The fact-judgement directive: both sides of a contradiction persist and
+"both degrade equally; no mechanism to artificially suppress one side".
+Pass 4 previously bumped confidence (+0.05) and durability on recurring
+facts — tilting testimony toward whichever side happened to recur.
+
+- Rule 1: pass 4 NEVER changes confidence — on entity_facts (SET list is
+  now durability CASE + last_confirmed_at only) and on lessons merges
+  (weight = reinforced_at only).
+- Rule 2: durability/last_confirmed_at promotions apply ONLY to facts
+  with NO contradicting sibling (same entity + key, different value,
+  pass 2's strict JS normalization).  A fact WITH a contradicting
+  sibling is left byte-identical, and so is the sibling — both ids go
+  into the neutral set before any UPDATE.
+- Detail line now reports `neutral N contradicted`.
+- Live test: blue recurs, green is its sibling — both rows byte-identical
+  across every metadata column after a promote run; a clean recurring
+  fact still promotes (durability -> long_term, last_confirmed_at), with
+  confidence unchanged at the seeded value.
+
 ### nova-mind-memory: pass-4 lesson creation is OPT-IN — maintenance.promoteLessons, default false (review adjustment 1, nova-mind#430)
 
 Pass 3 is a deterministic keyword-co-occurrence v1; its themes

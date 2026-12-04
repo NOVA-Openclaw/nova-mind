@@ -209,8 +209,10 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       const rows = themed.rows ?? [];
       for (const row of rows) {
         expect(String(row.durability)).toBe("long_term");
-        // +step bounded (0.5 -> 0.55), never above 1.0.
-        expect(Number(row.confidence)).toBeCloseTo(0.55, 4);
+        // Contradiction-neutrality rule 1: pass 4 NEVER changes
+        // confidence — the seeded 0.5 stays 0.5 (disclosed assertion
+        // edit; v1 briefly bumped to 0.55).
+        expect(Number(row.confidence)).toBeCloseTo(0.5, 4);
         expect(row.confirmed).toBe(true);
       }
       // The contradicting pair ALSO gets metadata promotion (it is a
@@ -433,6 +435,51 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       const row = (lesson.rows ?? [])[0] as Record<string, unknown> | undefined;
       expect(row?.reinforced).toBe(true);
       expect(Number(row?.confidence ?? 0)).toBeLessThanOrEqual(1.0);
+    },
+    60_000
+  );
+
+  it(
+    "contradiction neutrality (live): a recurring fact WITH a contradicting sibling stays byte-identical; so does the sibling",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      // Make ONE side of the seeded blue/green contradiction recur: a
+      // reflection whose source is the blue fact alone.  Runs LAST so
+      // its extra qualifying reflection cannot disturb the earlier
+      // cycle-count tests.
+      const blue = await pool.query(
+        `SELECT id FROM entity_facts WHERE entity_id = 42 AND key = 'favorite_color' AND value = 'blue' LIMIT 1`
+      );
+      const blueId = Number(blue.rows?.[0]?.id);
+      expect(Number.isFinite(blueId)).toBe(true);
+      await pool.query(
+        `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords, reflection, source_fact_ids, recurrence_count, cycle_id)
+         VALUES ('nova', 'agent-wide', 'color', '[]'::jsonb, $1, $2::jsonb, 2, 'cycle-contrast')`,
+        [`Recurring theme "color" probe.`, JSON.stringify([blueId])]
+      );
+      // Byte-identical witness: BOTH contradicting rows, every column.
+      const snap = () =>
+        pool
+          .query(
+            `SELECT id, entity_id, key, value, confidence, learned_at, updated_at, visibility,
+                    privacy_scope, visibility_reason, last_confirmed_at, decay_rate,
+                    source_channel_transcript_id, source_channel_session_id,
+                    extraction_count, expires, durability, category,
+                    assertion_intent, mutability_class
+             FROM entity_facts WHERE entity_id = 42 AND key = 'favorite_color' ORDER BY id`
+          )
+          .then((r) => JSON.stringify(r.rows ?? []));
+      const before = await snap();
+
+      // Flag off (default) keeps lessons out of this test entirely.
+      const detail = await runPromotePass({ registry, agentId: "nova" });
+      // The blue side was skipped as contradicted (its sibling green).
+      expect(detail).toMatch(/neutral 1 contradicted/);
+      // BOTH sides byte-identical in EVERY metadata column: neither
+      // durability, nor confirmation, nor confidence moved.
+      const after = await snap();
+      expect(after).toBe(before);
     },
     60_000
   );

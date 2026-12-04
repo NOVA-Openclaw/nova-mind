@@ -131,6 +131,8 @@ function classifyConnectionError(err: { code?: string }): string {
 
 export class AgentDbRegistry {
   private readonly entries = new Map<string, AgentEntry>();
+  /** agentId -> in-flight probe promise; concurrent callers AWAIT it. */
+  private readonly inflightOpens = new Map<string, Promise<AgentEntry>>();
   /** identity -> agentId that claimed it first. */
   private readonly identityClaims = new Map<string, string>();
   private readonly config: Pick<NormalizedPluginConfig, "agentDatabases" | "databaseDefaults">;
@@ -163,21 +165,39 @@ export class AgentDbRegistry {
    * Get or create the registry entry for an agent, probing on first open.
    * NEVER throws for connection/collision problems — the entry's status
    * carries them, so the gateway always finishes booting (TC-430-080/086).
+   *
+   * WHY the in-flight map: the C4b concurrency probe showed that early
+   * callers receiving a still-PENDING entry (pool not yet assigned by the
+   * probe) could transiently fail a search with a "no_pool" denial.
+   * Concurrent callers now AWAIT the same probe promise instead of
+   * observing its intermediate state; settled entries return as before.
    */
   async openForAgent(agentId: string): Promise<AgentEntry> {
-    const existing = this.entries.get(agentId);
-    if (existing) return existing;
+    const inflight = this.inflightOpens.get(agentId);
+    if (inflight) return inflight;
 
-    const entry: AgentEntry = {
-      agentId,
-      database: this.databaseNameFor(agentId),
-      pool: null,
-      identity: null,
-      status: "pending",
-    };
-    this.entries.set(agentId, entry);
-    await this.probe(entry);
-    return entry;
+    let entry = this.entries.get(agentId);
+    if (!entry) {
+      entry = {
+        agentId,
+        database: this.databaseNameFor(agentId),
+        pool: null,
+        identity: null,
+        status: "pending",
+      };
+      this.entries.set(agentId, entry);
+    } else if (entry.status !== "pending") {
+      return entry;
+    }
+    // entry is pending (fresh, or left pending by a probe that could not
+    // finish): run the probe exactly once for all concurrent callers.
+    const opened = this.probe(entry).then(() => entry);
+    this.inflightOpens.set(agentId, opened);
+    try {
+      return await opened;
+    } finally {
+      this.inflightOpens.delete(agentId);
+    }
   }
 
   /**
@@ -340,5 +360,6 @@ export class AgentDbRegistry {
     }
     this.entries.clear();
     this.identityClaims.clear();
+    this.inflightOpens.clear();
   }
 }

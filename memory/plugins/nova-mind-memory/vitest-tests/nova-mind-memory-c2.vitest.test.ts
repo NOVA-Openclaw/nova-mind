@@ -107,9 +107,9 @@ function makeFakeApi(pluginConfig: Record<string, unknown> = {}): {
       captured.hooks[hook] = handler;
     },
     // C8 fixture plumbing: register() now registers the maintenance
-    // service and the /dreaming command. Captured, never invoked —
-    // these exist so register() completes (TC-430-125 exercises the
-    // service in the c8a suite directly).
+    // service and the /dreaming command.  Captured — and the C8-fix
+    // /dreaming test below INVOKES the captured command handler
+    // (that is the point of the fix).
     registerService: (service: unknown) => {
       captured.services.push(service);
     },
@@ -226,6 +226,52 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
     expect(typeof capability.providerRuntime.open).toBe("function");
     expect(typeof capability.promptBuilder).toBe("function");
     expect(typeof capability.providerFlushPlanResolver).toBe("function");
+  });
+
+  // ── C8 fix loop item 2 (the LOW finding): flint could not find
+  //    /dreaming actually registered.  This drives the REAL register()
+  //    and INVOKES the captured command handler end-to-end. ──
+  it("C8 fix item 2: register() wires the real /dreaming command — status/on/off drive the live handler", async () => {
+    const { api, captured } = makeFakeApi();
+    register(api);
+
+    // The command is REGISTERED by register() itself — not just
+    // referenced by test fixtures (flint's finding).
+    expect(captured.commands.length).toBe(1);
+    const cmd = captured.commands[0] as {
+      name: string;
+      description: string;
+      acceptsArgs: boolean;
+      exposeSenderIsOwner: boolean;
+      handler: (ctx: { args?: string; senderIsOwner?: boolean }) => Promise<{ text: string }>;
+    };
+    expect(cmd.name).toBe("dreaming");
+    expect(cmd.acceptsArgs).toBe(true);
+    expect(cmd.exposeSenderIsOwner).toBe(true);
+
+    // Drive the REAL handler: status reports the default (enabled).
+    const status = await cmd.handler({ args: "status", senderIsOwner: true });
+    expect(status.text).toMatch(/nova-mind-memory maintenance: enabled/);
+    expect(status.text).toMatch(/last cycle never/);
+
+    // Owner off → disabled, and the follow-up status agrees.
+    const off = await cmd.handler({ args: "off", senderIsOwner: true });
+    expect(off.text).toMatch(/Maintenance disabled\./);
+    const statusOff = await cmd.handler({ args: "status", senderIsOwner: true });
+    expect(statusOff.text).toMatch(/nova-mind-memory maintenance: disabled/);
+
+    // Non-owner toggle → rejected, state unchanged (dreaming-command
+    // owner gating, memory-core dreaming-command.ts:63-68).
+    const nonOwner = await cmd.handler({ args: "on", senderIsOwner: false });
+    expect(nonOwner.text).toMatch(/requires owner status/);
+    const statusStillOff = await cmd.handler({ args: "", senderIsOwner: true });
+    expect(statusStillOff.text).toMatch(/nova-mind-memory maintenance: disabled/);
+
+    // Owner on → re-enabled.
+    const on = await cmd.handler({ args: "on", senderIsOwner: true });
+    expect(on.text).toMatch(/Maintenance enabled\./);
+    const statusOn = await cmd.handler({ args: "status", senderIsOwner: true });
+    expect(statusOn.text).toMatch(/nova-mind-memory maintenance: enabled/);
   });
 
   it("TC-430-004: publicArtifacts.listArtifacts resolves to [] and the flush resolver returns null (C10 skip)", async () => {

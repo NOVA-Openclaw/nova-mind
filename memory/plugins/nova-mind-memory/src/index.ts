@@ -274,7 +274,47 @@ export default function register(api: PluginApi): void {
   });
 
   // ── /dreaming status|on|off (memory-core's command surface:
-  //    index.ts:419-431 + dreaming-command.ts:50-100). ──
+  //    index.ts:419-431 + dreaming-command.ts:50-100): reports and
+  //    controls THIS plugin's maintenance.  C8 fix loop item 2: the
+  //    handler logic existed but the api.registerCommand() call was
+  //    never made — now wired. ──
+  api.registerCommand({
+    name: "dreaming",
+    description: "Report or toggle nova-mind-memory's maintenance sweep.",
+    acceptsArgs: true,
+    exposeSenderIsOwner: true,
+    handler: async (ctx) => {
+      const state = getMaintenanceState(registry);
+      const args = (ctx.args ?? "").trim();
+      const first = args.split(/\s+/)[0]?.toLowerCase() ?? "";
+      const statusLine =
+        `nova-mind-memory maintenance: ${state.enabled ? "enabled" : "disabled"}, ` +
+        `last cycle ${state.lastCycleAt ? new Date(state.lastCycleAt).toISOString() : "never"}, ` +
+        `declaration ${MAINTENANCE_DECLARATION_KEY}`;
+      if (!first || first === "help" || first === "status") {
+        return { text: statusLine };
+      }
+      if (first === "on" || first === "off") {
+        // Owner gating mirrors dreaming-command.ts:63-68.
+        if (ctx.senderIsOwner !== true) {
+          return { text: "/dreaming on|off requires owner status." };
+        }
+        state.enabled = first === "on";
+        // Persist the toggle so the flag survives gateway restarts
+        // (review item 2).  Best-effort.
+        try {
+          await persistMaintenanceState({ registry, agentId: "main" });
+        } catch {
+          /* commands never throw */
+        }
+        return {
+          text: `Maintenance ${state.enabled ? "enabled" : "disabled"}. ${statusLine}`,
+        };
+      }
+      return { text: `Usage: /dreaming status|on|off. ${statusLine}` };
+    },
+  });
+
   // ── Load the durable maintenance state per configured agent (review
   //    item 2): /dreaming's last-cycle time and pass history survive the
   //    daily gateway restarts.  Fire-and-forget — a missing table or an

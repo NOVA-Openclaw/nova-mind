@@ -1,5 +1,37 @@
 # Changelog
 
+### nova-mind-memory: live intent verification + provably-harmless import (nova-mind#430, SE #1509 C7b)
+
+#### Harmlessness hardening (own commit 3e23035)
+- The import's read of memory-core's LIVE gateway SQLite store is now
+  provably harmless: readOnly OPEN MODE (cannot create a missing file —
+  the open itself throws; cannot write — "attempt to write a readonly
+  database"), 250ms busy timeout (a locked store warns and skips until
+  the next boot; no retry loops; startup never blocked), exactly one
+  SELECT with no explicit transaction, handle closed in a finally block.
+  Verified by three new tests on FIXTURE stores only: write-through
+  fails, a BEGIN EXCLUSIVE-locked store (derivation note: rollback-journal
+  RESERVED still admits readers — only EXCLUSIVE blocks them) leads to
+  prompt warn-and-skip, and a missing store never creates a file.
+
+#### Live coverage (migration 091 via psql exactly as the installer does,
+throwaway nova_mind_430_c7_* DBs, guardrails as C3b)
+- TC-430-044/047: create persists into the REAL nova_intents table with
+  memory-core defaults; separate-connection readback confirms the row.
+- TC-430-048: per-agent isolation live — newhart's intent never appears
+  in nova's table (registry listing AND direct SQL cross-check).
+- cancel: terminal transitions persist in the real table.
+- TC-430-046 (live): fixture store in the canonical format — boot 1
+  imports mc-1 and skips the source-cancelled mc-2; boot 2 is a verified
+  no-op; staggered mc-3 imports on boot 3 with zero duplicates; the
+  source store is verified UNTOUCHED afterward (read-only mode proof at
+  the data level).
+- TC-430-132/136 (live): imported intents fire on eligible turns in the
+  exact injection format, the fire lands in the real table, and the
+  AAA-scoped intent never fires for the BBB turn.
+- TC-430-133/134 (live): cron turns never fire; cooldown + maxFires=1
+  exhaustion persists (fire_count, status='fired') in the real table.
+
 ### nova-mind-memory: intent tool, firing, every-boot import (nova-mind#430, SE #1509 C7a)
 
 #### Preceding named commit

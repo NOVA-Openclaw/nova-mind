@@ -92,6 +92,22 @@ echo "Verifying installation..."
 FUNCTIONS=$(psql -d "$DB_NAME" -t -c "SELECT COUNT(*) FROM pg_proc WHERE proname LIKE '%bootstrap%'")
 echo "✅ Database functions: $FUNCTIONS found"
 
+# Postflight rank-collision validation (nova-mind#850 drop-order rework):
+# the per-table unique indexes cannot see across the federation boundary
+# (local base vs shared_memory base via the shared_bootstrap_context
+# foreign table), so the assembled set is validated here on every install.
+# The function arrives with migration 068; before that, say so and continue.
+if psql -d "$DB_NAME" -t -c "SELECT 1 FROM pg_proc WHERE proname = 'bootstrap_assert_no_rank_conflicts'" | grep -q 1; then
+    if psql -d "$DB_NAME" -v ON_ERROR_STOP=1 -c "SELECT bootstrap_assert_no_rank_conflicts()" >/dev/null 2>&1; then
+        echo "✅ Rank collision check passed (no local-vs-federated rank ties)"
+    else
+        echo "❌ Rank collision check FAILED: local rows share ranks with federated rows — renumber with bootstrap_set_rank() and re-run install"
+        exit 1
+    fi
+else
+    echo "⚠️  bootstrap_assert_no_rank_conflicts() not installed yet (run cognition/migrations/068_bootstrap_priority_rank.sql) — skipping rank collision check"
+fi
+
 if [ -f "$HOOK_DIR/handler.ts" ] && [ -f "$HOOK_DIR/HOOK.md" ]; then
     echo "✅ Hook files verified"
 else

@@ -1,5 +1,151 @@
 # Changelog
 
+### Batch: focus-bootstrap-850 (Issue #850, #852, #767, #795, #854 — v3 final, SE #1572 step 5 GO)
+
+SE Run #1572. Focus subagents are same-agent subagent spawns whose domain
+assignment rides the spawn label (`Focus[<domain>, ...]`). This batch now
+implements the FINAL v3 design (test-design-v3.md).
+
+#### Added (drop-order rework, I)ruid 06:45Z)
+- **`agent_bootstrap_context.priority_rank`** (migration
+  `cognition/migrations/068_bootstrap_priority_rank.sql`, synced into
+  `database/schema.sql`): one unique load/drop rank per record per database
+  (partial unique index per backing table), placeholder rank rows for the
+  hook-generated items (GENERATED_DOMAIN_LIST / GENERATED_WORKFLOWS /
+  GENERATED_SCOPE), the widened context_type CHECK ('GENERATED'), the union
+  view re-created with the rank column, and `bootstrap_set_rank(id, rank)`
+  which moves/inserts a record and renumbers the shifted rows within the
+  gaps. `get_agent_bootstrap` / `get_agent_focus_bootstrap` also return
+  `priority_rank` and `id` (same row SELECTION). The hook now sorts purely
+  by rank (NULL last by id, with a warning) and drops from the END — whole
+  records only, one log line per drop — replacing the strict-tail-by-tier
+  logic. Seed proposal: `sql/seed-priority-ranks.sql` (tier bands, steps of
+  10, 90-gap between bands; NOT auto-applied).
+- FOCUS_SPAWNING seed wording: 'one or more domains'.
+
+#### Gem step-6 QA follow-ups (69/69 passed, re-run cold)
+- Migration route guards: 069 refuses any database that is not shared_memory
+  (test/scratch/rehearsal names exempted for fixtures); 068 refuses
+  shared_memory outright. Both proven: 069 on a neutral-named scratch DB
+  aborts before any DDL.
+- Postflight wiring: bootstrap_assert_no_rank_conflicts() now runs in the
+  hook's install.sh verification on every install (fails the install on a
+  collision; informational before migration 068 exists).
+- FOCUS_SPAWNING seed wording: 'one or more domains'; 'domain list'
+  everywhere (hook-generated record heading included).
+- New tests: TC-850-DOMAIN-12 (bracket spacing), TC-850-MEM-02 (hook half
+  in nova-mind; the OpenClaw-side filterRootMemoryBootstrapFiles unit lives
+  in nova-openclaw#269).
+- tests/build_focus_fdw_scratch.sh: REAL-FDW rehearsal (shared-scratch base
+  + 069, peer-scratch FDW server/mapping/foreign tables + local base/view +
+  068, assertions A1..A5). BLOCKED pre-deploy on superuser: CREATE EXTENSION
+  postgres_fdw requires a superuser role (statement printed by the script,
+  routed to Graybeard per instruction — not worked around).
+
+#### Topology correction (I)ruid msg 1578665492359422013)
+- priority_rank sits on BOTH BASE tables: shared_memory.agent_bootstrap_context
+  (new migration 069, run FIRST, with its own unique index + the widened
+  shared context_type CHECK + the shared GENERATED placeholder rows) and each
+  peer's agent_bootstrap_context_local (068). 068 refreshes the peer's
+  shared_bootstrap_context FOREIGN TABLE definition instead of altering a
+  shared base (no index can be created on a foreign table — the earlier 068
+  draft would have failed on deploy), recreates the view carrying
+  priority_rank plus a side column (shared GENERATED placeholders exposed),
+  and adds side to both SQL functions' output.
+- Deterministic tie order corrected: rank, then shared-before-local, then id
+  (was: by path). bootstrap_assert_no_rank_conflicts() validates cross-table
+  collisions (per-table unique indexes cannot see across the federation
+  boundary); the hook warns per tie. Placeholders (GENERATED_DOMAIN_LIST /
+  GENERATED_WORKFLOWS / GENERATED_SCOPE) moved to shared_memory — they are
+  shared. The seed covers both tables, still proposal-only; Newhart performs
+  the real ranking pass after deploy (plus the >6000-char record splits).
+
+#### Changed (v3.1, test-design-v3.md §7)
+- Case IDs renamed to the authoritative TC-850-RANK-01..08 (they supersede
+  TIER-01..03 and the drop-order parts of BUDGET-01/03/04; budget math
+  unchanged). bootstrap_set_rank reworked to a MINIMAL shift (RANK-07): a
+  free target rank shifts nothing; an occupied target shifts only the
+  contiguous occupied run — never a full-table renumber. New
+  bootstrap_assert_no_rank_conflicts() assembled-set guard (RANK-06): the
+  per-table unique indexes cannot see across the federation boundary, so
+  the guard is the rejection point for federated-vs-peer rank collisions;
+  the hook also detects delivery-time ties and orders deterministically
+  (by path) with a loud warning. RANK-05: focus subsets keep their GLOBAL
+  rank order with gaps — never re-densified.
+
+#### Added (v3 update)
+- **Tier order + model-aware budget in the hook** (nova-mind#767/#795/#854):
+  every session's records load in tier order (AGENT, UNIVERSAL, GLOBAL,
+  generated domain list, DOMAIN, WORKFLOW, SCOPE) and drop from the tail
+  when over budget — whole records only, never a mid-record cut, one log
+  line per drop. Budget = min(OpenClaw caps read from the gateway config,
+  20% of the primary model's context_window × CHARS_PER_TOKEN=4,
+  configurable via BOOTSTRAP_CHARS_PER_TOKEN). The window is read ONLY
+  from the agent's own DB's `ai_models` (never shared_memory directly,
+  never the registry file); missing view/row/NULL degrades to a caps-only
+  budget with a warning. Uses the model/modelProvider fields from
+  nova-openclaw#269.
+- **New label rule (same-agent detection dropped)**: any subagent session
+  with a Focus label is a focus of the agent it runs as; any subagent
+  without a label (or a failed label read) gets that agent's own selection
+  minus HEARTBEAT, no scope clause. No path ever gives a subagent HEARTBEAT
+  (hook-side defensive drop included). Label parsing: first `Focus[...]`
+  occurrence only, case-insensitive, whitespace-tolerant, `Focus[]` = no
+  label; labeled domains canonicalized against the live domain list
+  (case- and separator-insensitive).
+- **Discovery**: editable GLOBAL record `FOCUS_SPAWNING`
+  (`sql/seed-focus-spawning.sql`, seed for NOVA's review — references
+  `recommended_model_for_domain`) plus a generated LIVE domain list
+  (`db:GENERATED/DOMAIN_INDEX.md`, fresh per bootstrap) delivered to
+  main/peer sessions and labeled focus threads; unlabeled subagents get
+  neither.
+- **TC-850-DELIVER-05 canary**
+  (`scripts/check-subagent-bootstrap-canary.sh`): staging postflight that
+  spawns a real canary subagent and asserts a known `db:` record arrived
+  post-filter.
+
+#### Added (earlier in this run)
+- **`get_agent_focus_bootstrap(agent, domains)`** sibling function
+  (`cognition/migrations/067_focus_bootstrap.sql`, synced into
+  `database/schema.sql`). Additive only — `get_agent_bootstrap()` is
+  untouched, so non-subagent sessions keep the same row SET.
+- **Focus handling in the bootstrap hook**
+  (`cognition/focus/bootstrap-context/hook/handler.ts`): subagent sessions
+  resolve their label from `event.context.sessionLabel`
+  (nova-openclaw#268) with a try/catch-guarded session-entry fallback; and
+  every file returned for a subagent session is named `AGENTS.md` (distinct
+  `db:` paths) — fixing the nova-mind#852 delivery bug where OpenClaw's
+  post-hook AGENTS.md-only allowlist silently dropped **all** db-sourced
+  bootstrap content for **every** subagent session.
+- **Tests**: `tests/test_focus_bootstrap.py` (SQL-level DOMAIN/SNAP/SIZE/
+  SCOPE/DISCOVERY/PEER-SHAPE/BUDGET-06 cases against the ephemeral scratch
+  DBs built by `tests/build_focus_scratch_db.sh`, now including a
+  peer-shaped DB owned by a different role), extended
+  `cognition/focus/bootstrap-context/hook/handler.test.ts` (36 passing:
+  TIER-01..04, BUDGET-01..05, DISCOVER-01..05, DOMAIN-04..12, SNAP hook
+  halves, DELIVER, FALLBACK-01..06). Staging-required cases (RESTART-01,
+  MEM-02-LIVE, SIZE-03, DELIVER-05 live run, BUDGET-07 cross-check) are
+  enumerated for the staging step.
+
+#### Removed
+- Same-agent (spawnedBy) detection from the hook — a labeled subagent is a
+  focus of the agent it runs as; an unlabeled subagent gets the no-label
+default. Resolves the v3 FALLBACK-06 contradiction: a failed label read can
+never route a subagent to the named-agent path.
+
+#### Not deployed
+The installed hook at `~/.openclaw/hooks/db-bootstrap-context` remains
+untouched; no production DB rows or functions were written (the focus
+function and FOCUS_SPAWNING seed exist only in the ephemeral scratch DBs
+until deploy).
+
+### Batch: focus-bootstrap-850 (earlier history, superseded by v3 above)
+
+The first iteration of this batch shipped the SQL sibling function and the
+AGENTS.md delivery fix under the v2 design (same-agent detection,
+byte-identical SNAP framing, caps-only sizing). See git history for its
+details; everything above reflects the final v3 design.
+
 ### Batch: d100-weights-803 (Issue #803)
 
 SE Run #1481. Adds per-slot weights to the D100 motivation table and rewrites

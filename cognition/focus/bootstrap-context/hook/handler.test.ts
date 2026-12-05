@@ -543,7 +543,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     return importFreshHandler(tag);
   }
 
-  it("TC-850-RANK-01: rows load in ascending rank order regardless of input order; no ties", async () => {
+  it("TC-850-RANK-05a: rows load in ascending rank order regardless of input order", async () => {
     const { assembleRankedBootstrap } = await importAssembler("rank-01");
     const files = [
       { path: "db:SCOPE/FOCUS_SCOPE.md", content: "s", priorityRank: 710 },
@@ -612,7 +612,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     }
   });
 
-  it("TC-850-RANK-04: a focus set with gaps (10, 15, 20) is preserved verbatim — no renumbering, no tie-breaking", async () => {
+  it("TC-850-RANK-05b: gaps (10, 15, 20) are preserved verbatim — the subset is never re-densified", async () => {
     const { assembleRankedBootstrap } = await importAssembler("rank-04");
     const sized = assembleRankedBootstrap({
       files: [
@@ -630,7 +630,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     assert.deepStrictEqual(sized.files.map((f) => f.priorityRank), [10, 15, 20]);
   });
 
-  it("TC-850-RANK-05: generated placeholders hold ranks end to end (domain list, workflows anchored, scope)", async () => {
+  it("TC-850-RANK-04a: generated placeholders hold ranks end to end (domain list, workflows anchored, scope)", async () => {
     const mod = await importAssembler("rank-05");
     const placeholderRanks = {
       GENERATED_DOMAIN_LIST: 410,
@@ -662,7 +662,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     );
   });
 
-  it("TC-850-RANK-06 (hook half): missing placeholder anchors degrade to NULL (load last) with warnings", async () => {
+  it("TC-850-RANK-04b: missing placeholder anchors degrade to NULL (load last) with warnings", async () => {
     const mod = await importAssembler("rank-06");
     const warnings: string[] = [];
     const originalWarn = console.warn;
@@ -683,7 +683,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     }
   });
 
-  it("TC-850-RANK-03b (kept): an over-per-file-cap record drops whole and the walk continues", async () => {
+  it("TC-850-RANK-03b: an over-per-file-cap record drops whole and the walk continues", async () => {
     const { assembleRankedBootstrap } = await importAssembler("rank-03b");
     const sized = assembleRankedBootstrap({
       files: [
@@ -699,7 +699,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     ]);
   });
 
-  it("TC-850-RANK-04b (kept): output stays strictly under both OpenClaw caps", async () => {
+  it("TC-850-BUDGET-06: output stays strictly under both OpenClaw caps", async () => {
     const { assembleRankedBootstrap } = await importAssembler("rank-04b");
     const files = Array.from({ length: 30 }, (_, i) => ({
       path: `db:GLOBAL/G${i}.md`,
@@ -784,6 +784,76 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     } finally {
       console.warn = originalWarn;
     }
+  });
+
+  it("TC-850-RANK-06 (hook half): a constructed federated-vs-peer rank tie is detected, warned, and ordered deterministically", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-06");
+    const sized = assembleRankedBootstrap({
+      // A peer's local row and a federated shared row land on the SAME rank
+      // (constructed collision): the per-table unique indexes accept both.
+      files: [
+        { path: "db:AGENT/LOCAL_ROW.md", content: "l", priorityRank: 950 },
+        { path: "db:GLOBAL/FEDERATED_ROW.md", content: "f", priorityRank: 950 },
+        { path: "db:AGENT/OTHER.md", content: "o", priorityRank: 10 },
+      ],
+      perFileCap: 20_000,
+      budgetTotal: 180_000,
+    });
+    // Both rows are delivered, deterministically ordered (ties break by path).
+    assert.deepStrictEqual(
+      sized.files.map((f) => f.path),
+      [
+        "db:AGENT/OTHER.md",
+        "db:AGENT/LOCAL_ROW.md",
+        "db:GLOBAL/FEDERATED_ROW.md",
+      ],
+    );
+    // And the tie is surfaced, not silent.
+    assert.deepStrictEqual(sized.rankTies, [
+      { rank: 950, paths: ["db:AGENT/LOCAL_ROW.md", "db:GLOBAL/FEDERATED_ROW.md"] },
+    ]);
+  });
+
+  it("TC-850-RANK-05c (end to end): a focus subset keeps global rank order with gaps, never re-densified", async () => {
+    const mod = await importAssembler("rank-05c");
+    const placeholderRanks = {
+      GENERATED_DOMAIN_LIST: 1090,
+      GENERATED_WORKFLOWS: 1300,
+      GENERATED_SCOPE: 1400,
+    };
+    // A focus subset: most of the full sequence's ranks are absent (other
+    // agents' rows, unlabeled domains); the delivered ranks keep their
+    // GLOBAL values with gaps.
+    const rows = [
+      { filename: "SOUL.md", content: "soul", source: "AGENT", priority_rank: 460, id: 21 },
+      { filename: "AUTONOMOUS.md", content: "u", source: "UNIVERSAL", priority_rank: 690, id: 40 },
+      { filename: "CHANNEL_FORMATTING.md", content: "g", source: "GLOBAL", priority_rank: 900, id: 60 },
+      { filename: "TESTING_STANDARDS.md", content: "qa", source: "DOMAIN:Quality Assurance", priority_rank: 1190, id: 80 },
+      // The real focus SQL emits FOCUS_SCOPE.md in focus mode; the fake pool
+      // mints its rank from the GENERATED_SCOPE anchor.
+      { filename: "FOCUS_SCOPE.md", content: "scope", source: "SCOPE", priority_rank: null, id: 90 },
+    ];
+    const { event } = await runHandler(
+      mod,
+      { rows, domains: ["Quality Assurance"], placeholderRanks },
+      { agentId: "nova", sessionKey: SUBAGENT_KEY, sessionLabel: "Focus[Quality Assurance]" },
+    );
+    const delivered = bootstrapFilesOf({ event, calls: [] });
+    assert.deepStrictEqual(
+      delivered.map((file) => file.path),
+      [
+        "db:AGENT/SOUL.md",          // 460
+        "db:UNIVERSAL/AUTONOMOUS.md", // 690
+        "db:GLOBAL/CHANNEL_FORMATTING.md", // 900
+        "db:GENERATED/DOMAIN_INDEX.md", // 1090 (placeholder)
+        "db:DOMAIN:Quality Assurance/TESTING_STANDARDS.md", // 1190
+        "db:SCOPE/FOCUS_SCOPE.md",   // 1400 (placeholder, SQL-side)
+      ],
+    );
+    // The subset's ranks are the GLOBAL ones — gaps intact, no 1..N compaction.
+    const ranks = delivered.map((file) => (file as { priorityRank?: number | null }).priorityRank);
+    assert.deepStrictEqual(ranks, [460, 690, 900, 1090, 1190, 1400]);
+    assert.ok(ranks.some((rank, i) => i === 0 || rank! > ranks[i - 1]!), "ranks ascend with gaps");
   });
 
   it("TC-850-BUDGET-05: a binding window shrinks the delivered total below the caps", async () => {

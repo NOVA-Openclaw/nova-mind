@@ -23,6 +23,19 @@ implements the FINAL v3 design (test-design-v3.md).
   10, 90-gap between bands; NOT auto-applied).
 - FOCUS_SPAWNING seed wording: 'one or more domains'.
 
+#### Changed (v3.1, test-design-v3.md §7)
+- Case IDs renamed to the authoritative TC-850-RANK-01..08 (they supersede
+  TIER-01..03 and the drop-order parts of BUDGET-01/03/04; budget math
+  unchanged). bootstrap_set_rank reworked to a MINIMAL shift (RANK-07): a
+  free target rank shifts nothing; an occupied target shifts only the
+  contiguous occupied run — never a full-table renumber. New
+  bootstrap_assert_no_rank_conflicts() assembled-set guard (RANK-06): the
+  per-table unique indexes cannot see across the federation boundary, so
+  the guard is the rejection point for federated-vs-peer rank collisions;
+  the hook also detects delivery-time ties and orders deterministically
+  (by path) with a loud warning. RANK-05: focus subsets keep their GLOBAL
+  rank order with gaps — never re-densified.
+
 #### Added (v3 update)
 - **Tier order + model-aware budget in the hook** (nova-mind#767/#795/#854):
   every session's records load in tier order (AGENT, UNIVERSAL, GLOBAL,

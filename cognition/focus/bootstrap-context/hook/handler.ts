@@ -571,6 +571,14 @@ export type SizedBootstrap = {
   windowChars: number | undefined;
   /** Count of NULL-rank records delivered (they load last, by id). */
   nullRanked: number;
+  /**
+   * Rank ties in the assembled set (RANK-06): local and federated rows can
+   * share a rank across the federation boundary — the per-table unique
+   * indexes cannot see it. Delivery stays deterministic (ties break by
+   * path), but every tie is surfaced here so the handler warns loudly
+   * instead of ordering silently nondeterministically.
+   */
+  rankTies: Array<{ rank: number; paths: string[] }>;
 };
 
 /** Sort key: rank ascending; NULL (unranked) rows load AFTER all ranked rows,
@@ -601,6 +609,26 @@ export function assembleRankedBootstrap(params: {
     const [bNull, bRank, bRow, bPath] = rankSortKey(b);
     return aNull - bNull || aRank - bRank || aRow - bRow || aPath.localeCompare(bPath);
   });
+  const rankTies: SizedBootstrap['rankTies'] = [];
+  {
+    const byRank = new Map<number, string[]>();
+    for (const file of ordered) {
+      if (file.priorityRank == null) {
+        continue;
+      }
+      const paths = byRank.get(file.priorityRank);
+      if (paths) {
+        paths.push(file.path);
+      } else {
+        byRank.set(file.priorityRank, [file.path]);
+      }
+    }
+    for (const [rank, paths] of byRank) {
+      if (paths.length > 1) {
+        rankTies.push({ rank, paths: [...paths].sort() });
+      }
+    }
+  }
   let used = 0;
   let overBudget = false;
   const files: BootstrapFile[] = [];
@@ -630,6 +658,7 @@ export function assembleRankedBootstrap(params: {
     dropped,
     windowChars: params.windowChars,
     nullRanked,
+    rankTies,
   };
 }
 
@@ -859,6 +888,11 @@ export default async function handler(event: Record<string, any>) {
   if (sized.nullRanked > 0) {
     console.warn(
       `[bootstrap-context] ${sized.nullRanked} unranked record(s) load last (rank NULL, ordered by id) — rank them with bootstrap_set_rank`,
+    );
+  }
+  for (const tie of sized.rankTies) {
+    console.warn(
+      `[bootstrap-context] rank tie at ${tie.rank} (${tie.paths.join(' vs ')}) — ordering deterministically by path; renumber local rows with bootstrap_set_rank and run bootstrap_assert_no_rank_conflicts()`,
     );
   }
   for (const drop of sized.dropped) {

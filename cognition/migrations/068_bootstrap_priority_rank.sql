@@ -146,10 +146,12 @@ UNION ALL
            FROM shared_bootstrap_context
           WHERE shared_bootstrap_context.context_type = 'DOMAIN'::text)));
 
--- 5. Helper: insert/move a record to a rank, renumbering the shifted rows so
---    ranks stay unique within the table. Moves within the gaps: an insert at
---    p_rank pushes every same-table row ranked >= p_rank (except the target)
---    up by one, in rank order, so the sequence stays dense and unique.
+-- 5. Helper: insert/move a record to a rank with a MINIMAL shift — only the
+--    contiguous occupied run starting at the target rank moves up by one
+--    (in reverse order so intermediate values never collide with the unique
+--    index); rows below the run and rows past the next gap are untouched.
+--    A free target rank (the normal case inside the seeded 10-gaps) shifts
+--    NOTHING. This is the RANK-07 contract: no full-table renumber.
 CREATE OR REPLACE FUNCTION bootstrap_set_rank(p_id integer, p_rank integer)
 RETURNS void
 LANGUAGE plpgsql
@@ -157,6 +159,8 @@ AS $$
 DECLARE
     v_table text;
     v_count integer;
+    r integer;
+    i integer;
 BEGIN
     IF p_rank IS NULL OR p_rank < 0 THEN
         RAISE EXCEPTION 'bootstrap_set_rank: rank must be a non-negative integer, got %', p_rank;
@@ -176,36 +180,93 @@ BEGIN
     END IF;
 
     IF v_table = 'local' THEN
-        -- Bump every other local row ranked >= p_rank up by one, in reverse
-        -- rank order so intermediate values never collide with the unique index.
-        FOR v_count IN
-            SELECT id FROM agent_bootstrap_context_local
-            WHERE priority_rank >= p_rank AND id <> p_id
-            ORDER BY priority_rank DESC, id DESC
+        -- Free target (ignoring the row itself): plain set, zero renumber.
+        IF NOT EXISTS (
+            SELECT 1 FROM agent_bootstrap_context_local
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        -- Find the first free rank at/after the target: the contiguous
+        -- occupied run is [p_rank .. r-1].
+        r := p_rank;
         LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM agent_bootstrap_context_local
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        -- Shift only that run up by one, highest first (unique-index safe).
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
             UPDATE agent_bootstrap_context_local
             SET priority_rank = priority_rank + 1
-            WHERE id = v_count;
+            WHERE priority_rank = i AND id <> p_id;
         END LOOP;
         UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
     ELSE
-        FOR v_count IN
-            SELECT id FROM shared_bootstrap_context
-            WHERE priority_rank >= p_rank AND id <> p_id
-            ORDER BY priority_rank DESC, id DESC
+        IF NOT EXISTS (
+            SELECT 1 FROM shared_bootstrap_context
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        r := p_rank;
         LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM shared_bootstrap_context
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
             UPDATE shared_bootstrap_context
             SET priority_rank = priority_rank + 1
-            WHERE id = v_count;
+            WHERE priority_rank = i AND id <> p_id;
         END LOOP;
         UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
     END IF;
 END;
 $$;
 
+-- 6. Assembled-set federation guard (RANK-06): a peer's local rows and the
+--    federated shared rows must never share one rank in the assembled set.
+--    The per-table unique indexes cannot see across the federation boundary,
+--    so this assertion is the rejection point. Peers run it after seeding
+--    (and after bootstrap_set_rank); it raises listing every collision.
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION bootstrap_assert_no_rank_conflicts() IS 'Raises when any local row shares a rank with a federated (shared) row — the per-table unique indexes cannot enforce the assembled set. Peers run this after seeding/moving ranks. See nova-mind#850 RANK-06.';
+
 COMMENT ON FUNCTION bootstrap_set_rank(integer, integer) IS 'Set one bootstrap record''s load/drop rank, renumbering same-table rows ranked >= the target (ascending shifts in reverse order) so ranks stay unique. NULL/negative ranks are rejected. The row must exist in agent_bootstrap_context_local or shared_bootstrap_context. See nova-mind#850 drop-order rework.';
 
--- 6. get_agent_bootstrap: same row SELECTION, plus priority_rank and id
+-- 7. get_agent_bootstrap: same row SELECTION, plus priority_rank and id
 --    (a changed RETURNS shape needs an explicit drop first; the hook is the
 --    only consumer).
 DROP FUNCTION IF EXISTS get_agent_bootstrap(text);
@@ -340,7 +401,7 @@ $$;
 
 COMMENT ON FUNCTION get_agent_bootstrap(text) IS 'Bootstrap context: UNIVERSAL + GLOBAL + DOMAIN + WORKFLOW summaries (name, description, agent role, query pointer — NO full step descriptions) + AGENT, now also returning priority_rank (the load/drop rank) and id (NULL-rank load ordering). Workflows carry NULL rank — the hook anchors them at the GENERATED_WORKFLOWS placeholder. Domain-based matching only. See nova-mind#171, #850 drop-order rework.';
 
--- 7. get_agent_focus_bootstrap: same selection, plus priority_rank and id.
+-- 8. get_agent_focus_bootstrap: same selection, plus priority_rank and id.
 DROP FUNCTION IF EXISTS get_agent_focus_bootstrap(text, text[]);
 CREATE OR REPLACE FUNCTION get_agent_focus_bootstrap(
     p_agent_name text,

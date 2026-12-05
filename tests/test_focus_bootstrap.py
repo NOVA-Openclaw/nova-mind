@@ -403,7 +403,7 @@ class TestDiscovery:
 # ---------------------------------------------------------------------------
 class TestRank:
     @scratch_missing
-    def test_tc_850_rank_06_unique_index_rejects_duplicate_rank_local(self):
+    def test_tc_850_rank_01_unique_index_rejects_duplicate_rank_local(self):
         """RANK-06 (federation collision guard, local half): the partial
         unique index rejects a second row with the same rank in the local
         table. Fails if duplicates are silently accepted."""
@@ -439,7 +439,7 @@ class TestRank:
             conn.close()
 
     @scratch_missing
-    def test_tc_850_rank_06_unique_index_rejects_duplicate_rank_shared(self):
+    def test_tc_850_rank_01_unique_index_rejects_duplicate_rank_shared(self):
         """RANK-06 (shared half): same contract on the shared/federated table."""
         conn = _connect(SCRATCH_DB)
         conn.autocommit = True
@@ -473,18 +473,67 @@ class TestRank:
             conn.close()
 
     @scratch_missing
-    def test_tc_850_rank_07_set_rank_moves_and_renumbers(self):
-        """RANK-07: bootstrap_set_rank(id, rank) moves a record and renumbers
-        the shifted rows so ranks stay unique (insert/move within the gaps).
-        Fails if the move collides or drops another row's rank."""
+    def test_tc_850_rank_06_federated_vs_peer_collision_rejected(self):
+        """RANK-06: a federated row and a peer's own local row land on the
+        SAME rank in the peer's assembled set (constructed collision). The
+        per-table unique indexes accept both (they cannot see across the
+        federation boundary) — bootstrap_assert_no_rank_conflicts() is the
+        rejection point. Fails if the collision is silently accepted."""
+        shared_rank = _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank FROM shared_bootstrap_context "
+            "WHERE priority_rank IS NOT NULL ORDER BY priority_rank LIMIT 1",
+        )[0][0]
         conn = _connect(SCRATCH_DB)
         conn.autocommit = True
-        probe_id = None
         with conn.cursor() as cur:
+            # Both inserts succeed: each satisfies its own partial unique index.
             cur.execute(
                 "INSERT INTO agent_bootstrap_context_local "
                 "(context_type, file_key, content, updated_by, agent_name, priority_rank) "
-                "VALUES ('AGENT', 'RANK_SET_PROBE', 'x', 'nova', 'nova', 1500) RETURNING id"
+                "VALUES ('AGENT', 'RANK_FED_COLLISION', 'x', 'nova', 'nova', %s)",
+                (shared_rank,),
+            )
+        conn.close()
+        try:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                try:
+                    cur.execute("SELECT bootstrap_assert_no_rank_conflicts()")
+                    raise AssertionError("cross-table rank collision silently accepted")
+                except psycopg2.errors.RaiseException as exc:
+                    assert "rank conflict" in str(exc), str(exc)
+            conn.close()
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM agent_bootstrap_context_local WHERE file_key = 'RANK_FED_COLLISION'"
+                )
+            conn.close()
+            # Guard passes again after cleanup.
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT bootstrap_assert_no_rank_conflicts()")
+            conn.close()
+
+    @scratch_missing
+    def test_tc_850_rank_07_set_rank_moves_within_gap_no_full_renumber(self):
+        """RANK-07: bootstrap_set_rank inserts/moves within a gap with a
+        MINIMAL shift — a free target rank shifts nothing; an occupied target
+        shifts only the contiguous occupied run, never the whole table.
+        Fails if a full renumber is needed or a duplicate/out-of-gap rank
+        appears."""
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_bootstrap_context_local "
+                "(context_type, file_key, content, updated_by, agent_name) "
+                "VALUES ('AGENT', 'RANK_SET_PROBE', 'x', 'nova', 'nova') RETURNING id"
             )
             probe_id = cur.fetchone()[0]
         conn.close()
@@ -492,23 +541,60 @@ class TestRank:
             conn = _connect(SCRATCH_DB)
             conn.autocommit = True
             with conn.cursor() as cur:
-                # Move into an occupied rank: the occupant must shift, not collide.
+                # Case 1: free target inside a gap shifts NOTHING.
                 cur.execute(
-                    "SELECT id, file_key FROM agent_bootstrap_context_local "
-                    "WHERE priority_rank = 10 AND context_type = 'AGENT' ORDER BY id LIMIT 1"
+                    "SELECT priority_rank, file_key, id FROM agent_bootstrap_context_local "
+                    "WHERE priority_rank BETWEEN 10 AND 20 AND context_type='AGENT' "
+                    "AND id <> %s ORDER BY priority_rank LIMIT 1",
+                    (probe_id,),
                 )
-                occ_id, occ_key = cur.fetchone()
-                cur.execute("SELECT bootstrap_set_rank(%s, %s)", (probe_id, 10))
-                cur.execute("SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,))
-                assert cur.fetchone()[0] == 10
-                cur.execute("SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (occ_id,))
+                occ_rank, occ_key, occ_id = cur.fetchone()
+                gap_rank = occ_rank + 5  # inside the 10-step gap
+                before = _rows(
+                    SCRATCH_DB,
+                    "SELECT id, priority_rank FROM agent_bootstrap_context_local "
+                    "WHERE priority_rank IS NOT NULL AND id <> %s ORDER BY id",
+                    (probe_id,),
+                )
+                cur.execute("SELECT bootstrap_set_rank(%s, %s)", (probe_id, gap_rank))
+                after_free = _rows(
+                    SCRATCH_DB,
+                    "SELECT id, priority_rank FROM agent_bootstrap_context_local "
+                    "WHERE priority_rank IS NOT NULL AND id <> %s ORDER BY id",
+                    (probe_id,),
+                )
+                assert before == after_free, "free-target move must not shift any row"
+                # Case 2: occupied target shifts ONLY the contiguous occupied
+                # run starting at the target (here: one row), nothing else.
+                cur.execute("SELECT bootstrap_set_rank(%s, %s)", (probe_id, occ_rank))
+                cur.execute(
+                    "SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,)
+                )
+                assert cur.fetchone()[0] == occ_rank, "probe must land on the target rank"
+                cur.execute(
+                    "SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (occ_id,)
+                )
                 shifted = cur.fetchone()[0]
-                assert shifted == 11, f"occupant {occ_key} must shift to 11, got {shifted}"
-                cur.execute(
-                    "SELECT count(*) FROM (SELECT priority_rank FROM agent_bootstrap_context_local "
-                    "WHERE priority_rank IS NOT NULL GROUP BY priority_rank HAVING count(*) > 1) d"
-                )
-                assert cur.fetchone()[0] == 0, "ranks must stay unique after the move"
+                assert shifted == occ_rank + 1, f"occupant {occ_key} must shift +1 into the gap, got {shifted}"
+                # No OTHER row moved besides the occupant (+1) and the probe
+                # (its old rank was NULL before we set it — the probe starts
+                # unranked, so `before` already lacks it; skip both here).
+                occ_id = None
+                for rid, rank in before:
+                    if rank == occ_rank:
+                        occ_id = rid
+                        break
+                moved = [
+                    (rid, rank)
+                    for rid, rank in _rows(
+                        SCRATCH_DB,
+                        "SELECT id, priority_rank FROM agent_bootstrap_context_local "
+                        "WHERE priority_rank IS NOT NULL ORDER BY id",
+                    )
+                    if rid not in (probe_id, occ_id)
+                ]
+                baseline = [(rid, rank) for rid, rank in before if rid != occ_id]
+                assert moved == baseline, "no row outside the shifted run may move"
                 # NULL rank is rejected.
                 try:
                     cur.execute("SELECT bootstrap_set_rank(%s, NULL)", (probe_id,))
@@ -521,8 +607,8 @@ class TestRank:
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,))
-                # The move shifted same-band rows by design; the seed restores
-                # the proposal band layout for the later assertions.
+                # The shift perturbed one row by design; the seed restores the
+                # proposal band layout for the later assertions.
                 seed = open(os.path.join(os.path.dirname(__file__), "..",
                                          "cognition", "focus", "bootstrap-context",
                                          "sql", "seed-priority-ranks.sql")).read()
@@ -530,7 +616,7 @@ class TestRank:
             conn.close()
 
     @scratch_missing
-    def test_tc_850_rank_08_null_ranks_load_last_ordered_by_id(self):
+    def test_tc_850_rank_02_null_ranks_load_last_ordered_by_id(self):
         """RANK-08 (SQL half): an unranked row (priority_rank NULL) is still
         selected, carries NULL, and keeps its id for the hook's load-last
         ordering. Fails if unranked rows disappear from the selection."""
@@ -562,7 +648,7 @@ class TestRank:
             conn.close()
 
     @scratch_missing
-    def test_tc_850_rank_09_seed_bands_ordered_and_untied(self):
+    def test_tc_850_rank_08_seed_order_matches_tier_sequence_and_is_reproducible(self):
         """RANK-09: the seed layout orders the bands AGENT < UNIVERSAL <
         GLOBAL < DOMAIN_LIST < DOMAIN < WORKFLOWS < SCOPE, in steps of 10,
         with no ties in the ASSEMBLED set (local ∪ shared). Fails on any
@@ -612,9 +698,31 @@ class TestRank:
         assert by_key["GENERATED_DOMAIN_LIST"] < min(domain_ranks)
         assert max(domain_ranks) < by_key["GENERATED_WORKFLOWS"]
         assert by_key["GENERATED_WORKFLOWS"] < by_key["GENERATED_SCOPE"]
+        # Reproducibility: re-running the seed against the same base rows
+        # produces identical rank values (deterministic ORDER BY banding).
+        seed = open(os.path.join(os.path.dirname(__file__), "..",
+                                 "cognition", "focus", "bootstrap-context",
+                                 "sql", "seed-priority-ranks.sql")).read()
+        snapshot = _rows(
+            SCRATCH_DB,
+            "SELECT 'local', id, priority_rank FROM agent_bootstrap_context_local WHERE priority_rank IS NOT NULL "
+            "UNION ALL SELECT 'shared', id, priority_rank FROM shared_bootstrap_context WHERE priority_rank IS NOT NULL "
+            "ORDER BY 1, 2",
+        )
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(seed)
+        conn.close()
+        assert _rows(
+            SCRATCH_DB,
+            "SELECT 'local', id, priority_rank FROM agent_bootstrap_context_local WHERE priority_rank IS NOT NULL "
+            "UNION ALL SELECT 'shared', id, priority_rank FROM shared_bootstrap_context WHERE priority_rank IS NOT NULL "
+            "ORDER BY 1, 2",
+        ) == snapshot, "seed re-run must be deterministic"
 
     @scratch_missing
-    def test_tc_850_rank_10_placeholders_exist_with_ranks(self):
+    def test_tc_850_rank_04_placeholders_exist_with_ranks(self):
         """RANK-10: the three generated placeholders exist after migration
         068 and carry ranks from the seed. Fails if any is missing or
         unranked (the hook depends on them for generated-record ranks)."""

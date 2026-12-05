@@ -4303,6 +4303,9 @@ COMMENT ON FUNCTION get_agent_focus_bootstrap(text, text[]) IS 'Focus (same-agen
 --
 -- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
 --
+-- Minimal-shift rank move/insert (RANK-07): a free target shifts nothing;
+-- an occupied target shifts only the contiguous occupied run. See
+-- nova-mind#850 drop-order rework (migration 068).
 
 CREATE OR REPLACE FUNCTION bootstrap_set_rank(p_id integer, p_rank integer)
 RETURNS void
@@ -4311,6 +4314,8 @@ AS $$
 DECLARE
     v_table text;
     v_count integer;
+    r integer;
+    i integer;
 BEGIN
     IF p_rank IS NULL OR p_rank < 0 THEN
         RAISE EXCEPTION 'bootstrap_set_rank: rank must be a non-negative integer, got %', p_rank;
@@ -4330,32 +4335,117 @@ BEGIN
     END IF;
 
     IF v_table = 'local' THEN
-        -- Bump every other local row ranked >= p_rank up by one, in reverse
-        -- rank order so intermediate values never collide with the unique index.
-        FOR v_count IN
-            SELECT id FROM agent_bootstrap_context_local
-            WHERE priority_rank >= p_rank AND id <> p_id
-            ORDER BY priority_rank DESC, id DESC
+        -- Free target (ignoring the row itself): plain set, zero renumber.
+        IF NOT EXISTS (
+            SELECT 1 FROM agent_bootstrap_context_local
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        -- Find the first free rank at/after the target: the contiguous
+        -- occupied run is [p_rank .. r-1].
+        r := p_rank;
         LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM agent_bootstrap_context_local
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        -- Shift only that run up by one, highest first (unique-index safe).
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
             UPDATE agent_bootstrap_context_local
             SET priority_rank = priority_rank + 1
-            WHERE id = v_count;
+            WHERE priority_rank = i AND id <> p_id;
         END LOOP;
         UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
     ELSE
-        FOR v_count IN
-            SELECT id FROM shared_bootstrap_context
-            WHERE priority_rank >= p_rank AND id <> p_id
-            ORDER BY priority_rank DESC, id DESC
+        IF NOT EXISTS (
+            SELECT 1 FROM shared_bootstrap_context
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        r := p_rank;
         LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM shared_bootstrap_context
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
             UPDATE shared_bootstrap_context
             SET priority_rank = priority_rank + 1
-            WHERE id = v_count;
+            WHERE priority_rank = i AND id <> p_id;
         END LOOP;
         UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
     END IF;
 END;
 $$;
+
+-- 6. Assembled-set federation guard (RANK-06): a peer's local rows and the
+--    federated shared rows must never share one rank in the assembled set.
+--    The per-table unique indexes cannot see across the federation boundary,
+--    so this assertion is the rejection point. Peers run it after seeding
+--    (and after bootstrap_set_rank); it raises listing every collision.
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION bootstrap_assert_no_rank_conflicts() IS 'Raises when any local row shares a rank with a federated (shared) row — the per-table unique indexes cannot enforce the assembled set. Peers run this after seeding/moving ranks. See nova-mind#850 RANK-06.';
+
+--
+-- Name: bootstrap_assert_no_rank_conflicts(); Type: FUNCTION; Schema: -; Owner: -
+--
+-- Assembled-set federation guard (RANK-06): raises when any local row
+-- shares a rank with a federated (shared) row.
+--
+
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
 
 
 --

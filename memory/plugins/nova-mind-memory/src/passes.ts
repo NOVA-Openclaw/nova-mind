@@ -607,8 +607,8 @@ export async function runPromotePass(params: {
          FROM nova_reflections
          WHERE agent_id = $1 AND audience_scope = 'agent-wide'
            AND recurrence_count >= $2
-           -- F3: only CONFIRMED reflections promote — a pending or
-           -- rejected candidate never reaches lessons.
+           -- F3 (I)ruid 2026-12-05: only CONFIRMED reflections promote;
+           -- pending and rejected candidates are never promoted.
            AND review_status = 'confirmed'
            AND created_at >= NOW() - INTERVAL '7 days'
          ORDER BY id

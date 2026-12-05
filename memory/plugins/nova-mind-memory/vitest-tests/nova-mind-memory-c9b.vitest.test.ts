@@ -248,8 +248,17 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
           return {
             rows: [
               // Both facts recur; only 200 is promotion-eligible (100
-              // carries the contradicting sibling 101).
-              { theme: "probe", keywords: "[]", source_fact_ids: "[100,200]", recurrence_count: 2 },
+              // carries the contradicting sibling 101).  DISCLOSED EDIT
+              // (F3, I)ruid ruling 2026-12-05): pass 4 promotes only
+              // CONFIRMED reflections — the fixture row now carries the
+              // review_status migration 097 added.
+              {
+                theme: "probe",
+                keywords: "[]",
+                source_fact_ids: "[100,200]",
+                recurrence_count: 2,
+                review_status: "confirmed",
+              },
             ],
           };
         }
@@ -311,8 +320,9 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
           };
         }
         if (text.includes("FROM nova_reflections")) {
-          // A reflection for this theme exists within 24h → skipped.
-          return { rows: [{ theme: "telescope" }] };
+          // A CONFIRMED reflection for this theme exists within 24h →
+          // decided, never re-asked (F3 wording; DISCLOSED EDIT).
+          return { rows: [{ theme: "telescope", review_status: "confirmed" }] };
         }
         return { rows: [] };
       }),
@@ -323,8 +333,10 @@ describe("nova-mind-memory C9b: pass 4 (promotion) unit", () => {
       agentId: "nova",
       cycleId: "cycle-B",
     });
-    expect(detail).toMatch(/reflected 0 themes/);
-    expect(detail).toMatch(/skipped 1 recently-reflected/);
+    // F3 wording (DISCLOSED EDIT): decided themes inside the window are
+    // not candidates — zero review calls.
+    expect(detail).toMatch(/0 candidates/);
+    expect(detail).toMatch(/no review calls/);
     expect(emitted.some((t) => t.includes("INSERT INTO nova_reflections"))).toBe(false);
   });
 

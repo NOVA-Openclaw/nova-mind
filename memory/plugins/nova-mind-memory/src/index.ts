@@ -53,6 +53,7 @@ import {
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
 import { runSweepPass } from "./sweep.js";
+import { parseReflectionReview } from "./passes.js";
 import { runIntentSweepPass } from "./intent-sweep.js";
 import { createMemoryFlushSaveTool, FLUSH_SAVE_TOOL_NAME } from "./flush.js";
 import { registerMemoryCli, type CliCommandNode } from "./cli.js";
@@ -289,13 +290,56 @@ export default function register(api: PluginApi): void {
             // Pass 2 (C9a): dedupe/consolidate — merge ONLY value-equivalent
             // duplicates through merge_facts(); contradicting facts persist.
             dedupe: () => runDedupePass({ registry, agentId }),
-            // Pass 3 (C9a): deterministic theme reflection — keyword
-            // co-occurrence clustering into nova_reflections.
+            // Pass 3 (C9a + F3, I)ruid ruling 2026-12-05): the keyword
+            // co-occurrence detector produces CANDIDATES; a reasoning
+            // model reviews each before it is accepted.  The review runs
+            // through api.runtime.llm.complete (Lesson 341: result.text;
+            // verified on BOTH the 11.10 and 12.2 SDKs —
+            // src/plugins/runtime/types-core.ts `llm.complete`).  NOTE
+            // (c8b claim): the maintenance turn is still CLAIMED
+            // handled:true — the host dispatches NO agent turn; this
+            // bounded, capped, purpose-tagged completion is the plugin's
+            // OWN internal call, outside the c8b dispatch-level claim.
+            // Zero candidates => zero review calls.
             reflect: () =>
               runReflectPass({
                 registry,
                 agentId,
                 cycleId: `cycle-${Date.now()}`,
+                reviewCapPerCycle: config.reflection.reviewCapPerCycle,
+                deps: {
+                  reviewModel: config.reflection.reviewModel,
+                  review: api.runtime?.llm
+                    ? async (candidate) => {
+                        const result = await api.runtime.llm.complete({
+                          ...(config.reflection.reviewModel
+                            ? { model: config.reflection.reviewModel }
+                            : {}),
+                          agentId,
+                          systemPrompt:
+                            "You review candidate recurring-theme reflections for a memory system. " +
+                            "A keyword co-occurrence detector produced this candidate and CAN " +
+                            "false-positive. Decide whether the supporting facts really show a " +
+                            "recurring pattern. Reply with STRICT JSON only, no prose, no code " +
+                            "fence: {\"verdict\": \"confirm\"|\"reject\", \"pattern\": <one-sentence " +
+                            "statement of the real pattern>, \"rationale\": <why>}.",
+                          messages: [
+                            {
+                              role: "user",
+                              content: JSON.stringify({
+                                candidateTheme: candidate.theme,
+                                keywords: candidate.keywords,
+                                recurrenceCount: candidate.recurrenceCount,
+                                supportingFacts: candidate.supportingFacts,
+                              }),
+                            },
+                          ],
+                          purpose: "nova-mind-memory pass-3 reflection review",
+                        });
+                        return parseReflectionReview(result.text);
+                      }
+                    : undefined,
+                },
               }),
             // Pass 4 (C9b): promotion — metadata-only adjustments on
             // EXISTING facts + lessons creation; NEVER new entity_facts
@@ -641,6 +685,7 @@ export {
   runDedupePass,
   runPromotePass,
   runReflectPass,
+  parseReflectionReview,
   extractThemes,
   normalizeFactValue,
   isValueEquivalent,

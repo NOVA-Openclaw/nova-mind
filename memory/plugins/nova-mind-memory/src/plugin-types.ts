@@ -169,6 +169,25 @@ export interface PluginApi {
     }
   ) => void;
   registerMemoryCapability: (capability: MemoryPluginCapability) => void;
+  /**
+   * F3 (I)ruid ruling 2026-12-05): the plugin runtime's LLM completion
+   * surface.  Lesson 341: complete() returns result.text (verified on
+   * BOTH host SDKs — src/plugins/runtime/types-core.ts `llm.complete`,
+   * 11.10 and 12.2 identical).  Used ONLY by the pass-3 reflection
+   * review: bounded by reflection.reviewCapPerCycle, zero calls when
+   * there are no candidates, purpose-tagged for audit.
+   */
+  runtime?: {
+    llm: {
+      complete: (params: {
+        model?: string;
+        agentId?: string;
+        systemPrompt?: string;
+        messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+        purpose?: string;
+      }) => Promise<{ text: string }>;
+    };
+  };
   registerTool: (
     create: (ctx: Record<string, unknown>) => AnyAgentTool | null,
     meta: { names: readonly string[] }

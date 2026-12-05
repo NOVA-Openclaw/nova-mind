@@ -373,6 +373,36 @@ Per the fact-judgement directive (nova MEMORY.md, I)ruid): entity_facts are test
 **Type:** integration | **CI:** dual
 Seed multiple sessions/messages sharing a recurring theme. Run pass 3. Assert a reflection record is produced and is attributable to the correct agent/audience (ties to Area 3 isolation — a theme reflection must not blend cross-agent content).
 
+### F3 revision note (I)ruid ruling 2026-12-05): reflection = keyword detector + reasoning-model review
+Pass 3's keyword co-occurrence detector now produces CANDIDATES, never
+accepted themes.  A reasoning model reviews each candidate through the
+plugin runtime's `api.runtime.llm.complete()` (Lesson 341: result.text;
+verified identical on the 11.10 and 12.2 SDKs) with the candidate
+keywords + supporting facts, returning strict JSON
+{verdict: confirm|reject, pattern, rationale}.  Confirmed candidates
+become reflections whose text IS the model's pattern statement; rejected
+candidates PERSIST with their rationale (migration 097's review columns —
+the keyword detector's false-positive rate becomes measurable); LLM
+error/timeout/malformed JSON leaves the candidate PENDING — retried next
+cycle, bounded (3 attempts, then rejected: budget exhausted), NEVER
+auto-accepted.  Config: reflection.reviewModel (default = the agent's
+primary model) + reflection.reviewCapPerCycle (default 5).  Zero
+candidates = zero model calls.  Idempotent per cycle id (unchanged
+constraint).  Pass 4 promotes ONLY confirmed reflections.  The c8b
+"zero model invocation" claim is UNAFFECTED as written: it asserts the
+maintenance TURN is claimed handled:true (the host dispatches no agent
+turn) — the review is the plugin's OWN bounded, capped, purpose-tagged
+completion, outside the dispatch-level claim; zero-candidate cycles make
+no calls at all.  Tests:
+vitest-tests/nova-mind-memory-f3-reflection-review.vitest.test.ts
+(confirm/reject/malformed/bounded/cap/zero-candidates/no-reviewer/idempotent,
+LLM mocked throughout — a live reasoning model in tests would violate the
+pass-3 discipline the ruling maintains).  DISCLOSED assertion edits:
+c9a/c9a-live/c9b-live's pass-3 invocations now inject a confirming review
+(the keyword-only path can no longer write — the ruling's intent), and
+the cycle-B dedupe assertion moved from 'reflected 0 themes / skipped N'
+to the F3 wording ('0 candidates — no review calls').
+
 ### TC-430-055: pass 4 (promotion) writes to `lessons` and/or `entity_facts` with `durability`/`confidence` populated correctly
 **Type:** integration | **CI:** dual
 Seed a fact pattern that should be promoted (per the plugin's promotion criteria). Run pass 4. Assert a row lands in `lessons` (columns: `lesson`, `context`, `source`, `confidence`, `learned_by`) or `entity_facts` (with `durability` set appropriately, e.g. `'long_term'`) as the content warrants, matching the real schema at `database/schema.sql` (lessons table ~line 6326, entity_facts ~line 1087).

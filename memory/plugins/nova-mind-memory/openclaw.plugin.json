@@ -138,6 +138,22 @@
             "default": false
           }
         }
+      },
+      "reflection": {
+        "type": "object",
+        "description": "F3 (I)ruid ruling 2026-12-05: pass 3's keyword detector produces CANDIDATES; a reasoning model reviews each before it is accepted as a reflection. LLM errors/timeouts/malformed output leave the candidate pending (retried next cycle, bounded); zero candidates means zero model calls.",
+        "additionalProperties": false,
+        "properties": {
+          "reviewModel": {
+            "type": "string",
+            "description": "Model ref for the review completion (e.g. 'anthropic/claude-sonnet-4-6'). Omit to use the agent's primary model."
+          },
+          "reviewCapPerCycle": {
+            "type": "number",
+            "description": "Max review completions one maintenance cycle may make (default 5, minimum 1).",
+            "default": 5
+          }
+        }
       }
     }
   },

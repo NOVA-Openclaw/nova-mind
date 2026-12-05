@@ -186,15 +186,36 @@ describe("nova-mind-memory C9a: pass 2 (dedupe) + pass 3 (reflection) unit", () 
     );
     const registry = makeRegistry(pool);
     const cycleId = "test-cycle-1";
-    const first = await runReflectPass({ registry, agentId: "nova", cycleId });
-    expect(first).toMatch(/reflected \d+ themes/);
+    // DISCLOSED EDIT (F3, I)ruid ruling 2026-12-05): pass 3's keyword
+    // detector now produces CANDIDATES and a reasoning-model review must
+    // confirm them — the keyword-only path can no longer write a
+    // reflection.  This test's intent (the pass records artifacts; same
+    // cycle_id is a no-op) is preserved by injecting a CONFIRMING review,
+    // exactly what a green model would return.
+    const confirmingReview = async () => ({
+      verdict: "confirm" as const,
+      pattern: "The telescope theme recurs.",
+      rationale: "The facts corroborate it.",
+    });
+    const first = await runReflectPass({
+      registry,
+      agentId: "nova",
+      cycleId,
+      deps: { review: confirmingReview },
+    });
+    expect(first).toMatch(/1 confirmed/);
     expect(insertCount).toBeGreaterThanOrEqual(1);
     const firstCount = insertCount;
     // Same cycle_id: the ON CONFLICT clause in the real SQL makes these
     // no-ops; the fake just counts them (the LIVE test proves the real
     // constraint holds).
-    const second = await runReflectPass({ registry, agentId: "nova", cycleId });
-    expect(second).toMatch(/reflected \d+ themes/);
+    const second = await runReflectPass({
+      registry,
+      agentId: "nova",
+      cycleId,
+      deps: { review: confirmingReview },
+    });
+    expect(second).toMatch(/\d+ confirmed/);
     // The INSERT count only proves the pass runs; the real dedupe proof
     // is in the live test where the unique constraint is real.
   });

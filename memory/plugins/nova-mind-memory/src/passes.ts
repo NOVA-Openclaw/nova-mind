@@ -210,13 +210,78 @@ export function extractThemes(
  * stack duplicate reflection rows.  Daily cadence => 24h covers it. */
 export const REFLECT_DEDUPE_WINDOW_HOURS = 24;
 
+/**
+ * F3 (I)ruid ruling 2026-12-05): the review verdict contract.  The
+ * reasoning model must return strict JSON; anything else is a RETRYABLE
+ * failure (the candidate stays pending, never auto-accepted).
+ */
+export interface ReflectionReviewVerdict {
+  verdict: "confirm" | "reject";
+  /** One-sentence statement of the real pattern (confirm). */
+  pattern: string;
+  /** Why the model decided as it did (always present). */
+  rationale: string;
+}
+
+/** The review call the production wiring makes through runtime.llm.complete. */
+export type ReflectionReviewer = (candidate: {
+  theme: string;
+  keywords: string[];
+  recurrenceCount: number;
+  supportingFacts: string[];
+}) => Promise<ReflectionReviewVerdict>;
+
+/** F3: bounded retries — a candidate that never reviews cleanly is
+ * rejected after this many attempts (never auto-accepted). */
+export const REFLECTION_REVIEW_MAX_ATTEMPTS = 3;
+
+/**
+ * Parse the model's strict-JSON verdict.  Throws on malformed output
+ * (the caller treats a throw as retryable: pending, never accepted).
+ */
+export function parseReflectionReview(text: string): ReflectionReviewVerdict {
+  // Tolerate a fenced code block ONLY around the JSON object (models do
+  // this despite the prompt); the JSON itself must parse and validate.
+  const stripped = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("review output is not JSON");
+  const parsed = JSON.parse(stripped.slice(start, end + 1)) as Record<string, unknown>;
+  if (parsed.verdict !== "confirm" && parsed.verdict !== "reject") {
+    throw new Error(`review verdict must be confirm|reject, got ${String(parsed.verdict)}`);
+  }
+  if (typeof parsed.pattern !== "string" || parsed.pattern.trim().length === 0) {
+    throw new Error("review output missing pattern");
+  }
+  if (typeof parsed.rationale !== "string" || parsed.rationale.trim().length === 0) {
+    throw new Error("review output missing rationale");
+  }
+  return {
+    verdict: parsed.verdict,
+    pattern: parsed.pattern.trim(),
+    rationale: parsed.rationale.trim(),
+  };
+}
+
 export async function runReflectPass(params: {
   registry: AgentDbRegistry;
   agentId: string;
   cycleId: string;
   batchLimit?: number;
+  /** F3: the per-cycle review cap (config reflection.reviewCapPerCycle). */
+  reviewCapPerCycle?: number;
+  deps?: {
+    /** The reasoning-model review (production: runtime.llm.complete).
+     *  ABSENT = the pre-F3 keyword-only path, which can no longer
+     *  confirm anything: candidates are persisted PENDING and retried
+     *  by a later cycle that has a reviewer.  Never auto-accepted. */
+    review?: ReflectionReviewer;
+    /** Which model reviewed (recorded on each row; undefined = agent default). */
+    reviewModel?: string;
+  };
 }): Promise<string> {
   const limit = params.batchLimit ?? MAINTENANCE_BATCH_LIMIT;
+  const reviewCap = params.reviewCapPerCycle ?? 5;
 
   // Fetch recent entity_facts (the reflection corpus).
   const facts = await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
@@ -233,54 +298,239 @@ export async function runReflectPass(params: {
     }));
   });
 
-  const themes = extractThemes(facts);
+  // F3: the keyword detector's output is CANDIDATES, not themes to write.
+  const candidates = extractThemes(facts);
 
-  // TC-430-108 reflection dedupe: themes already reflected for this
-  // agent+audience inside the dedupe window are skipped (a re-run with a
-  // fresh cycle_id would otherwise stack a near-duplicate row).
-  const recentlyReflected = await params.registry.withAgent(
+  // TC-430-108 dedupe (F3 revision): skip themes already DECIDED inside
+  // the window — confirmed (reflected) OR rejected (the model spoke; it
+  // must not be re-asked every cycle).  PENDING rows are the retry
+  // queue: they are re-reviewed up to the attempt bound.
+  const recentRows = await params.registry.withAgent(
     params.agentId,
     async (pool: AgentPoolLike) => {
       const result = await pool.query(
-        `SELECT theme FROM nova_reflections
+        `SELECT id, theme, review_status, review_attempts, keywords, reflection,
+                recurrence_count, source_fact_ids
+         FROM nova_reflections
          WHERE agent_id = $1 AND audience_scope = 'agent-wide'
            AND created_at >= NOW() - INTERVAL '24 hours'`,
         [params.agentId]
       );
-      return new Set((result.rows ?? []).map((row) => String(row.theme)));
+      return (result.rows ?? []).map((row) => ({
+        id: Number(row.id),
+        theme: String(row.theme),
+        reviewStatus: String(row.review_status ?? "confirmed"),
+        reviewAttempts: Number(row.review_attempts ?? 0),
+        keywords: Array.isArray(row.keywords) ? (row.keywords as string[]) : [],
+        reflection: String(row.reflection ?? ""),
+        recurrenceCount: Number(row.recurrence_count ?? 0),
+        sourceFactIds: Array.isArray(row.source_fact_ids)
+          ? (row.source_fact_ids as number[])
+          : [],
+      }));
     }
   );
-  const themesToRecord = themes.filter((t) => !recentlyReflected.has(t.theme));
+  const decidedThemes = new Set(
+    recentRows
+      .filter((row) => row.reviewStatus === "confirmed" || row.reviewStatus === "rejected")
+      .map((row) => row.theme)
+  );
+  const pendingRetries = recentRows.filter(
+    (row) =>
+      row.reviewStatus === "pending" &&
+      row.reviewAttempts < REFLECTION_REVIEW_MAX_ATTEMPTS
+  );
 
-  let recorded = 0;
-  for (const cluster of themesToRecord) {
-    // Build the deterministic reflection text (v1: a summary sentence;
-    // LLM-optional later behind a config flag).
-    const reflection = `Recurring theme "${cluster.theme}" across ${cluster.recurrenceCount} recent facts (${cluster.keywords.slice(0, 4).join(", ")}).`;
+  // The work queue for THIS cycle, capped: fresh candidates first, then
+  // pending retries.  A theme with a pending retry row is EXCLUDED from
+  // the fresh list — the retry entry handles it (queueing both would
+  // review the same theme twice and duplicate its rows; verified live).
+  // Rows beyond the cap wait for the next cycle.
+  const retryThemes = new Set(pendingRetries.map((row) => row.theme));
+  const fresh = candidates.filter(
+    (candidate) => !decidedThemes.has(candidate.theme) && !retryThemes.has(candidate.theme)
+  );
+  const queue: Array<{
+    kind: "fresh" | "retry";
+    theme: string;
+    keywords: string[];
+    recurrenceCount: number;
+    factIds: number[];
+    retryRowId?: number;
+    priorAttempts?: number;
+  }> = [
+    ...fresh.map((candidate) => ({
+      kind: "fresh" as const,
+      theme: candidate.theme,
+      keywords: candidate.keywords,
+      recurrenceCount: candidate.recurrenceCount,
+      factIds: candidate.factIds,
+    })),
+    ...pendingRetries.map((row) => ({
+      kind: "retry" as const,
+      theme: row.theme,
+      keywords: row.keywords,
+      recurrenceCount: row.recurrenceCount,
+      factIds: row.sourceFactIds,
+      retryRowId: row.id,
+      priorAttempts: row.reviewAttempts,
+    })),
+  ];
+  const capped = queue.slice(0, reviewCap);
+  const deferred = queue.length - capped.length;
+
+  // No candidates and no retries: NO review call at all — zero model
+  // invocation for the pass (F3's explicit requirement).
+  if (queue.length === 0) {
+    return `0 candidates from ${facts.length} facts — no review calls`;
+  }
+
+  let confirmed = 0;
+  let rejected = 0;
+  let stillPending = 0;
+  for (const item of capped) {
+    const deterministicText =
+      `Recurring theme "${item.theme}" across ${item.recurrenceCount} recent facts (${item.keywords.slice(0, 4).join(", ")}).`;
+    let verdict: ReflectionReviewVerdict | null = null;
+    let failure: string | null = null;
+    if (params.deps?.review) {
+      try {
+        verdict = await params.deps.review({
+          theme: item.theme,
+          keywords: item.keywords,
+          recurrenceCount: item.recurrenceCount,
+          supportingFacts: facts
+            .filter((fact) => item.factIds.includes(fact.id))
+            .map((fact) => `${fact.key}: ${fact.value}`)
+            .slice(0, 10),
+        });
+      } catch (err) {
+        failure = String((err as Error)?.message ?? err);
+      }
+    } else {
+      // Pre-F3 wiring (no reviewer available): the candidate can NOT be
+      // accepted — persisted pending for a later cycle with a reviewer.
+      failure = "no reviewer wired";
+    }
+
+    const attempts = (item.priorAttempts ?? 0) + 1;
     try {
       await params.registry.withAgent(params.agentId, async (pool: AgentPoolLike) => {
-        await pool.query(
-          `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords, reflection, source_fact_ids, recurrence_count, cycle_id) ` +
-          `VALUES ($1, 'agent-wide', $2, $3::jsonb, $4, $5::jsonb, $6, $7) ` +
-          `ON CONFLICT (agent_id, audience_scope, theme, cycle_id) DO NOTHING`,
-          [
-            params.agentId,
-            cluster.theme,
-            JSON.stringify(cluster.keywords),
-            reflection,
-            JSON.stringify(cluster.factIds),
-            cluster.recurrenceCount,
-            params.cycleId,
-          ]
-        );
+        if (verdict && verdict.verdict === "confirm") {
+          const reflection = verdict.pattern; // the model's statement IS the reflection
+          if (item.kind === "retry" && item.retryRowId !== undefined) {
+            await pool.query(
+              `UPDATE nova_reflections SET review_status = 'confirmed',
+                 reflection = $1, review_pattern = $1, review_rationale = $2,
+                 review_model = $3, review_attempts = $4
+               WHERE id = $5`,
+              [reflection, verdict.rationale, params.deps?.reviewModel ?? null, attempts, item.retryRowId]
+            );
+          } else {
+            await pool.query(
+              `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords,
+                 reflection, source_fact_ids, recurrence_count, cycle_id,
+                 review_status, review_model, review_pattern, review_rationale, review_attempts)
+               VALUES ($1, 'agent-wide', $2, $3::jsonb, $4, $5::jsonb, $6, $7,
+                 'confirmed', $8, $4, $9, $10)
+               ON CONFLICT (agent_id, audience_scope, theme, cycle_id) DO NOTHING`,
+              [
+                params.agentId,
+                item.theme,
+                JSON.stringify(item.keywords),
+                reflection,
+                JSON.stringify(item.factIds),
+                item.recurrenceCount,
+                params.cycleId,
+                params.deps?.reviewModel ?? null,
+                verdict.rationale,
+                attempts,
+              ]
+            );
+          }
+          confirmed++;
+        } else if (verdict && verdict.verdict === "reject") {
+          // Persist the rejection WITH the rationale: the keyword
+          // detector's false-positive rate becomes measurable.
+          const rationale = verdict.rationale;
+          if (item.kind === "retry" && item.retryRowId !== undefined) {
+            await pool.query(
+              `UPDATE nova_reflections SET review_status = 'rejected',
+                 review_rationale = $1, review_model = $2, review_attempts = $3
+               WHERE id = $4`,
+              [rationale, params.deps?.reviewModel ?? null, attempts, item.retryRowId]
+            );
+          } else {
+            await pool.query(
+              `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords,
+                 reflection, source_fact_ids, recurrence_count, cycle_id,
+                 review_status, review_model, review_rationale, review_attempts)
+               VALUES ($1, 'agent-wide', $2, $3::jsonb, $4, $5::jsonb, $6, $7,
+                 'rejected', $8, $9, $10)
+               ON CONFLICT (agent_id, audience_scope, theme, cycle_id) DO NOTHING`,
+              [
+                params.agentId,
+                item.theme,
+                JSON.stringify(item.keywords),
+                deterministicText,
+                JSON.stringify(item.factIds),
+                item.recurrenceCount,
+                params.cycleId,
+                params.deps?.reviewModel ?? null,
+                rationale,
+                attempts,
+              ]
+            );
+          }
+          rejected++;
+        } else {
+          // Retryable failure (LLM error/timeout/malformed JSON — or no
+          // reviewer wired): PENDING, never auto-accepted.  At the
+          // attempt bound the row flips to rejected (budget exhausted).
+          const exhausted = attempts >= REFLECTION_REVIEW_MAX_ATTEMPTS;
+          const status = exhausted ? "rejected" : "pending";
+          const rationale = exhausted
+            ? `review retry budget exhausted (${REFLECTION_REVIEW_MAX_ATTEMPTS} attempts) — last failure: ${failure ?? "unknown"}`
+            : `review inconclusive (attempt ${attempts}): ${failure ?? "unknown"} — retried next cycle`;
+          if (item.kind === "retry" && item.retryRowId !== undefined) {
+            await pool.query(
+              `UPDATE nova_reflections SET review_status = $1, review_rationale = $2,
+                 review_model = $3, review_attempts = $4
+               WHERE id = $5`,
+              [status, rationale, params.deps?.reviewModel ?? null, attempts, item.retryRowId]
+            );
+          } else {
+            await pool.query(
+              `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords,
+                 reflection, source_fact_ids, recurrence_count, cycle_id,
+                 review_status, review_model, review_rationale, review_attempts)
+               VALUES ($1, 'agent-wide', $2, $3::jsonb, $4, $5::jsonb, $6, $7,
+                 $8, $9, $10, $11)
+               ON CONFLICT (agent_id, audience_scope, theme, cycle_id) DO NOTHING`,
+              [
+                params.agentId,
+                item.theme,
+                JSON.stringify(item.keywords),
+                deterministicText,
+                JSON.stringify(item.factIds),
+                item.recurrenceCount,
+                params.cycleId,
+                status,
+                params.deps?.reviewModel ?? null,
+                rationale,
+                attempts,
+              ]
+            );
+          }
+          if (exhausted) rejected++;
+          else stillPending++;
+        }
       });
-      recorded++;
     } catch {
-      /* a single failed insert never blocks the rest */
+      /* a single failed write never blocks the rest */
     }
   }
-  const skipped = themes.length - themesToRecord.length;
-  return `reflected ${recorded} themes from ${facts.length} facts (skipped ${skipped} recently-reflected)`;
+  return `reviewed ${capped.length} candidates from ${facts.length} facts: ${confirmed} confirmed, ${rejected} rejected, ${stillPending} pending (${deferred} deferred by the cycle cap)`;
 }
 
 // ── Pass 4: promotion (C9b) ──
@@ -357,6 +607,9 @@ export async function runPromotePass(params: {
          FROM nova_reflections
          WHERE agent_id = $1 AND audience_scope = 'agent-wide'
            AND recurrence_count >= $2
+           -- F3: only CONFIRMED reflections promote — a pending or
+           -- rejected candidate never reaches lessons.
+           AND review_status = 'confirmed'
            AND created_at >= NOW() - INTERVAL '7 days'
          ORDER BY id
          LIMIT $3`,

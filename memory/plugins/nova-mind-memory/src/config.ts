@@ -65,6 +65,15 @@ export interface NormalizedPluginConfig {
    * conversation audiences: unmarked does not mean public.
    */
   conversation: { admitTrustedFacts: boolean };
+  /**
+   * F3 (I)ruid ruling 2026-12-05): pass 3's keyword detector produces
+   * CANDIDATES; a reasoning model reviews each before it is accepted.
+   * reviewModel: undefined = the agent's primary model (the runtime
+   * llm.complete default).  reviewCapPerCycle bounds the model calls
+   * one maintenance cycle may make (default 5); zero candidates means
+   * ZERO model calls.
+   */
+  reflection: { reviewModel?: string; reviewCapPerCycle: number };
   /** Embedding settings; model is pinned to snowflake-arctic-embed2. */
   embedding: { model: string; apiKey?: string };
 }
@@ -242,6 +251,17 @@ export function normalizePluginConfig(raw: unknown): NormalizedPluginConfig {
     ),
   };
 
+  // ── reflection: the reasoning-model review (F3) ──
+  const reflectionRaw = readOptionalRecord(root, "reflection");
+  const reviewModelRaw = (reflectionRaw as Record<string, unknown> | undefined)?.reviewModel;
+  const reflection: NormalizedPluginConfig["reflection"] = {
+    reviewModel: typeof reviewModelRaw === "string" && reviewModelRaw.trim() ? reviewModelRaw.trim() : undefined,
+    reviewCapPerCycle: Math.max(
+      1,
+      Number((reflectionRaw as Record<string, unknown> | undefined)?.reviewCapPerCycle ?? 5) || 5
+    ),
+  };
+
   return {
     agentDatabases,
     databaseDefaults,
@@ -249,6 +269,7 @@ export function normalizePluginConfig(raw: unknown): NormalizedPluginConfig {
     dreaming,
     maintenance,
     conversation,
+    reflection,
     embedding,
   };
 }

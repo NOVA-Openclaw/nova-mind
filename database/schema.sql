@@ -2083,6 +2083,20 @@ CREATE TABLE IF NOT EXISTS nova_reflections (
     CONSTRAINT idx_nova_reflections_agent_theme UNIQUE (agent_id, audience_scope, theme, cycle_id)
 );
 
+-- Migration 097 (SE #1509 F3, I)ruid ruling 2026-12-05): the reasoning-
+-- model REVIEW lifecycle on reflections.  review_status: 'pending' (LLM
+-- error/timeout/malformed — retried next cycle, never auto-accepted;
+-- bounded retries then 'rejected'), 'confirmed' (the model confirmed;
+-- the reflection text is its pattern statement — pre-F3 rows default
+-- 'confirmed'), 'rejected' (persisted with the rationale so the keyword
+-- detector's false-positive rate can be measured).  See
+-- database/migrations/097_reflection_review.sql.
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_status varchar(20) NOT NULL DEFAULT 'confirmed';
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_model text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_pattern text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_rationale text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_attempts integer NOT NULL DEFAULT 0;
+
 CREATE INDEX IF NOT EXISTS idx_nova_reflections_agent
     ON nova_reflections (agent_id, created_at DESC);
 

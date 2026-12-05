@@ -92,7 +92,7 @@ beforeAll(async () => {
     ],
     // 072 lives in the GATEWAY memory migrations (memory/migrations) —
     // resolved via the repo-root form so the plugin never duplicates it.
-    migrations: ["memory/migrations/072_merge_facts_function.sql", "093_maintenance_passes.sql"],
+    migrations: ["memory/migrations/072_merge_facts_function.sql", "093_maintenance_passes.sql", "097_reflection_review.sql"],
   });
 }, 180_000);
 
@@ -191,8 +191,23 @@ describe("nova-mind-memory C9a live: passes 2-3 against real DDL", () => {
       }
 
       const cycleId = "cycle-A";
-      const first = await runReflectPass({ registry, agentId: "nova", cycleId });
-      expect(first).toMatch(/reflected \d+ themes/);
+      // DISCLOSED EDIT (F3, I)ruid ruling 2026-12-05): the keyword-only
+      // path can no longer write a reflection — a reasoning-model review
+      // confirms candidates.  This test's intent (artifacts recorded with
+      // source lineage; same cycle_id = verified no-op against the REAL
+      // unique constraint) is preserved by injecting a confirming review.
+      const confirmingReview = async () => ({
+        verdict: "confirm" as const,
+        pattern: "The telescope theme recurs across the seeded facts.",
+        rationale: "Three facts corroborate the telescope context.",
+      });
+      const first = await runReflectPass({
+        registry,
+        agentId: "nova",
+        cycleId,
+        deps: { review: confirmingReview },
+      });
+      expect(first).toMatch(/1 confirmed/);
 
       // Verify the artifact exists with source lineage.
       const reflections = await pool.query(
@@ -204,7 +219,12 @@ describe("nova-mind-memory C9a live: passes 2-3 against real DDL", () => {
       // Second run with the SAME cycle_id: verified no-op (the unique
       // constraint blocks duplicates).
       const before = await pool.query(`SELECT COUNT(*)::int AS n FROM nova_reflections WHERE agent_id = 'nova'`);
-      const second = await runReflectPass({ registry, agentId: "nova", cycleId });
+      const second = await runReflectPass({
+        registry,
+        agentId: "nova",
+        cycleId,
+        deps: { review: confirmingReview },
+      });
       const after = await pool.query(`SELECT COUNT(*)::int AS n FROM nova_reflections WHERE agent_id = 'nova'`);
       expect(Number(after.rows?.[0]?.n)).toBe(Number(before.rows?.[0]?.n));
     },

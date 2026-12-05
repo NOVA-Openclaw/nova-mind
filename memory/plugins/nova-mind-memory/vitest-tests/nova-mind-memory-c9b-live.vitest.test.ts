@@ -99,7 +99,7 @@ beforeAll(async () => {
     migrations: [
       "memory/migrations/072_merge_facts_function.sql",
       "091_nova_intents.sql",
-      "093_maintenance_passes.sql",
+      "093_maintenance_passes.sql", "097_reflection_review.sql",
     ],
   });
 }, 180_000);
@@ -187,8 +187,22 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       const pool = seedPools[0];
       await seedFixture(pool);
 
-      // Pass 3 first (the promotion corpus is its output).
-      await runReflectPass({ registry, agentId: "nova", cycleId: "cycle-A" });
+      // Pass 3 first (the promotion corpus is its output).  DISCLOSED
+      // EDIT (F3, I)ruid ruling 2026-12-05): a reasoning-model review
+      // must confirm the candidate — the keyword-only path can no longer
+      // write a reflection, so this test injects a confirming review
+      // (what a green model returns) to keep its promotion intent.
+      const confirmingReview = async () => ({
+        verdict: "confirm" as const,
+        pattern: "The seeded theme recurs across the fixture facts.",
+        rationale: "The fixture facts corroborate it.",
+      });
+      await runReflectPass({
+        registry,
+        agentId: "nova",
+        cycleId: "cycle-A",
+        deps: { review: confirmingReview },
+      });
       const before = await factSnapshot(pool);
 
       // promoteLessons: true — the OPT-IN flag (default false); the
@@ -406,13 +420,23 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       // Full second cycle: reflect (fresh cycle_id, but inside the 24h
       // dedupe window => zero new reflections) + promote (merges into
       // the existing lesson, promotes metadata only).
+      // Cycle-B inside the dedupe window: the theme is DECIDED (never
+      // re-asked) — this reviewer must NOT be called; a fresh local
+      // binding keeps the test self-contained.
+      const cycleBReview = async () => ({
+        verdict: "confirm" as const,
+        pattern: "unreachable",
+        rationale: "unreachable",
+      });
       const reflectDetail = await runReflectPass({
         registry,
         agentId: "nova",
         cycleId: "cycle-B",
+        deps: { review: cycleBReview },
       });
-      expect(reflectDetail).toMatch(/reflected 0 themes/);
-      expect(reflectDetail).toMatch(/skipped 1 recently-reflected/);
+      // F3 wording: the already-confirmed theme is DECIDED inside the
+      // dedupe window — no new candidates, no review calls.
+      expect(reflectDetail).toMatch(/0 candidates/);
       const promoteDetail = await runPromotePass({
         registry,
         agentId: "nova",

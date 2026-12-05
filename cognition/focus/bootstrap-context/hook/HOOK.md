@@ -18,6 +18,45 @@ Loads agent context from PostgreSQL database instead of filesystem files.
 6. Falls back to static files in `~/.openclaw/bootstrap-fallback/` if database unavailable
 7. Uses emergency minimal context if everything fails
 
+## Focus Subagent Sessions (nova-mind#850)
+
+A **focus** is a same-agent subagent spawn whose domain assignment rides the
+spawn label: `Focus[<domain>]`, comma-separated for several
+(`Focus[Domain A, Domain B]`). For any subagent session (session key shaped
+`agent:<id>:subagent:<uuid>`) the hook:
+
+1. Resolves the label from `event.context.sessionLabel` (the nova-openclaw#268
+   fork patch) first; when absent (older gateways), falls back to a
+   try/catch-guarded read of the child session entry's own stored label from
+   its per-agent session store (`~/.openclaw/agents/<id>/agent/
+   openclaw-agent.sqlite`, table `session_nodes`) — internals, best-effort.
+   `context.sessionLabel` wins on disagreement.
+2. Picks the query:
+   - Labeled focus → `get_agent_focus_bootstrap(agent, <domains>)`:
+     UNIVERSAL + GLOBAL + the agent's AGENT rows **minus HEARTBEAT** + the
+     labeled domains' DOMAIN/WORKFLOW rows **only** (never the agent's own
+     orchestrator domains) + the `FOCUS_SCOPE` clause.
+   - Same-agent subagent without a `Focus[...]` label →
+     `get_agent_focus_bootstrap(agent, NULL)`: the agent's full bootstrap
+     (own domains, own WORKFLOW rows) **minus HEARTBEAT**, no scope clause.
+   - Cross-agent named subagent (spawner is a different agent) without a
+     label → unchanged `get_agent_bootstrap(agent)`: byte-identical
+     selection to the pre-#850 behavior.
+   - Unknown domain in the label → no DOMAIN/WORKFLOW rows for it, one
+     warning line (a PG NOTICE surfaced by the hook), never an error and
+     never a fallback to the agent's own domains.
+3. Names **every** returned file `AGENTS.md` (each keeps its distinct
+   `db:<source>/<filename>` path). OpenClaw's post-hook session filter keeps
+   only AGENTS.md-named files for subagent sessions — before #850 the
+   hook's nameless `db:` records were silently dropped for **every** subagent
+   session (full query cost paid, zero context delivered). The path-keyed
+   dedupe keeps all same-named files distinct.
+
+Non-subagent sessions keep the exact pre-#850 file shape and query
+(byte-identical). If the DB is unavailable, the label-lookup fallback
+degrades to the same static-file fallback path as everything else — a broken
+session store never hangs or throws.
+
 ## Database Table
 
 - `agent_bootstrap_context` - All bootstrap context (UNIVERSAL, GLOBAL, DOMAIN, AGENT types)

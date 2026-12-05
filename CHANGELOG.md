@@ -1,5 +1,39 @@
 # Changelog
 
+### Batch: focus-bootstrap-850 (Issue #850)
+
+SE Run #1572. Focus subagents are same-agent subagent spawns whose domain
+assignment rides the spawn label (`Focus[<domain>, ...]`).
+
+#### Added
+- **`get_agent_focus_bootstrap(agent, domains)`** sibling function
+  (`cognition/migrations/067_focus_bootstrap.sql`, synced into
+  `database/schema.sql`). Additive only — `get_agent_bootstrap()` is
+  untouched, so primary sessions and cross-agent named subagents keep a
+  byte-identical selection. Composition: UNIVERSAL + GLOBAL + the agent's
+  AGENT rows minus HEARTBEAT + the labeled domains' DOMAIN/WORKFLOW rows
+  only (or the agent's own domain selection when no label is present) +
+  the `FOCUS_SCOPE` clause in focus mode. Unknown labeled domains degrade
+  to empty with a NOTICE, never an error and never a fallback to the
+  agent's own domains.
+- **Focus handling in the bootstrap hook**
+  (`cognition/focus/bootstrap-context/hook/handler.ts`): subagent sessions
+  resolve their label from `event.context.sessionLabel`
+  (nova-openclaw#268) with a try/catch-guarded session-entry fallback; and
+  every file returned for a subagent session is named `AGENTS.md` (distinct
+  `db:` paths) — fixing the pre-#850 delivery bug where OpenClaw's post-hook
+  AGENTS.md-only allowlist silently dropped **all** db-sourced bootstrap
+  content for **every** subagent session while the full query was still
+  paid. Cross-agent named subagents now receive their (unchanged)
+  selection for the first time — an intentional delivery change, not a
+  regression.
+- **Tests**: `tests/test_focus_bootstrap.py` (SQL-level DOMAIN/SNAP/SIZE/
+  SCOPE cases against the ephemeral scratch DB built by
+  `tests/build_focus_scratch_db.sh`), extended
+  `cognition/focus/bootstrap-context/hook/handler.test.ts` (DELIVER,
+  DOMAIN-04..07, SCOPE, MEM, FALLBACK cases). The pre-fix delivery bug was
+  reproduced on the exact production build 6feae2a4854 (TC-850-DELIVER-03).
+
 ### Batch: d100-weights-803 (Issue #803)
 
 SE Run #1481. Adds per-slot weights to the D100 motivation table and rewrites

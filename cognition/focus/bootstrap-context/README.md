@@ -127,6 +127,25 @@ JOIN agent_domains ad ON a.id = ad.agent_id
 WHERE ad.domain_topic = 'Software Engineering';
 ```
 
+## Focus Subagents (nova-mind#850)
+
+A **focus** is a same-agent subagent spawn whose domain assignment rides the
+spawn label `Focus[<domain>]` (comma-separated for several). Focus
+bootstraps are served by the sibling function `get_agent_focus_bootstrap(agent,
+domains)` (migration `cognition/migrations/067_focus_bootstrap.sql`):
+
+- UNIVERSAL + GLOBAL (identical to the primary selection)
+- the agent's AGENT rows **minus HEARTBEAT** (the parent already heartbeats)
+- the labeled domains' DOMAIN/WORKFLOW rows only — never the agent's own
+  orchestrator domains — or, without a label, the agent's own domain selection
+- the `FOCUS_SCOPE` clause in focus mode
+- unknown labeled domains degrade to empty (with a NOTICE), never an error
+
+`get_agent_bootstrap()` itself is untouched: primary sessions and cross-agent
+named subagents keep a byte-identical selection. See the hook's `HOOK.md` for
+the delivery mechanics (AGENTS.md naming for subagent sessions, sessionLabel
+resolution order).
+
 ## Database Schema
 
 ### Table: `agent_bootstrap_context`

@@ -4,15 +4,19 @@ OpenClaw **memory-slot plugin** (`kind: "memory"`) that replaces memory-core for
 NOVA and peer agents with the nova-mind PostgreSQL/pgvector database
 (nova-mind#430, SE run #1509).
 
-## Status (C2 skeleton)
+## Status (implementation complete, in verification — SE #1509 step 5)
 
-This is the approved skeleton. What exists now: manifest + config schema,
-the eight-key `registerMemoryCapability` payload, exact-name tool stubs, and
-the credential loader. What lands next (SE #1509 chunk plan): C3 per-agent
-pools + health, C4 provider runtime + audience isolation, C5 hybrid
-`memory_search`, C6 `memory_get` path addressing, C7 `intent`, C8/C9
-maintenance scheduler (the four passes), C10 flush resolver, C11 CLI +
-prompt fidelity, C12/C13 gateway-harness + CI dual-run.
+All planned chunks are implemented: the eight-key capability payload
+(C2), per-agent pools + health + the ivfflat canary (C3, TC-430-137),
+provider runtime + audience isolation (C4), the KNN-split hybrid
+`memory_search` on ivfflat + GIN (C5, C14), `memory_get` path addressing
+(C6), `intent` (C7), the maintenance scheduler's passes (C8/C9), the
+flush resolver (C10), CLI + prompt fidelity (C11), the gateway harness +
+CI dual-run + production-scale latency gates, all five green (C12/C13),
+and the QA step-6 loop-back fixes (D1-D9).  Tool-call-level parity for
+`memory_search`/`intent` remains untested pending nova-mind#851 (the
+tsx/ESM interop blocker); see the substitution note under TC-430-089/090
+in `tests/TEST-CASES-ISSUE-430.md`.
 
 ## Deployed config
 

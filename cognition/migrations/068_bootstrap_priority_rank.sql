@@ -28,6 +28,18 @@
 -- (it refreshes the shared_bootstrap_context foreign-table definition, so
 -- 069 must already be applied remotely or the new column cannot map).
 
+-- 0. ROUTE GUARD: this migration is for each PEER memory DB. Applying it to
+--    shared_memory would add a local table column and helper to the shared
+--    base database, which migration 069 owns.
+DO $route_guard$
+BEGIN
+    IF current_database() = 'shared_memory' THEN
+        RAISE EXCEPTION
+            'migration 068 (bootstrap priority rank, PEER side) must never run on shared_memory — apply migration 069 there instead';
+    END IF;
+END
+$route_guard$;
+
 -- 1. The column on the LOCAL base table (idempotent) and the foreign-table
 --    definition refresh. The shared BASE column lives in shared_memory
 --    (migration 069); ALTER TABLE on a foreign table only updates the local

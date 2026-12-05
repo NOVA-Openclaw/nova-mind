@@ -337,6 +337,17 @@ describe("nova-mind#850: parseFocusLabel and domain canonicalization (v3)", { co
     assert.deepStrictEqual(canonicalizeFocusDomains(["Typo Domain"], known), ["Typo Domain"]);
   });
 
+  it("TC-850-DOMAIN-12: bracket spacing variants all resolve to the same domain list", async () => {
+    const { parseFocusLabel } = await importFreshHandler("parse-05");
+    assert.deepStrictEqual(parseFocusLabel("Focus[Quality Assurance]"), ["Quality Assurance"]);
+    assert.deepStrictEqual(parseFocusLabel("Focus[ Quality Assurance ]"), ["Quality Assurance"]);
+    assert.deepStrictEqual(parseFocusLabel("Focus[  Quality Assurance  ]"), ["Quality Assurance"]);
+    assert.deepStrictEqual(parseFocusLabel("Focus[\tQuality Assurance\t]"), ["Quality Assurance"]);
+    assert.deepStrictEqual(parseFocusLabel("Focus[ A , B ]"), ["A", "B"]);
+    // Inner-domain spacing is preserved verbatim (only ends are trimmed).
+    assert.deepStrictEqual(parseFocusLabel("Focus[Quality  Assurance]"), ["Quality  Assurance"]);
+  });
+
   it("subagent detection mirrors OpenClaw's key shapes", async () => {
     const { isSubagentSessionKey } = await importFreshHandler("parse-04");
     assert.strictEqual(isSubagentSessionKey(SUBAGENT_KEY), true);
@@ -387,6 +398,23 @@ describe("nova-mind#850 TC-850-DELIVER-01/SCOPE-04/MEM-01: subagent delivery sha
     assert.ok(memory, "MEMORY row must be delivered for subagent sessions");
     assert.strictEqual(memory.name, "AGENTS.md");
     assert.strictEqual(memory.content, "memory");
+  });
+
+  it("TC-850-MEM-02 (hook half): db:AGENT/MEMORY.md named AGENTS.md survives the root-memory privacy filter", async () => {
+    const mod = await importFreshHandler("mem-02");
+    const { event } = await runHandler(
+      mod,
+      { domains: ["Quality Assurance"] },
+      { agentId: "nova", sessionKey: SUBAGENT_KEY, sessionLabel: "Focus[Quality Assurance]" },
+    );
+    const files = bootstrapFilesOf({ event, calls: [] });
+    const memory = files.find((file) => file.path === "db:AGENT/MEMORY.md");
+    // The root-memory filter keys on name MEMORY.md / resolved workspace
+    // path; the db: synthetic path with name AGENTS.md matches neither, so
+    // the MEMORY AGENT row survives. (The OpenClaw-side unit over
+    // filterRootMemoryBootstrapFiles lives in nova-openclaw#269.)
+    assert.ok(memory, "db:AGENT/MEMORY.md must survive for subagent sessions");
+    assert.strictEqual(memory.name, "AGENTS.md");
   });
 
   it("SNAP-01 (hook half): non-subagent sessions keep the unchanged query, HEARTBEAT, and nameless files", async () => {

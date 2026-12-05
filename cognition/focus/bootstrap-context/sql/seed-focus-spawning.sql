@@ -2,7 +2,7 @@
 --
 -- FOR NOVA'S REVIEW — do NOT auto-apply. This file inserts an editable
 -- GLOBAL bootstrap record that every agent (and every peer, via the shared
--- bootstrap rows) receives alongside the hook's generated domain index.
+-- bootstrap rows) receives alongside the hook's generated domain list.
 -- Run on shared_memory (GLOBAL rows live there; peers receive them via
 -- their shared_bootstrap_context FDW view):
 --
@@ -19,14 +19,14 @@ SELECT
     'FOCUS_SPAWNING',
     $seed$# Spawning a focus thread
 
-A focus is a same-agent subagent spawn that works one brief in one domain,
+A focus is a same-agent subagent spawn that works one brief in one or more domains,
 keeping your identity and tools while staying inside the brief. Spawn one
 with the `sessions_spawn` tool:
 
 - **Omit `agentId`** — the focus runs as you.
 - **`label`**: `Focus[<domain>]` for one or more domains, comma-separated
   (`Focus[Domain A, Domain B]`). The label names the domain(s) whose DOMAIN
-  and WORKFLOW records the focus receives. Check the live domain index
+  and WORKFLOW records the focus receives. Check the live domain list
   (delivered next to this record, regenerated on every bootstrap) for the
   valid spellings; casing and hyphen/space variants are matched.
 - **`task`**: the brief, and nothing more. The orchestrator owns the plan;

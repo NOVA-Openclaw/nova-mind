@@ -23,6 +23,25 @@ implements the FINAL v3 design (test-design-v3.md).
   10, 90-gap between bands; NOT auto-applied).
 - FOCUS_SPAWNING seed wording: 'one or more domains'.
 
+#### Gem step-6 QA follow-ups (69/69 passed, re-run cold)
+- Migration route guards: 069 refuses any database that is not shared_memory
+  (test/scratch/rehearsal names exempted for fixtures); 068 refuses
+  shared_memory outright. Both proven: 069 on a neutral-named scratch DB
+  aborts before any DDL.
+- Postflight wiring: bootstrap_assert_no_rank_conflicts() now runs in the
+  hook's install.sh verification on every install (fails the install on a
+  collision; informational before migration 068 exists).
+- FOCUS_SPAWNING seed wording: 'one or more domains'; 'domain list'
+  everywhere (hook-generated record heading included).
+- New tests: TC-850-DOMAIN-12 (bracket spacing), TC-850-MEM-02 (hook half
+  in nova-mind; the OpenClaw-side filterRootMemoryBootstrapFiles unit lives
+  in nova-openclaw#269).
+- tests/build_focus_fdw_scratch.sh: REAL-FDW rehearsal (shared-scratch base
+  + 069, peer-scratch FDW server/mapping/foreign tables + local base/view +
+  068, assertions A1..A5). BLOCKED pre-deploy on superuser: CREATE EXTENSION
+  postgres_fdw requires a superuser role (statement printed by the script,
+  routed to Graybeard per instruction — not worked around).
+
 #### Topology correction (I)ruid msg 1578665492359422013)
 - priority_rank sits on BOTH BASE tables: shared_memory.agent_bootstrap_context
   (new migration 069, run FIRST, with its own unique index + the widened

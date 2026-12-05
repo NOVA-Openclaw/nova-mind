@@ -527,7 +527,7 @@ export function buildDomainIndexContent(domains: string[]): string {
   const lines = domains.length > 0
     ? domains.map((d) => `- ${d}`).join('\n')
     : '- (no DOMAIN records exist yet)';
-  return `# Live focus domain index
+  return `# Live focus domain list
 
 Domains that currently have DOMAIN records (computed fresh for every
 bootstrap — spawn a focus with the label Focus[<domain>], one or more
@@ -849,7 +849,7 @@ export default async function handler(event: Record<string, any>) {
   if (!includeDiscovery) {
     files = files.filter((file) => file.path !== FOCUS_SPAWNING_PATH);
   } else if (!files.some((file) => file.path === FOCUS_SPAWNING_PATH)) {
-    console.log('[bootstrap-context] FOCUS_SPAWNING record not present yet (seed pending review) — domain index only');
+    console.log('[bootstrap-context] FOCUS_SPAWNING record not present yet (seed pending review) — domain list only');
   }
   if (includeDiscovery) {
     if (placeholderRanks.GENERATED_DOMAIN_LIST === undefined) {

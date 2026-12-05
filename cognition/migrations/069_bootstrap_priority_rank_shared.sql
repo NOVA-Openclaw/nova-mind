@@ -28,6 +28,21 @@
 -- and also splits large records (>6000 chars) into smaller ranked ones
 -- (candidates listed in SE #1572 run notes).
 
+-- 0. ROUTE GUARD: this migration is for shared_memory ONLY. Applying it to
+--    a peer DB would create a second, divergent shared base. Scratch/test
+--    databases (name contains test|scratch|rehearsal) are allowed so
+--    fixtures and the FDW rehearsal can mirror production.
+DO $route_guard$
+BEGIN
+    IF current_database() <> 'shared_memory'
+       AND current_database() !~ '(test|scratch|rehearsal)' THEN
+        RAISE EXCEPTION
+            'migration 069 (bootstrap priority rank, SHARED side) must run on shared_memory, not % — peer DBs get migration 068 instead',
+            current_database();
+    END IF;
+END
+$route_guard$;
+
 -- 1. The column (idempotent).
 ALTER TABLE agent_bootstrap_context
     ADD COLUMN IF NOT EXISTS priority_rank integer;

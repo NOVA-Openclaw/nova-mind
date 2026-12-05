@@ -1327,9 +1327,34 @@ function startLifecycleTimers(): void {
   stallTimer = setInterval(checkStall, activeConfig.stallCheckIntervalMs);
   stallTimer.unref();
 
+  // PROCESS-GLOBAL handler registry (D9, QA step-6 defect #9): the
+  // module-level `lifecycleInitialized` guard cannot see listeners
+  // registered by a PREVIOUS module instance, and vitest's
+  // resetModules-based suites re-import this module per test — every
+  // import re-registered SIGTERM/SIGINT/beforeExit on the SHARED process
+  // object and the old instances' listeners were unreachable for
+  // removal (measured: 11 > 10 → MaxListenersExceededWarning).  The
+  // registry removes any previously-tracked set before adding the new
+  // one, so at most ONE set exists per process; stopLifecycleTimers
+  // removes the current set and clears the registry.
+  const lifecycleRegistry = (globalThis as typeof globalThis & {
+    __nmeLifecycleHandlers?: Map<NodeJS.Signals | "beforeExit", () => void>;
+  }).__nmeLifecycleHandlers;
+  if (lifecycleRegistry) {
+    for (const [signal, handler] of lifecycleRegistry) {
+      process.removeListener(signal, handler);
+    }
+  }
+  const registry =
+    ((globalThis as typeof globalThis & {
+      __nmeLifecycleHandlers?: Map<NodeJS.Signals | "beforeExit", () => void>;
+    }).__nmeLifecycleHandlers ??= new Map());
   process.once("SIGTERM", emitShutdown);
   process.once("SIGINT", emitShutdown);
   process.on("beforeExit", emitShutdown);
+  registry.set("SIGTERM", emitShutdown);
+  registry.set("SIGINT", emitShutdown);
+  registry.set("beforeExit", emitShutdown);
 }
 
 function stopLifecycleTimers(): void {
@@ -1340,6 +1365,25 @@ function stopLifecycleTimers(): void {
   if (stallTimer) {
     clearInterval(stallTimer);
     stallTimer = null;
+  }
+  // Deregister the shutdown signal handlers (D9, QA step-6 defect #9):
+  // startLifecycleTimers registers SIGTERM/SIGINT/beforeExit on every
+  // start, but stop previously removed only the TIMERS — each start/stop
+  // cycle in the tests leaked 3 listeners and tripped
+  // MaxListenersExceededWarning after 4 cycles (11 > default 10).
+  // removeListener also covers the .once registrations (they only
+  // self-remove when FIRED).  Not raising the limit: the handlers are
+  // genuinely per-lifecycle, so teardown deregisters them.
+  process.removeListener("SIGTERM", emitShutdown);
+  process.removeListener("SIGINT", emitShutdown);
+  process.removeListener("beforeExit", emitShutdown);
+  const registry = (globalThis as typeof globalThis & {
+    __nmeLifecycleHandlers?: Map<NodeJS.Signals | "beforeExit", () => void>;
+  }).__nmeLifecycleHandlers;
+  if (registry) {
+    registry.delete("SIGTERM");
+    registry.delete("SIGINT");
+    registry.delete("beforeExit");
   }
 }
 

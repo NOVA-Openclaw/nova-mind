@@ -22,15 +22,21 @@
 #   A5 the hook assembles correctly against peer-scratch (subagent event →
 #      AGENTS.md-named files in rank order)
 #
+# PRE-PROVISIONED DBs (persistent scratch, owned by nova, postgres_fdw
+# installed by Graybeard): when the named DBs already exist, this script
+# REUSES them — it drops and recreates the OBJECTS inside (tables, views,
+# foreign tables, server, functions) and never the databases, and never the
+# postgres_fdw extension (dropping/recreating that needs superuser again).
+#
 # PREREQUISITE (BLOCKER): CREATE EXTENSION postgres_fdw requires superuser.
 # If this script exits 2, run the statement it prints as a superuser role
 # (route to Graybeard), then re-run:
 #     psql -d <peer-scratch-db> -c "CREATE EXTENSION IF NOT EXISTS postgres_fdw;"
-# ...or grant the creating role superuser for the duration.
+# NEVER work around this with ALTER ROLE ... SUPERUSER.
 #
 # Scratch DBs only: no data is copied (pg_dump --schema-only), no production
-# or shared_memory writes. Drop everything with:
-#     dropdb <shared-scratch>; dropdb <peer-scratch>
+# or shared_memory writes. Pre-provisioned DBs are left in place (objects
+# torn down); only DBs this script created itself are dropped at the end.
 #
 # Usage: bash tests/build_focus_fdw_scratch.sh [shared-db] [peer-db]
 set -uo pipefail
@@ -48,14 +54,54 @@ log()  { echo "[fdw-rehearsal] $*"; }
 fail() { echo "[fdw-rehearsal] FAIL: $*" >&2; exit 1; }
 skip() { echo "[fdw-rehearsal] SKIP: $*" >&2; exit 2; }
 
+db_exists() { psql -d postgres -t -A -c "SELECT 1 FROM pg_database WHERE datname='$1'" 2>/dev/null | grep -q 1; }
+
+# Teardown: drop the rehearsal OBJECTS, never the database or extension.
+# (Each object is a rehearsal-only name; production/shared_memory objects
+# live elsewhere.)
+teardown_shared() {
+  psql -d "$SHARED_DB" -q <<'SQL' 2>/dev/null
+DROP TABLE IF EXISTS public.agent_bootstrap_context CASCADE;
+DROP TABLE IF EXISTS public.ai_models CASCADE;
+SQL
+}
+teardown_peer() {
+  psql -d "$PEER_DB" -q <<'SQL' 2>/dev/null
+DROP VIEW IF EXISTS public.agent_bootstrap_context CASCADE;
+DROP VIEW IF EXISTS public.ai_models CASCADE;
+DROP TABLE IF EXISTS public.agent_bootstrap_context_local CASCADE;
+DROP FOREIGN TABLE IF EXISTS public.shared_bootstrap_context CASCADE;
+DROP FOREIGN TABLE IF EXISTS public.shared_ai_models CASCADE;
+DROP SERVER IF EXISTS shared_memory_server CASCADE;
+DROP FUNCTION IF EXISTS public.get_agent_bootstrap(text) CASCADE;
+DROP FUNCTION IF EXISTS public.get_agent_focus_bootstrap(text, text[]) CASCADE;
+DROP FUNCTION IF EXISTS public.bootstrap_set_rank(integer, integer) CASCADE;
+DROP FUNCTION IF EXISTS public.bootstrap_assert_no_rank_conflicts() CASCADE;
+SQL
+}
+
 assert_eq() { # assert_eq <label> <actual> <expected>
   if [[ "$2" != "$3" ]]; then fail "$1: expected '$3', got '$2'"; else log "PASS $1"; fi
 }
 
-dropdb --if-exists "$SHARED_DB"
-dropdb --if-exists "$PEER_DB"
-createdb "$SHARED_DB"
-createdb "$PEER_DB"
+REUSED_SHARED=0
+REUSED_PEER=0
+if db_exists "$SHARED_DB"; then
+  log "reusing pre-provisioned $SHARED_DB (tearing down rehearsal objects)"
+  teardown_shared
+  REUSED_SHARED=1
+else
+  createdb "$SHARED_DB"
+  log "created $SHARED_DB"
+fi
+if db_exists "$PEER_DB"; then
+  log "reusing pre-provisioned $PEER_DB (tearing down rehearsal objects)"
+  teardown_peer
+  REUSED_PEER=1
+else
+  createdb "$PEER_DB"
+  log "created $PEER_DB"
+fi
 
 # ---------------------------------------------------------------------------
 # 0. Extension preflight (BLOCKER lives here).
@@ -67,11 +113,16 @@ if ! psql -d "$PEER_DB" -t -c "SELECT 1 FROM pg_extension WHERE extname='postgre
 [BLOCKER] CREATE EXTENSION postgres_fdw needs superuser on the scratch DB.
 Run this as a superuser role (e.g. route to Graybeard), then re-run:
     psql -d $PEER_DB -c "CREATE EXTENSION IF NOT EXISTS postgres_fdw;"
-(Or: ALTER ROLE <creator> WITH SUPERUSER; for the session, then revert.)
+NEVER work around this with ALTER ROLE ... SUPERUSER (banned).
 Nothing else in the rehearsal can proceed without it — the peer-side
 SERVER/USER MAPPING/FOREIGN TABLE DDL all require the extension.
 
 BLOCKER
+    # Never leave self-created DBs behind on the blocker path: the
+    # pre-provisioned databases may arrive while this is pending, and a
+    # half-built DB with the reserved name would collide with provisioning.
+    if [[ "$REUSED_SHARED" != "1" ]]; then dropdb --if-exists "$SHARED_DB"; fi
+    if [[ "$REUSED_PEER" != "1" ]]; then dropdb --if-exists "$PEER_DB"; fi
     skip "postgres_fdw extension unavailable to this role"
   fi
 fi
@@ -184,4 +235,10 @@ rm -rf "$A5_HOME"
 
 echo ""
 log "REHEARSAL COMPLETE: $SHARED_DB <-> $PEER_DB"
-log "Drop with: dropdb $SHARED_DB; dropdb $PEER_DB"
+if [[ "$REUSED_SHARED" != "1" ]]; then
+  log "created $SHARED_DB this run — drop with: dropdb $SHARED_DB"
+fi
+if [[ "$REUSED_PEER" != "1" ]]; then
+  log "created $PEER_DB this run — drop with: dropdb $PEER_DB"
+fi
+log "pre-provisioned DBs keep running: objects are torn down on re-run"

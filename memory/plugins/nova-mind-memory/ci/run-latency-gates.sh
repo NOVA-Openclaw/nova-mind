@@ -17,15 +17,17 @@
 # raw p95s before the verdicts.  Embedding round trips go to the local
 # Ollama (read-only) and are measured SEPARATELY from DB time.
 #
-# CURRENT STATE (2026-12-04, recorded finding): TC-119 (memory_search
-# p95 <= 750ms) and TC-122 (concurrent <= 2x baseline) FAIL at production
-# scale — p95 1,330ms solo / ~3,000ms 3-way concurrent.  Root cause (in
-# src/search.ts buildHybridSql): the hybrid query computes cosine +
-# ts_rank over the ENTIRE corpus and selects candidates with
-# `ORDER BY id LIMIT`, using neither the ivfflat index (measured KNN path:
-# 13ms) nor any content tsvector index (keyword scan: 479ms).  The gates
-# are doing exactly what they were pinned to do: this is a pre-cutover
-# release-gate finding, not a harness artifact.  TC-120/121/123 pass.
+# CURRENT STATE (2026-12-05, updated by the QA step-6 loop-back, D6):
+# ALL FIVE GATES PASS (since the C14 KNN-split + migration 096 landed at
+# c274cf9, independently remeasured by QA and by the C14 full re-run).
+# Measured at production scale (119,845-row synthetic corpus):
+#   TC-119 memory_search p50=131ms p95=178ms (<= 750ms) | embed p95=53ms
+#   TC-120 memory_get p95=1ms (<= 150ms) | TC-121 lane-1 118ms (<= 15,000ms)
+#   TC-122 concurrent p95s 192/231/191ms (<= 2x 178ms)
+#   TC-123 regression gate: spares <25% injections, fires >25%.
+# The historical pre-C14 failure (p95 1,330ms solo; ORDER BY id candidate
+# selection; no index use) is preserved in tests/TEST-CASES-ISSUE-430.md's
+# C13b findings + C14 resolution sections.
 set -euo pipefail
 
 PLUGIN_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

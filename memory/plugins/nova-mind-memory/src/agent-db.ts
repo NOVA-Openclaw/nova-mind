@@ -201,6 +201,15 @@ async function probeIvfflatCanary(
   pool: AgentPoolLike,
   database: string
 ): Promise<string | null> {
+  // Explicit opt-out (NMM_IVFFLAT_CANARY=off): the canary is an
+  // OPERATIONAL deployment probe; unit-shaped fixtures that name
+  // pre-existing databases (e.g. c11a's CLI-shape tests, whose fixture
+  // config names nova_memory — a pre-existing read-only contact) opt
+  // out rather than adding index probes on databases they do not own.
+  if (process.env.NMM_IVFFLAT_CANARY === "off") {
+    ivfflatCanaryCache.set(database, null);
+    return null;
+  }
   const cached = ivfflatCanaryCache.get(database);
   if (cached !== undefined) return cached;
   let reason: string | null = null;

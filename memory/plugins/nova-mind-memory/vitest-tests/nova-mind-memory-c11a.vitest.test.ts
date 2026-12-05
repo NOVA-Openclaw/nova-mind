@@ -13,6 +13,15 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import register from "../src/index.ts";
+
+// D1 canary opt-out (disclosed fixture edit): the CLI-shape tests below
+// drive the REAL register() whose fixture config names nova_memory (a
+// pre-existing read-only contact for PROBE_SQL).  The TC-430-137 ivfflat
+// canary would add index probes against that same pre-existing database
+// from unit context — it is an OPERATIONAL deployment probe, so this
+// unit suite opts out explicitly; the canary's own tests live in
+// nova-mind-memory-c137-ivfflat-canary.vitest.test.ts on throwaway DBs.
+process.env.NMM_IVFFLAT_CANARY = "off";
 import type { PluginApi } from "../src/plugin-types.ts";
 import type { CliCommandNode } from "../src/cli.ts";
 import { normalizePluginConfig } from "../src/config.ts";
@@ -75,6 +84,8 @@ interface CliCapture {
   api: PluginApi;
   program: ReturnType<typeof makeFakeProgram>["root"];
   logs: string[];
+  /** The metadata argument of the api.registerCli call (D3). */
+  cliMetadata?: unknown;
 }
 
 /** Drive the REAL register() and capture its registerCli wiring. */
@@ -85,6 +96,7 @@ function makeCliApi(pluginConfig: Record<string, unknown> = {}): CliCapture {
     logs: [],
   };
   let registrar: ((ctx: { program: unknown }) => void) | undefined;
+  let cliMetadata: unknown | undefined;
   const { program, root } = makeFakeProgram();
   capture.program = root;
   const api = {
@@ -100,8 +112,13 @@ function makeCliApi(pluginConfig: Record<string, unknown> = {}): CliCapture {
     registerService: vi.fn(),
     registerCommand: vi.fn(),
     on: vi.fn(),
-    registerCli: (r: (ctx: { program: unknown }) => void) => {
+    registerCli: (r: (ctx: { program: unknown }) => void, metadata?: unknown) => {
       registrar = r;
+      // D3 (QA step-6 defect #3): capture the METADATA argument too —
+      // 42064c8's fix (the REAL registrar drops a registration without
+      // explicit commands metadata, command-descriptor-utils.ts:90-93)
+      // had zero regression coverage anywhere.
+      cliMetadata = metadata;
     },
   } as unknown as PluginApi;
   register(api);
@@ -110,6 +127,7 @@ function makeCliApi(pluginConfig: Record<string, unknown> = {}): CliCapture {
   // routes `openclaw memory` to the memory slot owner).
   (registrar as (ctx: { program: unknown }) => void)({ program });
   capture.api = api;
+  capture.cliMetadata = cliMetadata;
   return capture;
 }
 
@@ -151,6 +169,18 @@ function makeRegistry(pool: AgentPoolLike): AgentDbRegistry {
 
 describe("nova-mind-memory C11a: CLI wiring (TC-430-017/018 unit halves)", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("D3 (42064c8 regression): api.registerCli is called WITH commands metadata naming 'memory'", () => {
+    // Without the explicit metadata, the REAL registrar DROPS the whole
+    // CLI registration (command-descriptor-utils.ts:90-93) — the
+    // previously-shipped bug.  The stub above must NOT swallow the
+    // metadata argument.
+    const capture = makeCliApi();
+    expect(capture.cliMetadata).toBeDefined();
+    const metadata = capture.cliMetadata as { commands?: unknown };
+    expect(Array.isArray(metadata.commands)).toBe(true);
+    expect(metadata.commands).toContain("memory");
+  });
 
   it("TC-430-017 (unit): register() wires `openclaw memory` status|search|index through registerCli", () => {
     const capture = makeCliApi({

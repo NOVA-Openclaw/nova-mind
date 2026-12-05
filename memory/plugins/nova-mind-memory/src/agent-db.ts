@@ -121,13 +121,30 @@ interface AgentEntry {
    * embeddingIssue (degraded, with remediation in the reason).
    */
   ivfflatDegraded?: string | null;
+  /**
+   * G2 (F3 observability): a non-fatal reflection-stall notice set by
+   * pass 3 when candidates sit pending because NO REVIEWER is wired
+   * (api.runtime.llm absent — the F3 'never auto-accepted' rule means
+   * they stall indefinitely).  health() reports it as a DETAIL FIELD,
+   * never a degraded status: the existing degraded cases
+   * (embeddingIssue, ivfflatDegraded) impair CORE SEARCH QUALITY, while
+   * a reflection stall leaves search/get/facts fully functional —
+   * degrading the aggregate would overstate and page operators on a
+   * healthy core.  Cleared by a cycle that leaves no such pendings.
+   */
+  reflectionStall?: string | null;
 }
 
 /** Aggregate health shape: operational fields only, no DSN, no secrets. */
 export interface RegistryHealth {
   status: "ready" | "degraded" | "unavailable";
   details: {
-    agents: Record<string, { status: EntryStatus; reason?: string }>;
+    agents: Record<string, {
+      status: EntryStatus;
+      reason?: string;
+      /** G2: non-fatal reflection-stall notice (F3's no-reviewer case). */
+      reflectionStall?: string;
+    }>;
     readyCount: number;
   };
 }
@@ -539,6 +556,17 @@ export class AgentDbRegistry {
   }
 
   /**
+   * G2: record or clear the reflection-stall notice (pass 3 sets it
+   * when candidates pend on a missing reviewer; a cycle that leaves no
+   * such pendings clears it — recovery is automatic, like the
+   * embedding-issue path).
+   */
+  noteReflectionStall(agentId: string, issue: string | null): void {
+    const entry = this.entries.get(agentId);
+    if (entry) entry.reflectionStall = issue;
+  }
+
+  /**
    * Aggregate health for ANY authenticated caller (TC-430-006/029):
    * per-agent status codes and counts only — never database names, hosts,
    * DSNs or credentials.  Never throws: health must answer everyone.
@@ -562,6 +590,8 @@ export class AgentDbRegistry {
           : entry.reason
             ? { reason: entry.reason }
             : {}),
+        // G2: the stall is a DETAIL field, never a status change.
+        ...(entry.reflectionStall ? { reflectionStall: entry.reflectionStall } : {}),
       };
       if (degradedByIssue) anyIssueDegraded = true;
       if (entry.status === "ready" && !degradedByIssue) ready++;

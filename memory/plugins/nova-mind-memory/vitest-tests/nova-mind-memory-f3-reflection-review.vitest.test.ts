@@ -392,6 +392,41 @@ describe("F3: the reviewed reflection pass", () => {
   );
 
   it(
+    "G2: a no-reviewer stall surfaces in health() as a NON-FATAL detail, and clears when a reviewer arrives",
+    { timeout: 120_000 },
+    async () => {
+      await seedThemeFacts("aurora", 3);
+      const registry = makeRegistry();
+      try {
+        // Cycle 1, no reviewer: the candidate pends with 'no reviewer
+        // wired' — health() must SURFACE the stall (a detail field, NOT
+        // a status change: search/get stay fully functional).
+        await runReflectPass({ registry, agentId: "nova", cycleId: "g2-stall" });
+        const stalled = registry.health();
+        const agent = stalled.details.agents.nova;
+        expect(agent.reflectionStall).toContain("no reviewer wired");
+        expect(agent.reflectionStall).toContain("nothing is auto-accepted");
+        expect(agent.status).toBe("ready"); // NON-FATAL: no degraded status
+
+        // Cycle 2 with a confirming reviewer: the stall CLEARS (and the
+        // aurora candidate confirms).
+        const review = vi.fn(async () => ({ ...CONFIRM } as never));
+        await runReflectPass({
+          registry,
+          agentId: "nova",
+          cycleId: "g2-clear",
+          deps: { review },
+        });
+        const cleared = registry.health();
+        expect(cleared.details.agents.nova.reflectionStall).toBeUndefined();
+        expect(cleared.details.agents.nova.status).toBe("ready");
+      } finally {
+        await registry.closeAll();
+      }
+    }
+  );
+
+  it(
     "idempotent per cycle id: a re-run with the SAME cycleId writes nothing new",
     { timeout: 120_000 },
     async () => {

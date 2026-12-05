@@ -388,6 +388,7 @@ export async function runReflectPass(params: {
   let confirmed = 0;
   let rejected = 0;
   let stillPending = 0;
+  let stalledNoReviewer = 0;
   for (const item of capped) {
     const deterministicText =
       `Recurring theme "${item.theme}" across ${item.recurrenceCount} recent facts (${item.keywords.slice(0, 4).join(", ")}).`;
@@ -523,12 +524,30 @@ export async function runReflectPass(params: {
             );
           }
           if (exhausted) rejected++;
-          else stillPending++;
+          else {
+            stillPending++;
+            if (failure === "no reviewer wired") stalledNoReviewer++;
+          }
         }
       });
     } catch {
       /* a single failed write never blocks the rest */
     }
+  }
+  // G2 (F3 observability): surface a NO-REVIEWER stall in health() as a
+  // non-fatal detail — without this, candidates could sit 'pending'
+  // forever with nothing reporting it.  Cleared automatically by any
+  // cycle that leaves no such pendings (recovery mirrors the
+  // embedding-issue path).
+  if (stalledNoReviewer > 0) {
+    params.registry.noteReflectionStall(
+      params.agentId,
+      `${stalledNoReviewer} reflection candidate(s) pending: no reviewer wired ` +
+        `(api.runtime.llm absent) — pass 3 stalls until a reviewer is available; ` +
+        `nothing is auto-accepted`
+    );
+  } else if (capped.length > 0) {
+    params.registry.noteReflectionStall(params.agentId, null);
   }
   return `reviewed ${capped.length} candidates from ${facts.length} facts: ${confirmed} confirmed, ${rejected} rejected, ${stillPending} pending (${deferred} deferred by the cycle cap)`;
 }

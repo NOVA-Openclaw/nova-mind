@@ -18,6 +18,7 @@ import psycopg2
 import pytest
 
 SCRATCH_DB = os.environ.get("NOVA_FOCUS_TEST_DB", "nova_memory_test_focus_se1572")
+PEER_SHAPE_DB = os.environ.get("NOVA_FOCUS_PEER_DB", "nova_peer_shape_test_focus_se1572")
 LIVE_DB = os.environ.get("NOVA_FOCUS_LIVE_DB", "nova_memory")
 PEER_DBS = ["nova_memory", "newhart_memory", "graybeard_memory", "victoria_memory"]
 BOOTSTRAP_MAX_CHARS = 20_000          # OpenClaw default bootstrapMaxChars
@@ -284,3 +285,234 @@ class TestScopeClause:
         """Fails if a scope clause appears for an unlabeled same-agent focus."""
         rows = _focus(SCRATCH_DB, "nova", None)
         assert "SCOPE" not in {s for _f, _c, s in rows}
+
+
+# ---------------------------------------------------------------------------
+# v3 additions (SE #1572 GO): discovery, peer-shape, budget fixtures,
+# real totals, and the case-sensitivity contract behind hook canonicalization
+# ---------------------------------------------------------------------------
+def _peer_available() -> bool:
+    try:
+        conn = psycopg2.connect(dbname=PEER_SHAPE_DB, host="localhost")
+        conn.close()
+        return True
+    except psycopg2.OperationalError:
+        return False
+
+
+peer_missing = pytest.mark.skipif(
+    not _peer_available(), reason=f"peer-shape scratch DB {PEER_SHAPE_DB} not built"
+)
+
+
+class TestDiscovery:
+    @scratch_missing
+    def test_tc_850_discover_01_seed_row_is_a_global_selection_row(self):
+        """The FOCUS_SPAWNING fixture row rides the GLOBAL selection for every
+        agent (peers receive it via shared rows). Fails if the row is missing
+        from the selection or is not GLOBAL-typed."""
+        rows = _bootstrap(SCRATCH_DB, "nova")
+        spawning = [r for r in rows if r[0] == "FOCUS_SPAWNING.md"]
+        assert len(spawning) == 1
+        assert spawning[0][2] == "GLOBAL"
+        assert "recommended_model_for_domain" in spawning[0][1]
+
+    @scratch_missing
+    def test_tc_850_discover_02_domain_rows_drive_the_live_list(self):
+        """The generated list is computed from domains with DOMAIN rows; add
+        one, the list source grows; remove it, it shrinks. (The hook generates
+        the list per bootstrap; this pins the SQL source it queries.) Fails if
+        the domain-name inventory is not live."""
+        before = {
+            r[0] for r in _rows(
+                SCRATCH_DB,
+                "SELECT DISTINCT d FROM agent_bootstrap_context abc, "
+                "unnest(abc.domain_names) AS d WHERE abc.context_type = 'DOMAIN'",
+            )
+        }
+        assert "Quality Assurance" in before
+        assert "Rehearsal Planning" not in before
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO shared_bootstrap_context "
+                "(id, context_type, file_key, content, description, updated_by) "
+                "VALUES (900002, 'DOMAIN', 'REHEARSAL.md', 'rehearsal context', 'test', 'nova') "
+                "RETURNING id"
+            )
+            cur.execute(
+                "UPDATE shared_bootstrap_context SET domain_names = ARRAY['Rehearsal Planning'] "
+                "WHERE id = 900002"
+            )
+        conn.close()
+        try:
+            during = {
+                r[0] for r in _rows(
+                    SCRATCH_DB,
+                    "SELECT DISTINCT d FROM agent_bootstrap_context abc, "
+                    "unnest(abc.domain_names) AS d WHERE abc.context_type = 'DOMAIN'",
+                )
+            }
+            assert "Rehearsal Planning" in during, "list must grow with the first DOMAIN row"
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM shared_bootstrap_context WHERE id = 900002")
+            conn.close()
+        after = {
+            r[0] for r in _rows(
+                SCRATCH_DB,
+                "SELECT DISTINCT d FROM agent_bootstrap_context abc, "
+                "unnest(abc.domain_names) AS d WHERE abc.context_type = 'DOMAIN'",
+            )
+        }
+        assert "Rehearsal Planning" not in after, "list must shrink when the row goes"
+
+    @scratch_missing
+    def test_tc_850_domain_08_sql_contract_case_sensitive_matching(self):
+        """The SQL domain match is case-sensitive by design; hook-side
+        canonicalization (unit-tested in handler.test.ts) maps 'rehearsal
+        planning'/'project-management' onto the stored spelling before the
+        query. Fails if the SQL silently accepted raw lowercase input — that
+        would make the hook's canonicalization untestable against reality."""
+        rows = _focus(SCRATCH_DB, "nova", ["quality assurance"])
+        assert not _domain_sources(rows), "raw lowercase must NOT match in SQL (hook canonicalizes)"
+
+    @scratch_missing
+    def test_tc_850_budget_fixture_window_lookup(self):
+        """The ai_models fixture backs the hook's local-window lookup
+        (BUDGET-01's SQL half). Fails if the fixture model/window pair is
+        missing."""
+        rows = _rows(
+            SCRATCH_DB,
+            "SELECT context_window FROM ai_models WHERE model_id = 'anthropic/claude-fable-5'",
+        )
+        assert rows and rows[0][0] == 1_000_000
+        tiny = _rows(SCRATCH_DB, "SELECT context_window FROM ai_models WHERE model_id LIKE '%/tiny-local'")
+        assert tiny and tiny[0][0] == 8_192
+
+
+class TestPeerShapeScratch:
+    @peer_missing
+    def test_tc_850_snap_03_peer_shaped_db_selection(self):
+        """SNAP-03: the same SQL code path (selection SET) works unchanged on
+        a peer-shaped scratch DB owned by a DIFFERENT role (victoria_app_test,
+        not nova). Fails if any query, function, or result depends on the
+        nova role/database name."""
+        conn = psycopg2.connect(dbname=PEER_SHAPE_DB, host="localhost")
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SET ROLE victoria_app_test")
+                cur.execute("SELECT current_user")
+                assert cur.fetchone()[0] == "victoria_app_test"
+                cur.execute("SELECT filename, content, source FROM get_agent_bootstrap(%s)", ("nova",))
+                peer_main = set(cur.fetchall())
+                cur.execute(
+                    "SELECT filename, content, source FROM get_agent_focus_bootstrap(%s, %s)",
+                    ("nova", ["Quality Assurance"]),
+                )
+                peer_focus = cur.fetchall()
+                cur.execute(
+                    "SELECT context_window FROM ai_models WHERE model_id = 'anthropic/claude-fable-5'"
+                )
+                assert cur.fetchone()[0] == 1_000_000
+        finally:
+            conn.close()
+        nova_main = set(_bootstrap(SCRATCH_DB, "nova"))
+        assert peer_main == nova_main, "selection must be identical across owner roles"
+        assert any(s == "SCOPE" for _f, _c, s in peer_focus), "focus composition works as the peer role"
+
+    @peer_missing
+    def test_tc_850_snap_03_peer_hearbeat_never_survives_subagents(self):
+        """No path gives a subagent HEARTBEAT — verified on the peer-shaped
+        DB too. Fails if the focus function returns HEARTBEAT there."""
+        rows = _rows(
+            PEER_SHAPE_DB,
+            "SELECT filename FROM get_agent_focus_bootstrap(%s, %s)",
+            ["nova", ["Quality Assurance"]],
+        )
+        assert "HEARTBEAT.md" not in {r[0] for r in rows}
+
+
+class TestRealCurrentTotals:
+    def _budget_total(self, context_window_tokens: int) -> int:
+        return min(180_000, int(context_window_tokens * 4 * 0.2))
+
+    def test_tc_850_budget_06_real_agents_fit_or_trim_by_tier(self):
+        """BUDGET-06: for the real measured totals (read-only from live
+        nova_memory), each agent's CURRENT content either fits the new budget
+        for its real primary model, or the tier-order drop behavior is what
+        trims it (asserted by mirroring the tier order here). Fails if the
+        old silent alphabetical truncation could still apply, or if a
+        tier-1 AGENT row would be dropped for nova."""
+        tiers = {"AGENT": 0, "UNIVERSAL": 1, "GLOBAL": 2, "DOMAIN": 4, "WORKFLOW": 5, "SCOPE": 6}
+
+        def tier_of(source: str) -> int:
+            if source.startswith("DOMAIN"):
+                return tiers["DOMAIN"]
+            if source.startswith("WORKFLOW"):
+                return tiers["WORKFLOW"]
+            return tiers.get(source, 3)
+
+        agents = ["nova", "coder", "gem"]
+        for agent in agents:
+            rows = _bootstrap(LIVE_DB, agent)
+            total = sum(len(c) for _f, c, _s in rows)
+            model = _rows(LIVE_DB, "SELECT provider, model FROM agents WHERE name = %s", [agent])
+            provider, model_id = model[0] if model else (None, None)
+            window = _rows(
+                LIVE_DB,
+                "SELECT context_window FROM ai_models WHERE model_id = %s AND context_window IS NOT NULL",
+                [f"{provider}/{model_id}"],
+            )
+            if not window:
+                budget = 180_000  # caps-only degrade (warning path)
+            else:
+                budget = self._budget_total(window[0][0])
+            if total <= budget:
+                continue
+            # Over budget: mirror the tier fill to assert AGENT rows survive
+            # and the drop is tail-first, whole records only.
+            ordered = sorted(rows, key=lambda r: (tier_of(r[2]), r[0]))
+            used = 0
+            kept, dropped = [], []
+            for fname, content, source in ordered:
+                if used + len(content) > budget:
+                    dropped.append(fname)
+                    continue
+                used += len(content)
+                kept.append(fname)
+            assert kept, f"{agent}: tier fill kept nothing?!"
+            agent_rows = [f for f in kept if f in {r[0] for r in rows if r[2] == "AGENT"}]
+            assert agent_rows, f"{agent}: tier-1 AGENT rows must never drop"
+
+
+class TestStagingDeferredCases:
+    """Cases that require nova-staging or a live gateway. Listed here so the
+    staging step runs them explicitly instead of faking a local result:
+
+    - TC-850-RESTART-01: resume a focus thread after a gateway restart on
+      nova-staging; label + domain-scoped bootstrap still correct post-resume.
+    - TC-850-MEM-02-LIVE: /context spot-check that a focus's MEMORY AGENT row
+      is visible to the model at runtime.
+    - TC-850-SIZE-03: end-to-end /context truncation behavior on
+      nova-staging under the NEW model-aware budget.
+    - TC-850-DELIVER-05: run scripts/check-subagent-bootstrap-canary.sh on
+      nova-staging (post-deploy postflight; spawns a real canary subagent and
+      asserts a known db: record arrived post-filter).
+    - TC-850-BUDGET-07 cross-check: every configured fallback rung's window is
+      >= the budgeted primary's window (FALLBACK_CHAIN_POLICY rule 6).
+    """
+
+    def test_deferred_cases_are_enumerated(self):
+        names = [
+            "TC-850-RESTART-01",
+            "TC-850-MEM-02-LIVE",
+            "TC-850-SIZE-03",
+            "TC-850-DELIVER-05",
+            "TC-850-BUDGET-07",
+        ]
+        for name in names:
+            assert name

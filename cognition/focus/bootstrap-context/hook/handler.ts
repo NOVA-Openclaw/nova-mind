@@ -8,22 +8,43 @@
  *
  * Focus subagent bootstraps (nova-mind#850): a focus is a SAME-AGENT
  * subagent spawn whose domain assignment rides the spawn label
- * ('Focus[<domain>, ...]', comma-separated for several domains). For any
- * subagent session the hook:
- *   1. detects it from the session key shape (agent:<id>:subagent:...);
- *   2. resolves the label from event.context.sessionLabel (nova-openclaw#268
- *      fork patch) with a try/catch-guarded read of the child session
- *      entry's own stored label as the fallback (older gateways);
- *   3. queries get_agent_focus_bootstrap() — the agent's AGENT rows minus
- *      HEARTBEAT, the labeled domains' DOMAIN/WORKFLOW rows only (or the
- *      agent's own domains when no Focus label is present), plus the
- *      FOCUS_SCOPE clause in focus mode;
- *   4. names every returned file 'AGENTS.md' (with a distinct db: path per
- *      file) because OpenClaw's post-hook filter keeps only AGENTS.md-named
- *      files for subagent sessions — nameless db: files are silently dropped
- *      there (the pre-#850 delivery bug).
+ * ('Focus[<domain>, ...]', comma-separated for several domains). Any
+ * subagent session (session key agent:<id>:subagent:<uuid>) is served by
+ * get_agent_focus_bootstrap(): the agent's own AGENT rows minus HEARTBEAT
+ * (no path ever gives a subagent HEARTBEAT — the parent already
+ * heartbeats), the labeled domains' DOMAIN/WORKFLOW rows (or the agent's
+ * own domain selection when no Focus label is present — this covers named
+ * cross-agent subagents too), plus the FOCUS_SCOPE clause in focus mode.
+ * A label is resolved from event.context.sessionLabel (nova-openclaw#268)
+ * with a try/catch-guarded read of the child session entry's own stored
+ * label as the fallback; sessionLabel wins on disagreement.
  *
- * Non-subagent sessions are byte-identical to the pre-#850 behavior.
+ * For ANY subagent session the hook names every returned file 'AGENTS.md'
+ * (distinct db: path per file) because OpenClaw's post-hook filter keeps
+ * only AGENTS.md-named files for subagent sessions — nameless db: files
+ * are silently dropped there (nova-mind#852).
+ *
+ * Tier order and budget (nova-mind#767/#795/#854, final v3 design) apply
+ * to ALL sessions: rows are ordered AGENT, UNIVERSAL, GLOBAL, generated
+ * domain list, DOMAIN, WORKFLOW, SCOPE; when over budget, WHOLE records
+ * drop from the tail of that order, one log line per drop — never a
+ * mid-record cut. The budget is min(OpenClaw per-file cap, OpenClaw
+ * total cap, 20% of the run's primary context_window in chars), so
+ * OpenClaw's own (mid-text) truncation never actually triggers. The
+ * context window is read ONLY from this agent's own DB's ai_models
+ * view/table; a missing view, missing row, or NULL window degrades to the
+ * caps-only budget with a warning. Fallback model rungs are not
+ * separately budgeted (FALLBACK_CHAIN_POLICY rule 6 keeps chains
+ * window-compatible).
+ *
+ * Discovery (nova-mind#850 v3): an editable GLOBAL record FOCUS_SPAWNING
+ * (seed: sql/seed-focus-spawning.sql, for NOVA's review) and a generated
+ * LIVE domain list (db:GENERATED/DOMAIN_INDEX.md) are delivered to
+ * main/peer sessions AND labeled focus threads; unlabeled subagents get
+ * neither.
+ *
+ * Non-subagent sessions keep the unchanged get_agent_bootstrap selection
+ * (same row SET; the tier order reorders the array by design).
  */
 
 import { readFile } from 'fs/promises';
@@ -107,8 +128,9 @@ interface BootstrapFile {
   /**
    * Optional-file display name. Only set for subagent sessions (see
    * buildSubagentBootstrapFiles): OpenClaw's post-hook session filter keeps
-   * only files named 'AGENTS.md' for subagent sessions, so every focus file
-   * is renamed while its distinct db: path carries the real origin.
+   * only files named 'AGENTS.md' for subagent sessions, so every file
+   * delivered to a subagent is renamed while its distinct db: path carries
+   * the real origin.
    */
   name?: string;
 }
@@ -125,10 +147,47 @@ interface DbResult {
   files: BootstrapFile[];
 }
 
+// ---------------------------------------------------------------------------
+// Budget constants (nova-mind#767/#795/#854, final v3 design)
+// ---------------------------------------------------------------------------
+
+/** Chars per token when converting a model's context_window to chars.
+ * Single constant, configurable via the BOOTSTRAP_CHARS_PER_TOKEN env var,
+ * and logged with every budget computation. */
+export const CHARS_PER_TOKEN = Number.parseInt(process.env.BOOTSTRAP_CHARS_PER_TOKEN ?? '4', 10) || 4;
+
+/** Share of the primary model's context window dedicated to bootstrap content. */
+export const CONTEXT_WINDOW_SHARE = 0.2;
+
+/** OpenClaw's built-in defaults (embedded-agent-helpers/bootstrap.ts). */
+const OPENCLAW_DEFAULT_BOOTSTRAP_MAX_CHARS = 20_000;
+const OPENCLAW_DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS = 60_000;
+
+function resolveCapFromCfg(cfg: unknown, agentId: string | undefined, key: string, fallback: number): number {
+  const agents = (cfg as Record<string, any> | undefined)?.agents;
+  const entry = agentId ? agents?.entries?.[agentId] : undefined;
+  const raw = entry?.[key] ?? agents?.defaults?.[key];
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return fallback;
+}
+
+/** Resolves the effective OpenClaw caps for this agent, mirroring
+ * resolveBootstrapMaxChars/resolveBootstrapTotalMaxChars
+ * (agents.entries[agentId] override, then agents.defaults, then OpenClaw's
+ * built-in defaults). The hook must stay under whatever OpenClaw enforces. */
+export function resolveOpenClawCaps(cfg: unknown, agentId?: string): { perFile: number; total: number } {
+  return {
+    perFile: resolveCapFromCfg(cfg, agentId, 'bootstrapMaxChars', OPENCLAW_DEFAULT_BOOTSTRAP_MAX_CHARS),
+    total: resolveCapFromCfg(cfg, agentId, 'bootstrapTotalMaxChars', OPENCLAW_DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS),
+  };
+}
+
 /** Query database for agent bootstrap context.
  *
  * Defaults to get_agent_bootstrap(<agent>) — the unchanged primary path.
- * Focus subagent sessions call get_agent_focus_bootstrap(<agent>, <domains>).
+ * Subagent sessions call get_agent_focus_bootstrap(<agent>, <domains|NULL>).
  * Returns { ok, files } so the caller can distinguish "DB call succeeded
  * but returned zero rows" from "DB call failed".  The fallback decision
  * is per-call (did the query succeed?), never per-file.
@@ -180,6 +239,31 @@ async function loadFromDatabase(
       console.error('[bootstrap-context] Database query failed:', error);
     }
     return { ok: false, files: [] };
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
+/** Best-effort auxiliary query against the agent's own bootstrap DB.
+ * Never throws: any failure (missing view, permission, connection) returns
+ * { ok: false, rows: [] } so callers degrade gracefully. */
+async function queryOwnDb(sql: string, params: unknown[] = []): Promise<{ ok: boolean; rows: Record<string, unknown>[] }> {
+  let poolInstance: pg.Pool;
+  try {
+    poolInstance = getPool();
+  } catch {
+    return { ok: false, rows: [] };
+  }
+  let client;
+  try {
+    client = await poolInstance.connect();
+    const result = await client.query(sql, params);
+    return { ok: true, rows: result.rows as Record<string, unknown>[] };
+  } catch (error) {
+    console.warn(`[bootstrap-context] Auxiliary query failed (non-fatal): ${(error as Error).message}`);
+    return { ok: false, rows: [] };
   } finally {
     if (client) {
       client.release();
@@ -276,21 +360,18 @@ export function isSubagentSessionKey(sessionKey: unknown): boolean {
   return /^subagent:/i.test(key) || /^agent:[^:\s]+:subagent:/i.test(key);
 }
 
-/** Extract the agent scope from an agent:<id>:... session key. */
-function agentIdFromSessionKey(sessionKey: string): string | undefined {
-  const match = /^agent:([^:\s]+):/.exec(sessionKey.trim());
-  return match?.[1];
-}
-
 /**
- * Parse a 'Focus[<domain>, ...]' spawn label into its domain list.
- * Returns undefined for any other label (or no label at all).
+ * Parse a spawn label for its Focus domain list (nova-mind#850 v3 rules):
+ * case-insensitive 'Focus[...]', FIRST occurrence only — everything else
+ * in the label (including further 'Focus[...]' substrings) is free text.
+ * Whitespace around commas and brackets is tolerated; 'Focus[]' and
+ * whitespace-only brackets are treated as no label at all.
  */
 export function parseFocusLabel(label: unknown): string[] | undefined {
   if (typeof label !== 'string') {
     return undefined;
   }
-  const match = /^Focus\[(.+)\]$/s.exec(label.trim());
+  const match = /focus\[([^\]]*)\]/i.exec(label.trim());
   if (!match) {
     return undefined;
   }
@@ -298,21 +379,48 @@ export function parseFocusLabel(label: unknown): string[] | undefined {
   return domains.length > 0 ? domains : undefined;
 }
 
+/** Case- and separator-insensitive domain key ('Project Management' and
+ * 'project-management' share the key 'projectmanagement'). */
+export function normalizeDomainKey(domain: string): string {
+  return domain.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Map labeled domains onto the canonical spellings that actually have
+ * DOMAIN rows (case-insensitive, hyphen/space/underscore-insensitive).
+ * Unmatched domains pass through unchanged — the SQL selection finds no
+ * rows for them and the unknown-domain warning fires.
+ */
+export function canonicalizeFocusDomains(domains: string[], knownDomains: string[]): string[] {
+  const byKey = new Map<string, string>();
+  for (const known of knownDomains) {
+    const key = normalizeDomainKey(known);
+    if (key && !byKey.has(key)) {
+      byKey.set(key, known);
+    }
+  }
+  const exact = new Set(knownDomains);
+  return domains.map((domain) => {
+    if (exact.has(domain)) {
+      return domain;
+    }
+    return byKey.get(normalizeDomainKey(domain)) ?? domain;
+  });
+}
+
 export type ChildSessionEntryFacts = {
   label?: string;
-  spawnedBy?: string;
 };
 
 /**
- * Fallback label/lineage lookup through OpenClaw internals (try/catch-guarded;
+ * Fallback label lookup through OpenClaw internals (try/catch-guarded;
  * returns undefined on any failure). Reads the child session's own entry from
  * its per-agent session store — the entry is committed before bootstrap runs,
  * so there is no race. Used when event.context.sessionLabel is absent (older
- * gateway builds predating nova-openclaw#268) and to learn the spawner for
- * same-agent detection (entry.spawnedBy).
+ * gateway builds predating nova-openclaw#268).
  *
  * Path/layout are internal, unversioned facts of this gateway's OpenClaw
- * install; every failure degrades to 'no label / unknown spawner'.
+ * install; every failure degrades to 'no label'.
  */
 export async function readChildSessionEntry(
   agentId: string,
@@ -330,14 +438,10 @@ export async function readChildSessionEntry(
         return undefined;
       }
       const entry = JSON.parse(row.entry_json) as Record<string, unknown>;
-      const facts: ChildSessionEntryFacts = {};
       if (typeof entry.label === 'string' && entry.label) {
-        facts.label = entry.label;
+        return { label: entry.label };
       }
-      if (typeof entry.spawnedBy === 'string' && entry.spawnedBy) {
-        facts.spawnedBy = entry.spawnedBy;
-      }
-      return Object.keys(facts).length > 0 ? facts : undefined;
+      return undefined;
     } finally {
       db.close();
     }
@@ -346,29 +450,19 @@ export async function readChildSessionEntry(
   }
 }
 
-/** OpenClaw keeps only AGENTS.md-named files for subagent sessions after the hook
- * runs (src/agents/workspace.ts SUBAGENT_BOOTSTRAP_ALLOWLIST); renaming every
- * focus file to AGENTS.md — while its distinct db: path preserves the real
- * origin and keeps the path-keyed dedupe from collapsing files — is the
- * delivery fix for the pre-#850 silent drop. */
-function buildSubagentBootstrapFiles(files: BootstrapFile[]): BootstrapFile[] {
-  return files.map((file) => ({ ...file, name: 'AGENTS.md' }));
-}
-
 /**
- * Resolve the focus decision for one bootstrap event.
- *
- * - isSubagent: session-key shape.
- * - label: event.context.sessionLabel wins (nova-openclaw#268); when absent,
- *   the child session entry's stored label is the fallback. The entry lookup
- *   also yields spawnedBy for same-agent detection.
- * - focusDomains: parsed from a 'Focus[...]' label, else undefined.
+ * Resolve the focus decision for one bootstrap event (v3 rules):
+ * - isSubagent: session-key shape only (same-agent detection is dropped —
+ *   a labeled subagent session is a focus OF THE AGENT IT RUNS AS).
+ * - label: event.context.sessionLabel wins; child session entry fallback.
+ * - focusDomains: parsed from a 'Focus[...]' label, else undefined. An
+ *   unlabeled subagent (or a failed label read) gets the agent's own
+ *   selection minus HEARTBEAT, with no scope clause.
  */
 export async function resolveFocusContext(event: Record<string, any>): Promise<{
   isSubagent: boolean;
   label: string | undefined;
   focusDomains: string[] | undefined;
-  sameAgent: boolean;
 }> {
   const context = event?.context ?? {};
   const agentId = typeof context.agentId === 'string' ? context.agentId : undefined;
@@ -376,25 +470,187 @@ export async function resolveFocusContext(event: Record<string, any>): Promise<{
   const isSubagent = sessionKey !== undefined && agentId !== undefined && isSubagentSessionKey(sessionKey);
 
   if (!isSubagent) {
-    return { isSubagent: false, label: undefined, focusDomains: undefined, sameAgent: false };
+    return { isSubagent: false, label: undefined, focusDomains: undefined };
   }
 
   let label = typeof context.sessionLabel === 'string' && context.sessionLabel.trim()
     ? context.sessionLabel.trim()
     : undefined;
-  let sameAgent = false;
-  if (sessionKey && agentId) {
+  if (label === undefined && sessionKey && agentId) {
     const entry = await readChildSessionEntry(agentId, sessionKey);
-    if (entry) {
-      if (label === undefined && entry.label) {
-        label = entry.label.trim();
-      }
-      if (entry.spawnedBy) {
-        sameAgent = agentIdFromSessionKey(entry.spawnedBy) === agentId;
-      }
+    if (entry?.label) {
+      label = entry.label.trim();
     }
   }
-  return { isSubagent, label, focusDomains: parseFocusLabel(label), sameAgent };
+  return { isSubagent, label, focusDomains: parseFocusLabel(label) };
+}
+
+/** OpenClaw keeps only AGENTS.md-named files for subagent sessions after the hook
+ * runs (src/agents/workspace.ts SUBAGENT_BOOTSTRAP_ALLOWLIST, nova-mind#852);
+ * renaming every file for a subagent session to AGENTS.md — while its distinct
+ * db: path preserves the real origin and keeps the path-keyed dedupe from
+ * collapsing files — is the delivery fix for the silent drop. */
+function buildSubagentBootstrapFiles(files: BootstrapFile[]): BootstrapFile[] {
+  return files.map((file) => ({ ...file, name: 'AGENTS.md' }));
+}
+
+// ---------------------------------------------------------------------------
+// Tier order and model-aware budget (nova-mind#767/#795/#854, v3)
+// ---------------------------------------------------------------------------
+
+/** Tier rank per record, in load (and drop-from-tail) order. */
+export const TIER_ORDER = ['AGENT', 'UNIVERSAL', 'GLOBAL', 'DOMAIN_INDEX', 'DOMAIN', 'WORKFLOW', 'SCOPE'] as const;
+export type TierName = (typeof TIER_ORDER)[number];
+
+const FOCUS_SPAWNING_PATH = 'db:GLOBAL/FOCUS_SPAWNING.md';
+const DOMAIN_INDEX_PATH = 'db:GENERATED/DOMAIN_INDEX.md';
+
+function tierForPath(path: string): TierName {
+  if (path === DOMAIN_INDEX_PATH) {
+    return 'DOMAIN_INDEX';
+  }
+  const source = path.slice('db:'.length).split('/')[0] ?? '';
+  if (source.startsWith('DOMAIN')) {
+    return 'DOMAIN';
+  }
+  if (source.startsWith('WORKFLOW')) {
+    return 'WORKFLOW';
+  }
+  switch (source) {
+    case 'AGENT':
+    case 'UNIVERSAL':
+    case 'GLOBAL':
+    case 'SCOPE':
+      return source;
+    default:
+      // Unknown sources ride last before SCOPE-adjacent tiers; keep them
+      // after GLOBAL rather than guessing importance.
+      return 'DOMAIN_INDEX';
+  }
+}
+
+/** Builds the generated, LIVE domain list record (discovery, v3): every
+ * domain that currently has at least one DOMAIN row, plus a pointer to the
+ * per-domain model recommendations. Computed fresh on every bootstrap. */
+export function buildDomainIndexContent(domains: string[]): string {
+  const lines = domains.length > 0
+    ? domains.map((d) => `- ${d}`).join('\n')
+    : '- (no DOMAIN records exist yet)';
+  return `# Live focus domain index
+
+Domains that currently have DOMAIN records (computed fresh for every
+bootstrap — spawn a focus with the label Focus[<domain>], comma-separated
+for several):
+
+${lines}
+
+Per-domain model and thinking recommendations:
+SELECT model_id, thinking, fallback_models FROM recommended_model_for_domain('<domain>');
+`;
+}
+
+export type SizedBootstrap = {
+  files: BootstrapFile[];
+  budgetTotal: number;
+  perFileCap: number;
+  dropped: Array<{ path: string; tier: TierName; chars: number }>;
+  windowChars: number | undefined;
+};
+
+/**
+ * Orders records into tier order and applies the model-aware budget:
+ * whole records only, drops from the tail, one caller-loggable entry per
+ * drop. A record larger than the per-file cap can never be delivered
+ * whole and is dropped individually (the walk continues). Once the total
+ * budget is exhausted, every remaining record drops, each logged.
+ */
+export function assembleTieredBootstrap(params: {
+  files: BootstrapFile[];
+  perFileCap: number;
+  budgetTotal: number;
+  windowChars?: number;
+}): SizedBootstrap {
+  const ordered = [...params.files].sort((a, b) => {
+    const tier = TIER_ORDER.indexOf(tierForPath(a.path)) - TIER_ORDER.indexOf(tierForPath(b.path));
+    return tier !== 0 ? tier : a.path.localeCompare(b.path);
+  });
+  let used = 0;
+  let overBudget = false;
+  const files: BootstrapFile[] = [];
+  const dropped: SizedBootstrap['dropped'] = [];
+  for (const file of ordered) {
+    const chars = (file.content ?? '').length;
+    const tier = tierForPath(file.path);
+    if (chars > params.perFileCap) {
+      dropped.push({ path: file.path, tier, chars });
+      continue;
+    }
+    if (overBudget || used + chars > params.budgetTotal) {
+      overBudget = true;
+      dropped.push({ path: file.path, tier, chars });
+      continue;
+    }
+    used += chars;
+    files.push(file);
+  }
+  return {
+    files,
+    budgetTotal: params.budgetTotal,
+    perFileCap: params.perFileCap,
+    dropped,
+    windowChars: params.windowChars,
+  };
+}
+
+/**
+ * Reads the primary model's context window from this agent's own DB's
+ * ai_models table/view ONLY (nova-mind#854 ruling: never shared_memory
+ * directly, never the registry file). Returns undefined when the view is
+ * missing, the model is absent, or the window is NULL/invalid — the caller
+ * degrades to the caps-only budget with a warning.
+ */
+export async function resolveModelContextWindow(
+  model: string | undefined,
+  modelProvider: string | undefined,
+): Promise<number | undefined> {
+  if (!model) {
+    return undefined;
+  }
+  const exact = `${modelProvider ?? ''}/${model}`;
+  const result = await queryOwnDb(
+    'SELECT context_window FROM ai_models WHERE model_id = $1 AND context_window IS NOT NULL LIMIT 1',
+    [exact],
+  );
+  if (result.ok && typeof result.rows[0]?.context_window === 'number' && result.rows[0].context_window > 0) {
+    return Math.trunc(result.rows[0].context_window as number);
+  }
+  // Alias tolerance: match on the model id suffix when the exact
+  // provider-qualified id is not present.
+  const suffix = await queryOwnDb(
+    "SELECT context_window FROM ai_models WHERE model_id LIKE '%/' || $1 AND context_window IS NOT NULL ORDER BY model_id LIMIT 1",
+    [model],
+  );
+  const window = suffix.rows[0]?.context_window;
+  return typeof window === 'number' && window > 0 ? Math.trunc(window) : undefined;
+}
+
+/** Live list of every domain that currently has at least one DOMAIN row. */
+async function fetchLiveDomainList(): Promise<string[]> {
+  const result = await queryOwnDb(
+    'SELECT DISTINCT d FROM agent_bootstrap_context abc, unnest(abc.domain_names) AS d ' +
+      "WHERE abc.context_type = 'DOMAIN' ORDER BY d",
+  );
+  if (!result.ok) {
+    return [];
+  }
+  const domains: string[] = [];
+  for (const row of result.rows) {
+    const value = row.d ?? row.domain ?? row.domain_topic;
+    if (typeof value === 'string' && value.trim()) {
+      domains.push(value.trim());
+    }
+  }
+  return domains;
 }
 
 /**
@@ -421,24 +677,41 @@ export default async function handler(event: Record<string, any>) {
     console.error('[bootstrap-context] No agentId in event.context — cannot look up bootstrap context');
     return;
   }
+  const context = event.context ?? {};
 
   const focus = await resolveFocusContext(event);
 
   console.log(
     `[bootstrap-context] Loading context for agent: ${agentName}` +
       (focus.isSubagent
-        ? ` (subagent${focus.focusDomains ? `, focus: ${focus.focusDomains.join(', ')}` : focus.sameAgent ? ', same-agent' : ''})`
+        ? ` (subagent${focus.focusDomains ? `, focus: ${focus.focusDomains.join(', ')}` : ''})`
         : ''),
   );
 
-  // Focus subagent sessions use the focus composition; everything else keeps
-  // the unchanged primary query (byte-identical selection for main sessions
-  // and cross-agent named subagents).
+  // Discovery (v3): the live domain list is generated fresh (needed for
+  // both canonicalization and the DOMAIN_INDEX record). A failed fetch
+  // degrades to an empty list — canonicalization then changes nothing and
+  // the fallback path below still applies.
+  const liveDomains = await fetchLiveDomainList();
+
+  // Subagent sessions always use the focus composition (own AGENT rows minus
+  // HEARTBEAT; labeled domains only in focus mode); everything else keeps
+  // the unchanged primary query. No path ever gives a subagent HEARTBEAT.
+  // Labeled domains are canonicalized against the live list so casing and
+  // separator variants match the stored domain spelling.
   let queryName = 'get_agent_bootstrap';
   let params: unknown[] = [agentName];
-  if (focus.isSubagent && (focus.focusDomains || focus.sameAgent)) {
+  if (focus.isSubagent) {
     queryName = 'get_agent_focus_bootstrap';
-    params = [agentName, focus.focusDomains ?? null];
+    if (focus.focusDomains) {
+      const canonical = canonicalizeFocusDomains(focus.focusDomains, liveDomains);
+      if (canonical.join('\u0000') !== focus.focusDomains.join('\u0000')) {
+        console.log(`[bootstrap-context] Canonicalized focus domains: ${canonical.join(', ')}`);
+      }
+      params = [agentName, canonical];
+    } else {
+      params = [agentName, null];
+    }
   }
 
   // Fallback decision is per-call, not per-file: if the DB query succeeds
@@ -451,7 +724,6 @@ export default async function handler(event: Record<string, any>) {
   let files: BootstrapFile[];
 
   if (dbResult.ok && dbResult.files.length > 0) {
-    // DB call succeeded and returned content — use as-is
     files = dbResult.files;
     for (const notice of notices) {
       console.warn(`[bootstrap-context] ${notice}`);
@@ -468,17 +740,84 @@ export default async function handler(event: Record<string, any>) {
       console.error('[bootstrap-context] No fallback files, using emergency context');
       files = getEmergencyContext();
     }
+    event.context.bootstrapFiles = focus.isSubagent
+      ? buildSubagentBootstrapFiles(files)
+      : files;
+    const source = 'fallback';
+    console.log(`[bootstrap-context] Loaded ${event.context.bootstrapFiles.length} context files for ${agentName} (source: ${source})`);
+    return;
   }
 
-  // Subagent sessions: OpenClaw's post-hook filter keeps only AGENTS.md-named
-  // files (see buildSubagentBootstrapFiles). Main sessions keep the exact
-  // pre-#850 file shape.
+  // Defense in depth for the v3 absolute rule — no path ever gives a
+  // subagent HEARTBEAT (the parent already heartbeats). The focus SQL
+  // already excludes it; the hook drops any survivor loudly so SQL drift
+  // can never reintroduce it.
   if (focus.isSubagent) {
-    files = buildSubagentBootstrapFiles(files);
+    const heartbeat = files.filter((file) => file.path === 'db:AGENT/HEARTBEAT.md');
+    if (heartbeat.length > 0) {
+      console.warn(`[bootstrap-context] Dropping ${heartbeat.length} HEARTBEAT row(s) — subagents never heartbeat`);
+      files = files.filter((file) => file.path !== 'db:AGENT/HEARTBEAT.md');
+    }
   }
 
-  event.context.bootstrapFiles = files;
+  // Discovery delivery rule (v3): main/peer sessions and labeled focus
+  // threads receive the FOCUS_SPAWNING GLOBAL record (when it exists) and
+  // the generated DOMAIN_INDEX record; unlabeled subagents receive neither.
+  const includeDiscovery = !focus.isSubagent || focus.focusDomains !== undefined;
+  if (!includeDiscovery) {
+    files = files.filter((file) => file.path !== FOCUS_SPAWNING_PATH);
+  } else if (!files.some((file) => file.path === FOCUS_SPAWNING_PATH)) {
+    console.log('[bootstrap-context] FOCUS_SPAWNING record not present yet (seed pending review) — domain index only');
+  }
+  if (includeDiscovery) {
+    files.push({
+      path: DOMAIN_INDEX_PATH,
+      content: buildDomainIndexContent(liveDomains),
+    });
+  }
 
-  const source = dbResult.ok && dbResult.files.length > 0 ? 'database' : 'fallback';
-  console.log(`[bootstrap-context] Loaded ${files.length} context files for ${agentName} (source: ${source})`);
+  // Model-aware budget (v3): min(OpenClaw caps, 20% of the primary
+  // context_window in chars). Window read only from this agent's own DB.
+  const caps = resolveOpenClawCaps(context.cfg, agentName);
+  const windowTokens = await resolveModelContextWindow(
+    typeof context.model === 'string' ? context.model : undefined,
+    typeof context.modelProvider === 'string' ? context.modelProvider : undefined,
+  );
+  let windowChars: number | undefined;
+  if (windowTokens !== undefined) {
+    windowChars = Math.floor(windowTokens * CHARS_PER_TOKEN * CONTEXT_WINDOW_SHARE);
+  } else if (context.model) {
+    console.warn(
+      `[bootstrap-context] No ai_models context_window for '${context.modelProvider ?? ''}/${context.model ?? ''}' — using caps-only budget`,
+    );
+  }
+  const budgetTotal = windowChars !== undefined ? Math.min(caps.total, windowChars) : caps.total;
+
+  const sized = assembleTieredBootstrap({
+    files,
+    perFileCap: caps.perFile,
+    budgetTotal,
+    windowChars,
+  });
+  for (const drop of sized.dropped) {
+    console.warn(
+      `[bootstrap-context] budget drop (tier ${drop.tier}): ${drop.path} — ${drop.chars} chars, budget ${budgetTotal}`,
+    );
+  }
+  console.log(
+    `[bootstrap-context] Sized ${sized.files.length} records for ${agentName}: ` +
+      `budget total=${budgetTotal} per-file=${caps.perFile}` +
+      (windowTokens !== undefined
+        ? ` (window ${windowTokens} tok × ${CHARS_PER_TOKEN} chars/tok × ${CONTEXT_WINDOW_SHARE} = ${windowChars})`
+        : ' (caps-only)') +
+      (sized.dropped.length > 0 ? `, dropped ${sized.dropped.length}` : ''),
+  );
+
+  let finalFiles = sized.files;
+  if (focus.isSubagent) {
+    finalFiles = buildSubagentBootstrapFiles(finalFiles);
+  }
+
+  event.context.bootstrapFiles = finalFiles;
+  console.log(`[bootstrap-context] Loaded ${finalFiles.length} context files for ${agentName} (source: database)`);
 }

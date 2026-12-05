@@ -127,24 +127,33 @@ JOIN agent_domains ad ON a.id = ad.agent_id
 WHERE ad.domain_topic = 'Software Engineering';
 ```
 
-## Focus Subagents (nova-mind#850)
+## Focus Subagents (nova-mind#850, v3 final)
 
 A **focus** is a same-agent subagent spawn whose domain assignment rides the
-spawn label `Focus[<domain>]` (comma-separated for several). Focus
-bootstraps are served by the sibling function `get_agent_focus_bootstrap(agent,
-domains)` (migration `cognition/migrations/067_focus_bootstrap.sql`):
+spawn label `Focus[<domain>]` (comma-separated for several; first occurrence
+only, case-insensitive, canonicalized against the live domain list). Every
+subagent session — labeled or not, same-agent or named — is served by the
+sibling function `get_agent_focus_bootstrap(agent, domains)` (migration
+`cognition/migrations/067_focus_bootstrap.sql`):
 
 - UNIVERSAL + GLOBAL (identical to the primary selection)
-- the agent's AGENT rows **minus HEARTBEAT** (the parent already heartbeats)
+- the agent's AGENT rows **minus HEARTBEAT** — no path ever gives a
+  subagent HEARTBEAT
 - the labeled domains' DOMAIN/WORKFLOW rows only — never the agent's own
-  orchestrator domains — or, without a label, the agent's own domain selection
+  orchestrator domains — or, without a label (or a failed label read), the
+  agent's own domain selection, with no scope clause
 - the `FOCUS_SCOPE` clause in focus mode
 - unknown labeled domains degrade to empty (with a NOTICE), never an error
 
-`get_agent_bootstrap()` itself is untouched: primary sessions and cross-agent
-named subagents keep a byte-identical selection. See the hook's `HOOK.md` for
-the delivery mechanics (AGENTS.md naming for subagent sessions, sessionLabel
-resolution order).
+`get_agent_bootstrap()` itself is untouched for non-subagent sessions: the
+row SET is unchanged (SNAP asserts set equality; the hook reorders records
+into tier order — AGENT, UNIVERSAL, GLOBAL, generated domain list, DOMAIN,
+WORKFLOW, SCOPE — and applies the model-aware budget for every session:
+whole-record drops from the tail, one log line per drop, capped by the
+OpenClaw limits and 20% of the primary model's context window × CHARS_PER_TOKEN
+= 4, read from the agent's own DB's `ai_models`; missing/NULL window →
+caps-only budget + warning). See the hook's `HOOK.md` for the full v3 rules
+(delivery mechanics, discovery records, label resolution order).
 
 ## Database Schema
 

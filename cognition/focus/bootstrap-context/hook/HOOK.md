@@ -18,12 +18,16 @@ Loads agent context from PostgreSQL database instead of filesystem files.
 6. Falls back to static files in `~/.openclaw/bootstrap-fallback/` if database unavailable
 7. Uses emergency minimal context if everything fails
 
-## Focus Subagent Sessions (nova-mind#850)
+## Focus Subagent Sessions (nova-mind#850, v3 final rules)
 
 A **focus** is a same-agent subagent spawn whose domain assignment rides the
 spawn label: `Focus[<domain>]`, comma-separated for several
-(`Focus[Domain A, Domain B]`). For any subagent session (session key shaped
-`agent:<id>:subagent:<uuid>`) the hook:
+(`Focus[Domain A, Domain B]`). Parsing rules (v3): case-insensitive
+`Focus[...]`, **first** occurrence only (the rest of the label is free
+text), whitespace-tolerant, `Focus[]` = no label. Labeled domains are
+canonicalized against the live domain list (case- and separator-insensitive:
+`project-management` matches `Project Management`). For any subagent session
+(session key shaped `agent:<id>:subagent:<uuid>`) the hook:
 
 1. Resolves the label from `event.context.sessionLabel` (the nova-openclaw#268
    fork patch) first; when absent (older gateways), falls back to a
@@ -31,31 +35,60 @@ spawn label: `Focus[<domain>]`, comma-separated for several
    its per-agent session store (`~/.openclaw/agents/<id>/agent/
    openclaw-agent.sqlite`, table `session_nodes`) — internals, best-effort.
    `context.sessionLabel` wins on disagreement.
-2. Picks the query:
-   - Labeled focus → `get_agent_focus_bootstrap(agent, <domains>)`:
-     UNIVERSAL + GLOBAL + the agent's AGENT rows **minus HEARTBEAT** + the
-     labeled domains' DOMAIN/WORKFLOW rows **only** (never the agent's own
-     orchestrator domains) + the `FOCUS_SCOPE` clause.
-   - Same-agent subagent without a `Focus[...]` label →
-     `get_agent_focus_bootstrap(agent, NULL)`: the agent's full bootstrap
-     (own domains, own WORKFLOW rows) **minus HEARTBEAT**, no scope clause.
-   - Cross-agent named subagent (spawner is a different agent) without a
-     label → unchanged `get_agent_bootstrap(agent)`: byte-identical
-     selection to the pre-#850 behavior.
+2. Picks the query — same-agent detection is **dropped** (v3): a subagent
+   session with a Focus label is a focus OF THE AGENT THE SESSION RUNS AS.
+   - ANY subagent, labeled or not → `get_agent_focus_bootstrap(agent,
+     <domains|NULL>)`: the agent's AGENT rows **minus HEARTBEAT** (no path
+     ever gives a subagent HEARTBEAT — the parent already heartbeats; the
+     hook drops any survivor defensively), the labeled domains'
+     DOMAIN/WORKFLOW rows **only** (or the agent's own domain selection
+     when no label is present — this covers named cross-agent subagents
+     too), plus the `FOCUS_SCOPE` clause in focus mode.
+   - Non-subagent sessions → unchanged `get_agent_bootstrap(agent)` (same
+     row SET; see the tier note below for ordering).
    - Unknown domain in the label → no DOMAIN/WORKFLOW rows for it, one
      warning line (a PG NOTICE surfaced by the hook), never an error and
      never a fallback to the agent's own domains.
 3. Names **every** returned file `AGENTS.md` (each keeps its distinct
    `db:<source>/<filename>` path). OpenClaw's post-hook session filter keeps
-   only AGENTS.md-named files for subagent sessions — before #850 the
+   only AGENTS.md-named files for subagent sessions — before #852 the
    hook's nameless `db:` records were silently dropped for **every** subagent
    session (full query cost paid, zero context delivered). The path-keyed
    dedupe keeps all same-named files distinct.
 
-Non-subagent sessions keep the exact pre-#850 file shape and query
-(byte-identical). If the DB is unavailable, the label-lookup fallback
-degrades to the same static-file fallback path as everything else — a broken
-session store never hangs or throws.
+## Tier order and model-aware budget (nova-mind#767/#795/#854, v3)
+
+For **every** session type, records load in tier order — the agent's AGENT
+rows, UNIVERSAL, GLOBAL, the generated domain list, DOMAIN, WORKFLOW
+summaries, SCOPE — and drop from the tail of that order when over budget:
+**whole records only, never a mid-record cut, one log line per drop.** The
+budget is `min(OpenClaw per-file cap, OpenClaw total cap, 20% of the run's
+primary context_window converted to chars)`; OpenClaw's own (mid-text)
+truncation therefore never triggers. Caps are read from the gateway config
+(`agents.entries[agentId]`/`agents.defaults`, OpenClaw defaults
+20000/60000; this gateway: 20000/180000). The context window is read
+**only** from this agent's own DB's `ai_models` table/view (nova-mind#854
+ruling: never shared_memory directly, never the registry file); a missing
+view/row or NULL window degrades to the caps-only budget with a warning.
+Token-to-chars uses a single constant `CHARS_PER_TOKEN = 4` (configurable via
+`BOOTSTRAP_CHARS_PER_TOKEN`, logged with every budget line). Fallback model
+rungs are not separately budgeted — FALLBACK_CHAIN_POLICY rule 6 keeps
+chains window-compatible with the primary.
+
+## Discovery (nova-mind#850 v3)
+
+An editable GLOBAL record `FOCUS_SPAWNING` (seed:
+`sql/seed-focus-spawning.sql`, for NOVA's review; explains focus spawning
+and points to `recommended_model_for_domain`) and a **generated, live**
+domain list (`db:GENERATED/DOMAIN_INDEX.md`, computed fresh per bootstrap
+from the domains that currently have DOMAIN rows) are delivered to
+main/peer sessions AND labeled focus threads; unlabeled subagents receive
+neither.
+
+Non-subagent sessions keep the unchanged selection and pre-#850 file shape.
+If the DB is unavailable, the label-lookup fallback degrades to the same
+static-file fallback path as everything else — a broken session store never
+hangs or throws.
 
 ## Database Table
 

@@ -1,38 +1,83 @@
 # Changelog
 
-### Batch: focus-bootstrap-850 (Issue #850)
+### Batch: focus-bootstrap-850 (Issue #850, #852, #767, #795, #854 — v3 final, SE #1572 step 5 GO)
 
 SE Run #1572. Focus subagents are same-agent subagent spawns whose domain
-assignment rides the spawn label (`Focus[<domain>, ...]`).
+assignment rides the spawn label (`Focus[<domain>, ...]`). This batch now
+implements the FINAL v3 design (test-design-v3.md).
 
-#### Added
+#### Added (v3 update)
+- **Tier order + model-aware budget in the hook** (nova-mind#767/#795/#854):
+  every session's records load in tier order (AGENT, UNIVERSAL, GLOBAL,
+  generated domain list, DOMAIN, WORKFLOW, SCOPE) and drop from the tail
+  when over budget — whole records only, never a mid-record cut, one log
+  line per drop. Budget = min(OpenClaw caps read from the gateway config,
+  20% of the primary model's context_window × CHARS_PER_TOKEN=4,
+  configurable via BOOTSTRAP_CHARS_PER_TOKEN). The window is read ONLY
+  from the agent's own DB's `ai_models` (never shared_memory directly,
+  never the registry file); missing view/row/NULL degrades to a caps-only
+  budget with a warning. Uses the model/modelProvider fields from
+  nova-openclaw#269.
+- **New label rule (same-agent detection dropped)**: any subagent session
+  with a Focus label is a focus of the agent it runs as; any subagent
+  without a label (or a failed label read) gets that agent's own selection
+  minus HEARTBEAT, no scope clause. No path ever gives a subagent HEARTBEAT
+  (hook-side defensive drop included). Label parsing: first `Focus[...]`
+  occurrence only, case-insensitive, whitespace-tolerant, `Focus[]` = no
+  label; labeled domains canonicalized against the live domain list
+  (case- and separator-insensitive).
+- **Discovery**: editable GLOBAL record `FOCUS_SPAWNING`
+  (`sql/seed-focus-spawning.sql`, seed for NOVA's review — references
+  `recommended_model_for_domain`) plus a generated LIVE domain list
+  (`db:GENERATED/DOMAIN_INDEX.md`, fresh per bootstrap) delivered to
+  main/peer sessions and labeled focus threads; unlabeled subagents get
+  neither.
+- **TC-850-DELIVER-05 canary**
+  (`scripts/check-subagent-bootstrap-canary.sh`): staging postflight that
+  spawns a real canary subagent and asserts a known `db:` record arrived
+  post-filter.
+
+#### Added (earlier in this run)
 - **`get_agent_focus_bootstrap(agent, domains)`** sibling function
   (`cognition/migrations/067_focus_bootstrap.sql`, synced into
   `database/schema.sql`). Additive only — `get_agent_bootstrap()` is
-  untouched, so primary sessions and cross-agent named subagents keep a
-  byte-identical selection. Composition: UNIVERSAL + GLOBAL + the agent's
-  AGENT rows minus HEARTBEAT + the labeled domains' DOMAIN/WORKFLOW rows
-  only (or the agent's own domain selection when no label is present) +
-  the `FOCUS_SCOPE` clause in focus mode. Unknown labeled domains degrade
-  to empty with a NOTICE, never an error and never a fallback to the
-  agent's own domains.
+  untouched, so non-subagent sessions keep the same row SET.
 - **Focus handling in the bootstrap hook**
   (`cognition/focus/bootstrap-context/hook/handler.ts`): subagent sessions
   resolve their label from `event.context.sessionLabel`
   (nova-openclaw#268) with a try/catch-guarded session-entry fallback; and
   every file returned for a subagent session is named `AGENTS.md` (distinct
-  `db:` paths) — fixing the pre-#850 delivery bug where OpenClaw's post-hook
-  AGENTS.md-only allowlist silently dropped **all** db-sourced bootstrap
-  content for **every** subagent session while the full query was still
-  paid. Cross-agent named subagents now receive their (unchanged)
-  selection for the first time — an intentional delivery change, not a
-  regression.
+  `db:` paths) — fixing the nova-mind#852 delivery bug where OpenClaw's
+  post-hook AGENTS.md-only allowlist silently dropped **all** db-sourced
+  bootstrap content for **every** subagent session.
 - **Tests**: `tests/test_focus_bootstrap.py` (SQL-level DOMAIN/SNAP/SIZE/
-  SCOPE cases against the ephemeral scratch DB built by
-  `tests/build_focus_scratch_db.sh`), extended
-  `cognition/focus/bootstrap-context/hook/handler.test.ts` (DELIVER,
-  DOMAIN-04..07, SCOPE, MEM, FALLBACK cases). The pre-fix delivery bug was
-  reproduced on the exact production build 6feae2a4854 (TC-850-DELIVER-03).
+  SCOPE/DISCOVERY/PEER-SHAPE/BUDGET-06 cases against the ephemeral scratch
+  DBs built by `tests/build_focus_scratch_db.sh`, now including a
+  peer-shaped DB owned by a different role), extended
+  `cognition/focus/bootstrap-context/hook/handler.test.ts` (36 passing:
+  TIER-01..04, BUDGET-01..05, DISCOVER-01..05, DOMAIN-04..12, SNAP hook
+  halves, DELIVER, FALLBACK-01..06). Staging-required cases (RESTART-01,
+  MEM-02-LIVE, SIZE-03, DELIVER-05 live run, BUDGET-07 cross-check) are
+  enumerated for the staging step.
+
+#### Removed
+- Same-agent (spawnedBy) detection from the hook — a labeled subagent is a
+  focus of the agent it runs as; an unlabeled subagent gets the no-label
+default. Resolves the v3 FALLBACK-06 contradiction: a failed label read can
+never route a subagent to the named-agent path.
+
+#### Not deployed
+The installed hook at `~/.openclaw/hooks/db-bootstrap-context` remains
+untouched; no production DB rows or functions were written (the focus
+function and FOCUS_SPAWNING seed exist only in the ephemeral scratch DBs
+until deploy).
+
+### Batch: focus-bootstrap-850 (earlier history, superseded by v3 above)
+
+The first iteration of this batch shipped the SQL sibling function and the
+AGENTS.md delivery fix under the v2 design (same-agent detection,
+byte-identical SNAP framing, caps-only sizing). See git history for its
+details; everything above reflects the final v3 design.
 
 ### Batch: d100-weights-803 (Issue #803)
 

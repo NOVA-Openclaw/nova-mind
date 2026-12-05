@@ -695,9 +695,9 @@ Reproduce the general shape of the historical incident: concurrent realistic-thr
 Mirrors the precedent pattern from `memory/tests/test-pg-env.ts` / SE Run #375 Group B: snapshot `process.env` before the plugin module loads and initializes its DB connection, snapshot again after, and assert no `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` (or equivalent) keys were added or modified.
 **Pass:** `process.env` snapshot is byte-identical for all PG*-family keys before and after.
 
-### TC-430-114: the DB pool/client is constructed with an explicit config object, not sourced from `process.env`
+### TC-430-114: the DB pool/client is constructed with an explicit config object, resolved by the deliberate ENV→config→defaults order
 **Type:** unit | **CI:** single
-Instrument or inspect the `pg.Pool` (or equivalent) constructor call and assert it receives an explicit `{host, port, database, user, password}`-shaped object parsed directly from the plugin's own config source, with no reliance on ambient `process.env.PG*` defaults.
+Instrument or inspect the `pg.Pool` (or equivalent) constructor call and assert it receives an explicit `{host, port, database, user, password}`-shaped object assembled by the plugin's own `loadPgConfig()` — the deliberate, house-standard resolution order (src/shared/pg-pool.ts): `process.env` first (read-only; empty treated as unset), then `~/.openclaw/postgres.json`, then house defaults.  ENV is a legitimate FIRST-PRIORITY source, not a 'default' to avoid: the requirement is that every field resolves through this explicit order — never ambient pg-driver/PG* fallbacks beyond it, and never an undefined-valued override silently clobbering a resolved value (the d1ada5a lesson).  [Wording corrected by the QA step-6 loop-back, D8 — the original 'no reliance on ambient process.env defaults' phrasing was the test-design bug, not the implementation.]
 
 ### TC-430-115: fresh exec-shell / child-process environments never expose a leaked DB secret, with a negative control
 **Type:** integration, security | **CI:** dual

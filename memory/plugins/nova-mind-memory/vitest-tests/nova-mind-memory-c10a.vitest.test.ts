@@ -44,6 +44,14 @@ describe("nova-mind-memory C10a: tools-arm flush unit", () => {
 
   // ── TC-430-020/060: the resolver returns OUR tools-arm plan ──
   it("TC-430-020/060: resolveFlushPlan returns the tools-arm plan (persistenceToolNames, no relativePath)", async () => {
+    // D2 (QA step-6 defect #2, regression for 1b5f1d0): the resolver MUST
+    // be SYNCHRONOUS — the real host calls source.resolve() WITHOUT await
+    // (memory-state.ts:410), so an async resolver's PROMISE was silently
+    // consumed as the plan (the previously-shipped bug).  The other tests
+    // await the result, which masks the sync/async distinction; this
+    // assertion is the guard.
+    const syncResult = resolveFlushPlan();
+    expect(syncResult).not.toBeInstanceOf(Promise);
     const plan = await resolveFlushPlan();
     expect(plan).not.toBeNull();
     // The host's tools-arm discriminator (memory-flush-plan.ts:78-81

@@ -141,6 +141,13 @@ interface BootstrapFile {
   priorityRank?: number | null;
   /** Backing row id, for NULL-rank load ordering. */
   rowId?: number;
+  /**
+   * Backing branch ('shared' | 'local'), from the agent_bootstrap_context
+   * view's side column. Ties order shared-before-local (deterministically);
+   * generated records (workflows/scope) follow their shared anchors, so a
+   * missing side sorts as shared-first.
+   */
+  side?: string;
 }
 
 const FALLBACK_DIR = join(homedir(), '.openclaw', 'bootstrap-fallback');
@@ -235,6 +242,7 @@ async function loadFromDatabase(
       content: row.content,
       priorityRank: row.priority_rank == null ? null : Number(row.priority_rank),
       rowId: row.id == null ? undefined : Number(row.id),
+      side: row.side == null ? undefined : String(row.side),
     }));
     return { ok: true, files };
   } catch (error) {
@@ -582,12 +590,16 @@ export type SizedBootstrap = {
 };
 
 /** Sort key: rank ascending; NULL (unranked) rows load AFTER all ranked rows,
- * ordered by row id (then path); one warning is emitted by the handler. */
-function rankSortKey(file: BootstrapFile): [number, number, number, string] {
+ * ordered by row id (then path). Ties (same rank across the federation
+ * boundary — the per-table unique indexes cannot prevent them) break
+ * deterministically: shared-before-local, then row id, then path. Generated
+ * records follow their shared anchors, so a missing side sorts shared-first. */
+function rankSortKey(file: BootstrapFile): [number, number, number, number, string] {
+  const sideOrder = file.side === 'local' ? 1 : 0;
   if (file.priorityRank == null) {
-    return [1, 0, file.rowId ?? Number.MAX_SAFE_INTEGER, file.path];
+    return [1, 0, sideOrder, file.rowId ?? Number.MAX_SAFE_INTEGER, file.path];
   }
-  return [0, file.priorityRank, 0, file.path];
+  return [0, file.priorityRank, sideOrder, 0, file.path];
 }
 
 /**
@@ -605,9 +617,15 @@ export function assembleRankedBootstrap(params: {
   windowChars?: number;
 }): SizedBootstrap {
   const ordered = [...params.files].sort((a, b) => {
-    const [aNull, aRank, aRow, aPath] = rankSortKey(a);
-    const [bNull, bRank, bRow, bPath] = rankSortKey(b);
-    return aNull - bNull || aRank - bRank || aRow - bRow || aPath.localeCompare(bPath);
+    const [aNull, aRank, aSide, aRow, aPath] = rankSortKey(a);
+    const [bNull, bRank, bSide, bRow, bPath] = rankSortKey(b);
+    return (
+      aNull - bNull ||
+      aRank - bRank ||
+      aSide - bSide ||
+      aRow - bRow ||
+      aPath.localeCompare(bPath)
+    );
   });
   const rankTies: SizedBootstrap['rankTies'] = [];
   {
@@ -858,6 +876,8 @@ export default async function handler(event: Record<string, any>) {
         .sort((a, b) => a.path.localeCompare(b.path))
         .forEach((file, index) => {
           file.priorityRank = workflowsAnchor + index;
+          // Generated records follow their shared anchor for tie ordering.
+          file.side = 'shared';
         });
     }
   }
@@ -892,7 +912,7 @@ export default async function handler(event: Record<string, any>) {
   }
   for (const tie of sized.rankTies) {
     console.warn(
-      `[bootstrap-context] rank tie at ${tie.rank} (${tie.paths.join(' vs ')}) — ordering deterministically by path; renumber local rows with bootstrap_set_rank and run bootstrap_assert_no_rank_conflicts()`,
+      `[bootstrap-context] rank tie at ${tie.rank} (${tie.paths.join(' vs ')}) — ordering deterministically (shared before local, then id); renumber local rows with bootstrap_set_rank and run bootstrap_assert_no_rank_conflicts()`,
     );
   }
   for (const drop of sized.dropped) {

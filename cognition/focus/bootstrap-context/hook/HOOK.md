@@ -56,22 +56,39 @@ canonicalized against the live domain list (case- and separator-insensitive:
    session (full query cost paid, zero context delivered). The path-keyed
    dedupe keeps all same-named files distinct.
 
-## Priority-rank order and model-aware budget (nova-mind#850 drop-order rework + #767/#795/#854)
+## Priority-rank order and model-aware budget (nova-mind#850 drop-order rework, topology-corrected + #767/#795/#854)
 
 For **every** session type, records load in `priority_rank` order (ascending)
 and drop from the END (highest rank first) when over budget: **whole records
-only, never a mid-record cut, one log line per drop.** One unique rank per
-record (partial unique index per backing table, migration 068); the earlier
-tier list is only the SEED order (bands of 100, steps of 10:
-AGENT, UNIVERSAL, GLOBAL, generated domain list, DOMAIN, generated workflow
-anchor, scope line — see sql/seed-priority-ranks.sql, a proposal for NOVA's
-review). Generated items hold placeholder ranks like any other record
-(GENERATED_DOMAIN_LIST / GENERATED_WORKFLOWS anchor / GENERATED_SCOPE);
-workflow summaries get anchor + index so every delivered record stays
-unique. `bootstrap_set_rank(id, rank)` moves/inserts a record and renumbers
-the shifted rows within the gaps. NULL rank (new rows not yet ranked) loads
-after all ranked rows, ordered by id, with a warning — nothing breaks before
-ranking.
+only, never a mid-record cut, one log line per drop.**
+
+**Topology (corrected 2026-12-05):** each peer's `agent_bootstrap_context`
+is a VIEW — UNIVERSAL/GLOBAL/DOMAIN rows federate from
+`shared_memory.agent_bootstrap_context` (base) through the peer's
+`shared_bootstrap_context` foreign table, AGENT/SYSTEM rows live in the
+local `agent_bootstrap_context_local` base. `priority_rank` sits on BOTH
+base tables (migrations 069 shared / 068 peer — deploy 069 first); the view
+carries it plus a `side` column.
+
+One unique rank per record per base table (partial unique indexes; the
+shared one lives in shared_memory). Cross-table (federated-vs-peer)
+collisions cannot be index-enforced across the federation boundary:
+`bootstrap_assert_no_rank_conflicts()` validates them (installer/postflight
+runs it; it raises listing the collisions), and the hook orders any tie
+deterministically — **rank, then shared-before-local, then id** — with a
+loud warning per tie. The seed convention (bands with 90-gaps, steps of 10)
+keeps the local AGENT band disjoint from the shared bands in practice.
+
+Generated items hold placeholder rank anchors like any other record —
+`GENERATED_DOMAIN_LIST`, `GENERATED_WORKFLOWS` (anchor; N workflow
+summaries get anchor + index), `GENERATED_SCOPE` — in **shared_memory**
+(they are shared); the hook generates their CONTENT per bootstrap and
+missing anchors degrade to NULL (loads last) with a warning.
+`bootstrap_set_rank(id, rank)` moves/inserts with a minimal shift (a free
+target shifts nothing; an occupied target shifts only the contiguous
+occupied run) — never a full-table renumber. NULL rank (new rows not yet
+ranked) loads after all ranked rows, ordered by id, with a warning —
+nothing breaks before ranking.
 
 The budget is `min(OpenClaw per-file cap, OpenClaw total cap, 20% of the
 run's primary context_window converted to chars)`; OpenClaw's own (mid-text)

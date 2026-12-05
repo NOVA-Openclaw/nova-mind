@@ -145,11 +145,21 @@ sibling function `get_agent_focus_bootstrap(agent, domains)` (migration
 - the `FOCUS_SCOPE` clause in focus mode
 - unknown labeled domains degrade to empty (with a NOTICE), never an error
 
-Both functions also return `priority_rank` and the row `id`. `get_agent_bootstrap()`
-keeps the same row SET for non-subagent sessions (SNAP asserts set equality).
-The hook orders ALL records by `priority_rank` (drop-order rework, migration 068:
-one unique rank per record, seeded in tier bands with gaps; generated items
-hold placeholder ranks; NULL ranks load last by id with a warning) and applies
+**Topology:** `agent_bootstrap_context` in each peer DB is a VIEW —
+UNIVERSAL/GLOBAL/DOMAIN federate from `shared_memory.agent_bootstrap_context`
+(base) via the `shared_bootstrap_context` foreign table; AGENT/SYSTEM live in
+the local `agent_bootstrap_context_local` base. `priority_rank` sits on BOTH
+base tables (migration 069 = shared side, run first; 068 = peer side: local
+column, foreign-table refresh, view with a `side` column, helpers).
+
+Both functions also return `priority_rank`, the row `id`, and `side`.
+`get_agent_bootstrap()` keeps the same row SET for non-subagent sessions
+(SNAP asserts set equality).
+The hook orders ALL records by `priority_rank` (drop-order rework, migrations
+068+069: one unique rank per record per base table, seeded in tier bands with
+gaps; generated items hold shared placeholder ranks; NULL ranks load last by
+id with a warning; ties order shared-before-local then id, warned loudly, and
+`bootstrap_assert_no_rank_conflicts()` validates cross-table collisions) and applies
 the model-aware budget for every session: whole-record drops from the END of
 the rank order, one log line per drop, capped by the OpenClaw limits and 20%
 of the primary model's context window × CHARS_PER_TOKEN=4, read from the

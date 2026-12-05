@@ -121,6 +121,18 @@ const FOCUS_SPAWNING_ROW = {
 };
 
 let fixtureRowId = 1;
+/** side per source: AGENT rows are local base rows; UNIVERSAL/GLOBAL/DOMAIN
+ * rows federate from shared_memory; workflows and the scope clause are
+ * generated (the hook anchors them shared-first). */
+function sideForSource(source: string): string {
+  if (source.startsWith("AGENT")) {
+    return "local";
+  }
+  if (source === "SCOPE") {
+    return "shared";
+  }
+  return "shared";
+}
 function makeFocusRows(withScope = true, withFocusSpawning = false) {
   const rows: Array<Record<string, unknown>> = [
     { filename: "SOUL.md", content: "soul", source: "AGENT", priority_rank: 10 },
@@ -139,6 +151,9 @@ function makeFocusRows(withScope = true, withFocusSpawning = false) {
     if (row.id === undefined) {
       row.id = fixtureRowId++;
     }
+    const source = String(row.source);
+    row.side =
+      source.startsWith("AGENT") ? "local" : source.startsWith("WORKFLOW") ? null : sideForSource(source);
   }
   return rows as any;
 }
@@ -790,22 +805,24 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     const { assembleRankedBootstrap } = await importAssembler("rank-06");
     const sized = assembleRankedBootstrap({
       // A peer's local row and a federated shared row land on the SAME rank
-      // (constructed collision): the per-table unique indexes accept both.
+      // (constructed collision): the per-table unique indexes accept both
+      // (they cannot see across the federation boundary).
       files: [
-        { path: "db:AGENT/LOCAL_ROW.md", content: "l", priorityRank: 950 },
-        { path: "db:GLOBAL/FEDERATED_ROW.md", content: "f", priorityRank: 950 },
-        { path: "db:AGENT/OTHER.md", content: "o", priorityRank: 10 },
+        { path: "db:AGENT/LOCAL_ROW.md", content: "l", priorityRank: 950, side: "local" },
+        { path: "db:GLOBAL/FEDERATED_ROW.md", content: "f", priorityRank: 950, side: "shared" },
+        { path: "db:AGENT/OTHER.md", content: "o", priorityRank: 10, side: "local" },
       ],
       perFileCap: 20_000,
       budgetTotal: 180_000,
     });
-    // Both rows are delivered, deterministically ordered (ties break by path).
+    // Both rows are delivered, deterministically ordered: ties break
+    // shared-before-local (RANK-06 corrected rule), then id, then path.
     assert.deepStrictEqual(
       sized.files.map((f) => f.path),
       [
         "db:AGENT/OTHER.md",
-        "db:AGENT/LOCAL_ROW.md",
         "db:GLOBAL/FEDERATED_ROW.md",
+        "db:AGENT/LOCAL_ROW.md",
       ],
     );
     // And the tie is surfaced, not silent.

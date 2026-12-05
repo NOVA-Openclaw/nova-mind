@@ -661,12 +661,12 @@ class TestRank:
         ranks += _rows(
             SCRATCH_DB,
             "SELECT priority_rank, context_type, file_key FROM shared_bootstrap_context "
-            "WHERE priority_rank IS NOT NULL",
+            "WHERE priority_rank IS NOT NULL AND context_type <> 'GENERATED'",
         )
         band_of = {"AGENT": 0, "UNIVERSAL": 1, "GLOBAL": 2}
         placeholders = _rows(
             SCRATCH_DB,
-            "SELECT priority_rank, file_key FROM agent_bootstrap_context_local "
+            "SELECT priority_rank, file_key FROM agent_bootstrap_context "
             "WHERE context_type = 'GENERATED' AND priority_rank IS NOT NULL",
         )
         by_key = {file_key: rank for rank, file_key in placeholders}
@@ -679,6 +679,8 @@ class TestRank:
                 band_items.append((band_of[context_type], rank))
             elif context_type == "DOMAIN":
                 band_items.append((3, rank))
+            elif context_type == "GENERATED":
+                continue  # placeholders asserted separately via by_key
             else:
                 raise AssertionError(f"unexpected ranked context_type {context_type} ({file_key})")
         for tier, rank in band_items:
@@ -728,13 +730,14 @@ class TestRank:
         unranked (the hook depends on them for generated-record ranks)."""
         rows = _rows(
             SCRATCH_DB,
-            "SELECT file_key, priority_rank FROM agent_bootstrap_context_local "
+            "SELECT file_key, priority_rank, side FROM agent_bootstrap_context "
             "WHERE context_type = 'GENERATED'",
         )
-        keys = {file_key for file_key, _rank in rows}
+        keys = {file_key for file_key, _rank, _side in rows}
         assert {"GENERATED_DOMAIN_LIST", "GENERATED_WORKFLOWS", "GENERATED_SCOPE"} <= keys, keys
-        for file_key, rank in rows:
+        for file_key, rank, side in rows:
             assert rank is not None, f"placeholder {file_key} must be seeded with a rank"
+            assert side == "shared", f"placeholder {file_key} must live in the SHARED base (got {side})"
 
 
 class TestPeerShapeScratch:

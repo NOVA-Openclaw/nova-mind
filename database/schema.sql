@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS agent_bootstrap_context_local (
     domain_names text[],
     priority_rank integer,
     CONSTRAINT agent_bootstrap_context_pkey PRIMARY KEY (id),
-    CONSTRAINT agent_bootstrap_context_context_type_check CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'AGENT'::text, 'SYSTEM'::text, 'GENERATED'::text)),
+    CONSTRAINT agent_bootstrap_context_context_type_check CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'AGENT'::text, 'SYSTEM'::text)),
     CONSTRAINT chk_domain_no_agent_name CHECK (context_type <> 'DOMAIN'::text OR agent_name IS NULL),
     CONSTRAINT chk_system_file_key CHECK (context_type <> 'SYSTEM'::text OR file_key = 'SYSTEM_PROMPT'::text),
     CONSTRAINT chk_universal_global_no_names CHECK ((context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) OR agent_name IS NULL AND domain_names IS NULL)
@@ -3974,7 +3974,7 @@ $$;
 CREATE OR REPLACE FUNCTION get_agent_bootstrap(
     p_agent_name text
 )
-RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
@@ -3989,11 +3989,12 @@ BEGIN
         subq.content,
         subq.source,
         subq.priority_rank,
-        subq.id
+        subq.id,
+        subq.side
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4002,7 +4003,7 @@ BEGIN
 
         -- 2. GLOBAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md', abc.content,
-            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4016,7 +4017,7 @@ BEGIN
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
             ),
-            3, abc.priority_rank, abc.id
+            3, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4066,7 +4067,7 @@ BEGIN
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
             ,
             'WORKFLOW:' || w.name,
-            4, NULL::integer, NULL::integer
+            4, NULL::integer, NULL::integer, NULL::text
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -4090,7 +4091,7 @@ BEGIN
 
         -- 5. AGENT (never SYSTEM)
         SELECT abc.file_key || '.md', abc.content,
-            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -4110,7 +4111,7 @@ CREATE OR REPLACE FUNCTION get_agent_focus_bootstrap(
     p_agent_name text,
     p_focus_domains text[] DEFAULT NULL
 )
-RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
@@ -4143,11 +4144,12 @@ BEGIN
         subq.content,
         subq.source,
         subq.priority_rank,
-        subq.id
+        subq.id,
+        subq.side
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4156,7 +4158,7 @@ BEGIN
 
         -- 2. GLOBAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md', abc.content,
-            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4170,7 +4172,7 @@ BEGIN
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
             ),
-            3, abc.priority_rank, abc.id
+            3, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4218,7 +4220,7 @@ BEGIN
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
             AS content,
             'WORKFLOW:' || w.name AS source,
-            4, NULL::integer, NULL::integer
+            4, NULL::integer, NULL::integer, NULL::text
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -4247,7 +4249,7 @@ BEGIN
         -- 5. AGENT (never SYSTEM, never HEARTBEAT — the parent already
         --    heartbeats)
         SELECT abc.file_key || '.md', abc.content,
-            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -4265,7 +4267,7 @@ BEGIN
             || 'For mutating repo/build work, use a separate git worktree or scratch directory.'
             AS content,
             'SCOPE'::TEXT AS source,
-            6, v_scope_rank, NULL::integer
+            6, v_scope_rank, NULL::integer, 'shared'::text
         WHERE v_use_focus
     ) subq
     ORDER BY subq.filename, subq.priority;
@@ -4391,6 +4393,58 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- 5. Assembled-set federation guard (RANK-06): a peer's local rows and the
+--    federated shared rows must never share one rank in the assembled set.
+--    The per-table unique indexes cannot see across the federation boundary,
+--    so this assertion is the rejection point. Peers run it after seeding
+--    (and after bootstrap_set_rank); it raises listing every collision.
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
+COMMENT ON FUNCTION bootstrap_assert_no_rank_conflicts() IS 'Raises when any local row shares a rank with a federated (shared) row — the per-table unique indexes cannot enforce the assembled set. Peers run this after seeding/moving ranks. See nova-mind#850 RANK-06.';
+
+--
+-- Name: bootstrap_assert_no_rank_conflicts(); Type: FUNCTION; Schema: -; Owner: -
+--
+
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
 
 -- 6. Assembled-set federation guard (RANK-06): a peer's local rows and the
 --    federated shared rows must never share one rank in the assembled set.
@@ -7358,7 +7412,7 @@ CREATE OR REPLACE TRIGGER zz_touch_updated_at
 --
 
 CREATE OR REPLACE VIEW agent_bootstrap_context AS
- SELECT s.id,
+SELECT s.id,
     s.context_type,
     s.domain_names,
     s.file_key,
@@ -7367,9 +7421,10 @@ CREATE OR REPLACE VIEW agent_bootstrap_context AS
     s.updated_at,
     s.updated_by,
     s.agent_name,
-    s.priority_rank
+    s.priority_rank,
+    'shared'::text AS side
    FROM shared_bootstrap_context s
-  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text])
+  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'GENERATED'::text])
 UNION ALL
  SELECT l.id,
     l.context_type,
@@ -7380,7 +7435,8 @@ UNION ALL
     l.updated_at,
     l.updated_by,
     l.agent_name,
-    l.priority_rank
+    l.priority_rank,
+    'local'::text AS side
    FROM agent_bootstrap_context_local l
   WHERE (l.context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) AND NOT (l.context_type = 'DOMAIN'::text AND (l.file_key IN ( SELECT shared_bootstrap_context.file_key
            FROM shared_bootstrap_context

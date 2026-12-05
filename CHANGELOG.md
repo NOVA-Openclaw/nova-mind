@@ -23,6 +23,24 @@ implements the FINAL v3 design (test-design-v3.md).
   10, 90-gap between bands; NOT auto-applied).
 - FOCUS_SPAWNING seed wording: 'one or more domains'.
 
+#### Topology correction (I)ruid msg 1578665492359422013)
+- priority_rank sits on BOTH BASE tables: shared_memory.agent_bootstrap_context
+  (new migration 069, run FIRST, with its own unique index + the widened
+  shared context_type CHECK + the shared GENERATED placeholder rows) and each
+  peer's agent_bootstrap_context_local (068). 068 refreshes the peer's
+  shared_bootstrap_context FOREIGN TABLE definition instead of altering a
+  shared base (no index can be created on a foreign table — the earlier 068
+  draft would have failed on deploy), recreates the view carrying
+  priority_rank plus a side column (shared GENERATED placeholders exposed),
+  and adds side to both SQL functions' output.
+- Deterministic tie order corrected: rank, then shared-before-local, then id
+  (was: by path). bootstrap_assert_no_rank_conflicts() validates cross-table
+  collisions (per-table unique indexes cannot see across the federation
+  boundary); the hook warns per tie. Placeholders (GENERATED_DOMAIN_LIST /
+  GENERATED_WORKFLOWS / GENERATED_SCOPE) moved to shared_memory — they are
+  shared. The seed covers both tables, still proposal-only; Newhart performs
+  the real ranking pass after deploy (plus the >6000-char record splits).
+
 #### Changed (v3.1, test-design-v3.md §7)
 - Case IDs renamed to the authoritative TC-850-RANK-01..08 (they supersede
   TIER-01..03 and the drop-order parts of BUDGET-01/03/04; budget math

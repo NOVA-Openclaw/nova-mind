@@ -1,121 +1,60 @@
--- Migration 068: bootstrap priority_rank — order ALL records by priority, drop from the END (nova-mind#850/#767/#795, SE #1572 drop-order rework, I)ruid 06:45Z).
+-- Migration 068: bootstrap priority_rank — PEER SIDE (each peer memory DB).
+-- nova-mind#850 drop-order rework, SE #1572, topology-corrected 2026-12-05
+-- (I)ruid msg 1578665492359422013; see migration 069 for the shared_memory
+-- base table — RUN THAT FIRST).
 --
--- ADDITIVE ONLY. Adds one unique rank per record (no ties, no tie-breaking):
---   agent_bootstrap_context.priority_rank integer  (both backing tables)
---   * unique partial index per table WHERE priority_rank IS NOT NULL
---   * placeholder rows for the hook-generated items (GENERATED_DOMAIN_LIST,
---     GENERATED_SCOPE) so they hold a rank like any other record
---   * bootstrap_set_rank(id, rank) helper that renumbers within the gaps
---   * get_agent_bootstrap / get_agent_focus_bootstrap return priority_rank
---     (same row SELECTION, one new column)
---   * the union view agent_bootstrap_context re-created with the new column
+-- TOPOLOGY (corrected): agent_bootstrap_context in each peer DB is a VIEW.
+-- UNIVERSAL/GLOBAL/DOMAIN rows come from the foreign table
+-- shared_bootstrap_context -> shared_memory.agent_bootstrap_context (base);
+-- AGENT/SYSTEM rows come from the local base table
+-- agent_bootstrap_context_local. nova_memory also already has the
+-- shared_ai_models foreign table.
 --
--- SEED ORDER (initial ranks only — tiers are not load-bearing anymore):
---   AGENT, UNIVERSAL, GLOBAL, generated domain list, focus DOMAIN,
---   focus workflow summaries, scope line — bands of 100, steps of 10
---   inside a band. See sql/seed-priority-ranks.sql (NOT auto-applied).
+-- ADDITIVE ONLY. One unique load/drop rank per record per the RANK contract
+-- (test-design-v3.md §7): this migration adds the rank to the LOCAL base
+-- table, refreshes the foreign-table definition (the shared base column
+-- comes from 069), and recreates the view carrying priority_rank plus a
+-- side ('shared'/'local') column for the hook's deterministic tie order
+-- (rank, then shared-before-local, then id) — cross-table collisions
+-- cannot be index-enforced across the federation boundary, so
+-- bootstrap_assert_no_rank_conflicts() validates them and the hook warns.
+-- Placeholder rank anchors for the hook-generated records live in
+-- shared_memory (069): they are shared. Seed convention: bands with
+-- 90-gaps, steps of 10; sql/seed-priority-ranks.sql proposes ranks for BOTH
+-- tables and is NOT auto-applied — Newhart performs the real ranking pass
+-- after deploy.
 --
--- NULL rank (new rows not yet ranked) loads AFTER all ranked rows, ordered
--- by id, plus a warning from the hook — nothing breaks before ranking.
---
--- FEDERATION: GLOBAL/UNIVERSAL rows federated from nova_memory (via
--- shared_bootstrap_context -> shared_memory.agent_bootstrap_context) carry
--- their rank. A peer's own local rows must not collide with them in the
--- peer's assembled set: the band layout + step-10 gaps keep bands disjoint,
--- and bootstrap_set_rank only renumbers within one table's gaps.
---
--- Production deploy notes (NOT part of this file's execution):
---   * shared_memory: run the ALTER + index + placeholders + helper +
---     function halves against its own agent_bootstrap_context table.
---   * each peer DB: ALTER its agent_bootstrap_context_local, then refresh
---     the shared_bootstrap_context foreign-table definition so the remote
---     priority_rank column maps through the FDW, then recreate the view.
+-- DEPLOY ORDER: (1) 069 on shared_memory; (2) this file on each peer DB
+-- (it refreshes the shared_bootstrap_context foreign-table definition, so
+-- 069 must already be applied remotely or the new column cannot map).
 
--- 1. The column, on both backing tables (idempotent).
+-- 1. The column on the LOCAL base table (idempotent) and the foreign-table
+--    definition refresh. The shared BASE column lives in shared_memory
+--    (migration 069); ALTER TABLE on a foreign table only updates the local
+--    column definition, which then maps to the remote column added by 069.
+--    No index can be created on a foreign table — the shared-side unique
+--    enforcement is 069's agent_bootstrap_context_priority_rank_uidx.
 ALTER TABLE agent_bootstrap_context_local
     ADD COLUMN IF NOT EXISTS priority_rank integer;
 ALTER TABLE shared_bootstrap_context
     ADD COLUMN IF NOT EXISTS priority_rank integer;
 
-COMMENT ON COLUMN agent_bootstrap_context_local.priority_rank IS 'Unique load/drop rank per database (ascending; drops from the END/highest when over budget). NULL = not yet ranked: loads after all ranked rows, ordered by id, with a warning. Bands of 100 per tier, steps of 10 (seeded); bootstrap_set_rank() renumbers within gaps. See nova-mind#850 drop-order rework.';
-COMMENT ON COLUMN shared_bootstrap_context.priority_rank IS 'Unique load/drop rank federated from the source database. Same contract as the local column. See nova-mind#850 drop-order rework.';
+COMMENT ON COLUMN agent_bootstrap_context_local.priority_rank IS 'Unique load/drop rank (ascending; drops from the END/highest when over budget). NULL = not yet ranked: loads after all ranked rows, ordered by id, with a warning. Bands with 90-gaps, steps of 10 (seed convention); bootstrap_set_rank() renumbers minimally. See nova-mind#850 drop-order rework.';
+COMMENT ON COLUMN shared_bootstrap_context.priority_rank IS 'Unique load/drop rank federated from shared_memory.agent_bootstrap_context (base column added by migration 069). Same contract as the local column. See nova-mind#850 drop-order rework.';
 
--- 2. Unique rank per database, per backing table (partial: NULLs exempt —
---    multiple unranked rows are allowed by design).
+-- 2. Unique rank per record in the LOCAL base table (partial: NULLs exempt —
+--    multiple unranked rows are allowed by design). The shared base table's
+--    unique index is migration 069's (069 also widens shared_memory's
+--    context_type CHECK for the GENERATED placeholders and inserts them).
 CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_local_priority_rank_uidx
     ON agent_bootstrap_context_local (priority_rank)
     WHERE priority_rank IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS shared_bootstrap_context_priority_rank_uidx
-    ON shared_bootstrap_context (priority_rank)
-    WHERE priority_rank IS NOT NULL;
 
--- 2b. Widen the context_type CHECK so the GENERATED placeholders are legal
---     (compatible alteration: existing values all stay valid).
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conname = 'agent_bootstrap_context_context_type_check'
-          AND conrelid = 'agent_bootstrap_context_local'::regclass
-    ) THEN
-        ALTER TABLE agent_bootstrap_context_local
-            DROP CONSTRAINT agent_bootstrap_context_context_type_check;
-    END IF;
-    ALTER TABLE agent_bootstrap_context_local
-        ADD CONSTRAINT agent_bootstrap_context_context_type_check
-        CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text,
-                                'AGENT'::text, 'SYSTEM'::text, 'GENERATED'::text));
-END
-$$;
-
--- 3. Placeholder rows for the hook-generated items, so they hold a rank
---    like any other record. The hook generates their CONTENT at load time
---    (db:GENERATED/DOMAIN_INDEX.md, db:SCOPE/FOCUS_SCOPE.md); the row here
---    is only the rank anchor (empty content, never delivered as-is).
---    A third placeholder anchors the generated WORKFLOW summaries (N per
---    call): the hook assigns them anchor + index so every delivered record
---    still gets a unique rank.
-INSERT INTO agent_bootstrap_context_local
-    (context_type, file_key, content, description, updated_by)
-SELECT
-    'GENERATED',
-    'GENERATED_DOMAIN_LIST',
-    '',
-    'Rank placeholder for the hook-generated live domain list (content generated per bootstrap; the hook replaces it).',
-    current_user
-WHERE NOT EXISTS (
-    SELECT 1 FROM agent_bootstrap_context_local
-    WHERE file_key = 'GENERATED_DOMAIN_LIST' AND context_type = 'GENERATED'
-);
-
-INSERT INTO agent_bootstrap_context_local
-    (context_type, file_key, content, description, updated_by)
-SELECT
-    'GENERATED',
-    'GENERATED_SCOPE',
-    '',
-    'Rank placeholder for the focus scope clause (content generated per bootstrap by get_agent_focus_bootstrap; the hook replaces it).',
-    current_user
-WHERE NOT EXISTS (
-    SELECT 1 FROM agent_bootstrap_context_local
-    WHERE file_key = 'GENERATED_SCOPE' AND context_type = 'GENERATED'
-);
-
-INSERT INTO agent_bootstrap_context_local
-    (context_type, file_key, content, description, updated_by)
-SELECT
-    'GENERATED',
-    'GENERATED_WORKFLOWS',
-    '',
-    'Rank anchor for the generated WORKFLOW summaries (N per call; the hook assigns anchor + index so every delivered record keeps a unique rank).',
-    current_user
-WHERE NOT EXISTS (
-    SELECT 1 FROM agent_bootstrap_context_local
-    WHERE file_key = 'GENERATED_WORKFLOWS' AND context_type = 'GENERATED'
-);
-
--- 4. The union view re-created with the rank column (drop first: CREATE OR
---    REPLACE cannot append a column to a view).
+-- 3. The union view re-created with the rank + side columns (drop first:
+--    CREATE OR REPLACE cannot change a view's column list). The shared side
+--    now also exposes the shared GENERATED placeholder anchors (069), and
+--    `side` records each row's backing branch so the hook can order ties
+--    deterministically (rank, then shared-before-local, then id).
 DROP VIEW IF EXISTS agent_bootstrap_context;
 CREATE VIEW agent_bootstrap_context AS
 SELECT s.id,
@@ -127,9 +66,10 @@ SELECT s.id,
     s.updated_at,
     s.updated_by,
     s.agent_name,
-    s.priority_rank
+    s.priority_rank,
+    'shared'::text AS side
    FROM shared_bootstrap_context s
-  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text])
+  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'GENERATED'::text])
 UNION ALL
  SELECT l.id,
     l.context_type,
@@ -140,13 +80,14 @@ UNION ALL
     l.updated_at,
     l.updated_by,
     l.agent_name,
-    l.priority_rank
+    l.priority_rank,
+    'local'::text AS side
    FROM agent_bootstrap_context_local l
   WHERE (l.context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) AND NOT (l.context_type = 'DOMAIN'::text AND (l.file_key IN ( SELECT shared_bootstrap_context.file_key
            FROM shared_bootstrap_context
           WHERE shared_bootstrap_context.context_type = 'DOMAIN'::text)));
 
--- 5. Helper: insert/move a record to a rank with a MINIMAL shift — only the
+-- 4. Helper: insert/move a record to a rank with a MINIMAL shift — only the
 --    contiguous occupied run starting at the target rank moves up by one
 --    (in reverse order so intermediate values never collide with the unique
 --    index); rows below the run and rows past the next gap are untouched.
@@ -237,7 +178,7 @@ BEGIN
 END;
 $$;
 
--- 6. Assembled-set federation guard (RANK-06): a peer's local rows and the
+-- 5. Assembled-set federation guard (RANK-06): a peer's local rows and the
 --    federated shared rows must never share one rank in the assembled set.
 --    The per-table unique indexes cannot see across the federation boundary,
 --    so this assertion is the rejection point. Peers run it after seeding
@@ -266,14 +207,14 @@ COMMENT ON FUNCTION bootstrap_assert_no_rank_conflicts() IS 'Raises when any loc
 
 COMMENT ON FUNCTION bootstrap_set_rank(integer, integer) IS 'Set one bootstrap record''s load/drop rank, renumbering same-table rows ranked >= the target (ascending shifts in reverse order) so ranks stay unique. NULL/negative ranks are rejected. The row must exist in agent_bootstrap_context_local or shared_bootstrap_context. See nova-mind#850 drop-order rework.';
 
--- 7. get_agent_bootstrap: same row SELECTION, plus priority_rank and id
+-- 6. get_agent_bootstrap: same row SELECTION, plus priority_rank, id, and side
 --    (a changed RETURNS shape needs an explicit drop first; the hook is the
 --    only consumer).
 DROP FUNCTION IF EXISTS get_agent_bootstrap(text);
 CREATE OR REPLACE FUNCTION get_agent_bootstrap(
     p_agent_name text
 )
-RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
@@ -288,11 +229,12 @@ BEGIN
         subq.content,
         subq.source,
         subq.priority_rank,
-        subq.id
+        subq.id,
+        subq.side
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -301,7 +243,7 @@ BEGIN
 
         -- 2. GLOBAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md', abc.content,
-            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -315,7 +257,7 @@ BEGIN
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
             ),
-            3, abc.priority_rank, abc.id
+            3, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -365,7 +307,7 @@ BEGIN
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
             ,
             'WORKFLOW:' || w.name,
-            4, NULL::integer, NULL::integer
+            4, NULL::integer, NULL::integer, NULL::text
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -389,7 +331,7 @@ BEGIN
 
         -- 5. AGENT (never SYSTEM)
         SELECT abc.file_key || '.md', abc.content,
-            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -401,13 +343,13 @@ $$;
 
 COMMENT ON FUNCTION get_agent_bootstrap(text) IS 'Bootstrap context: UNIVERSAL + GLOBAL + DOMAIN + WORKFLOW summaries (name, description, agent role, query pointer — NO full step descriptions) + AGENT, now also returning priority_rank (the load/drop rank) and id (NULL-rank load ordering). Workflows carry NULL rank — the hook anchors them at the GENERATED_WORKFLOWS placeholder. Domain-based matching only. See nova-mind#171, #850 drop-order rework.';
 
--- 8. get_agent_focus_bootstrap: same selection, plus priority_rank and id.
+-- 7. get_agent_focus_bootstrap: same selection, plus priority_rank, id, and side.
 DROP FUNCTION IF EXISTS get_agent_focus_bootstrap(text, text[]);
 CREATE OR REPLACE FUNCTION get_agent_focus_bootstrap(
     p_agent_name text,
     p_focus_domains text[] DEFAULT NULL
 )
-RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
@@ -440,11 +382,12 @@ BEGIN
         subq.content,
         subq.source,
         subq.priority_rank,
-        subq.id
+        subq.id,
+        subq.side
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -453,7 +396,7 @@ BEGIN
 
         -- 2. GLOBAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md', abc.content,
-            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -467,7 +410,7 @@ BEGIN
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
             ),
-            3, abc.priority_rank, abc.id
+            3, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -515,7 +458,7 @@ BEGIN
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
             AS content,
             'WORKFLOW:' || w.name AS source,
-            4, NULL::integer, NULL::integer
+            4, NULL::integer, NULL::integer, NULL::text
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -544,7 +487,7 @@ BEGIN
         -- 5. AGENT (never SYSTEM, never HEARTBEAT — the parent already
         --    heartbeats)
         SELECT abc.file_key || '.md', abc.content,
-            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -562,7 +505,7 @@ BEGIN
             || 'For mutating repo/build work, use a separate git worktree or scratch directory.'
             AS content,
             'SCOPE'::TEXT AS source,
-            6, v_scope_rank, NULL::integer
+            6, v_scope_rank, NULL::integer, 'shared'::text
         WHERE v_use_focus
     ) subq
     ORDER BY subq.filename, subq.priority;

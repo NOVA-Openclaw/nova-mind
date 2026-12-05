@@ -21,6 +21,7 @@ PEER_ROLE="victoria_app_test"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MIGRATION="$HERE/../cognition/migrations/067_focus_bootstrap.sql"
 MIGRATION_068="$HERE/../cognition/migrations/068_bootstrap_priority_rank.sql"
+MIGRATION_069="$HERE/../cognition/migrations/069_bootstrap_priority_rank_shared.sql"
 SEED_RANKS="$HERE/../cognition/focus/bootstrap-context/sql/seed-priority-ranks.sql"
 ORIG_FN="$(mktemp /tmp/se1572_orig_fn.XXXXXX.sql)"
 
@@ -54,13 +55,17 @@ SQL
   # Recreate the union view exactly as it is defined live.
   VIEWDEF="$(psql -d "$SRC_DB" -t -A -c "SELECT pg_get_viewdef('agent_bootstrap_context')")"
   psql -d "$db" -q -c "CREATE VIEW agent_bootstrap_context AS $VIEWDEF"
-  # Baseline original function, then the additive focus migrations. The rank
-  # seed runs AFTER seed_focus_spawning (below) so every fixture row —
-  # including the FOCUS_SPAWNING GLOBAL row — is present when bands are
-  # assigned; re-seeding then stays collision-free.
+  # Baseline original function, then the additive focus migrations.
+  # 068 is the PEER side (local column, foreign-table refresh, view, helpers).
+  # 069 is the SHARED side; the scratch DB materializes the shared base table
+  # as shared_bootstrap_context, so it is applied with the table name mapped
+  # (content identical; the fixture table just uses a different name).
   psql -d "$db" -q -f "$ORIG_FN"
   psql -d "$db" -q -f "$MIGRATION"
   psql -d "$db" -q -f "$MIGRATION_068"
+  sed "s/agent_bootstrap_context/shared_bootstrap_context/g" "$MIGRATION_069" \
+    | psql -d "$db" -q -f - 2>/dev/null || \
+    sed "s/agent_bootstrap_context/shared_bootstrap_context/g" "$MIGRATION_069" | psql -d "$db" -f -
   # ai_models fixture (live nova_memory has a table; #854 gives peers a view
   # over shared_memory — same unqualified name either way).
   psql -d "$db" -q <<'SQL'

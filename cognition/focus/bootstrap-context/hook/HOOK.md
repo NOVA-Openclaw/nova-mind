@@ -21,7 +21,7 @@ Loads agent context from PostgreSQL database instead of filesystem files.
 ## Focus Subagent Sessions (nova-mind#850, v3 final rules)
 
 A **focus** is a same-agent subagent spawn whose domain assignment rides the
-spawn label: `Focus[<domain>]`, comma-separated for several
+spawn label: `Focus[<domain>]` for one or more domains, comma-separated
 (`Focus[Domain A, Domain B]`). Parsing rules (v3): case-insensitive
 `Focus[...]`, **first** occurrence only (the rest of the label is free
 text), whitespace-tolerant, `Focus[]` = no label. Labeled domains are
@@ -56,14 +56,25 @@ canonicalized against the live domain list (case- and separator-insensitive:
    session (full query cost paid, zero context delivered). The path-keyed
    dedupe keeps all same-named files distinct.
 
-## Tier order and model-aware budget (nova-mind#767/#795/#854, v3)
+## Priority-rank order and model-aware budget (nova-mind#850 drop-order rework + #767/#795/#854)
 
-For **every** session type, records load in tier order — the agent's AGENT
-rows, UNIVERSAL, GLOBAL, the generated domain list, DOMAIN, WORKFLOW
-summaries, SCOPE — and drop from the tail of that order when over budget:
-**whole records only, never a mid-record cut, one log line per drop.** The
-budget is `min(OpenClaw per-file cap, OpenClaw total cap, 20% of the run's
-primary context_window converted to chars)`; OpenClaw's own (mid-text)
+For **every** session type, records load in `priority_rank` order (ascending)
+and drop from the END (highest rank first) when over budget: **whole records
+only, never a mid-record cut, one log line per drop.** One unique rank per
+record (partial unique index per backing table, migration 068); the earlier
+tier list is only the SEED order (bands of 100, steps of 10:
+AGENT, UNIVERSAL, GLOBAL, generated domain list, DOMAIN, generated workflow
+anchor, scope line — see sql/seed-priority-ranks.sql, a proposal for NOVA's
+review). Generated items hold placeholder ranks like any other record
+(GENERATED_DOMAIN_LIST / GENERATED_WORKFLOWS anchor / GENERATED_SCOPE);
+workflow summaries get anchor + index so every delivered record stays
+unique. `bootstrap_set_rank(id, rank)` moves/inserts a record and renumbers
+the shifted rows within the gaps. NULL rank (new rows not yet ranked) loads
+after all ranked rows, ordered by id, with a warning — nothing breaks before
+ranking.
+
+The budget is `min(OpenClaw per-file cap, OpenClaw total cap, 20% of the
+run's primary context_window converted to chars)`; OpenClaw's own (mid-text)
 truncation therefore never triggers. Caps are read from the gateway config
 (`agents.entries[agentId]`/`agents.defaults`, OpenClaw defaults
 20000/60000; this gateway: 20000/180000). The context window is read

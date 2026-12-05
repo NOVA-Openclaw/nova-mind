@@ -6,6 +6,23 @@ SE Run #1572. Focus subagents are same-agent subagent spawns whose domain
 assignment rides the spawn label (`Focus[<domain>, ...]`). This batch now
 implements the FINAL v3 design (test-design-v3.md).
 
+#### Added (drop-order rework, I)ruid 06:45Z)
+- **`agent_bootstrap_context.priority_rank`** (migration
+  `cognition/migrations/068_bootstrap_priority_rank.sql`, synced into
+  `database/schema.sql`): one unique load/drop rank per record per database
+  (partial unique index per backing table), placeholder rank rows for the
+  hook-generated items (GENERATED_DOMAIN_LIST / GENERATED_WORKFLOWS /
+  GENERATED_SCOPE), the widened context_type CHECK ('GENERATED'), the union
+  view re-created with the rank column, and `bootstrap_set_rank(id, rank)`
+  which moves/inserts a record and renumbers the shifted rows within the
+  gaps. `get_agent_bootstrap` / `get_agent_focus_bootstrap` also return
+  `priority_rank` and `id` (same row SELECTION). The hook now sorts purely
+  by rank (NULL last by id, with a warning) and drops from the END — whole
+  records only, one log line per drop — replacing the strict-tail-by-tier
+  logic. Seed proposal: `sql/seed-priority-ranks.sql` (tier bands, steps of
+  10, 90-gap between bands; NOT auto-applied).
+- FOCUS_SPAWNING seed wording: 'one or more domains'.
+
 #### Added (v3 update)
 - **Tier order + model-aware budget in the hook** (nova-mind#767/#795/#854):
   every session's records load in tier order (AGENT, UNIVERSAL, GLOBAL,

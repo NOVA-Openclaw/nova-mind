@@ -145,15 +145,17 @@ sibling function `get_agent_focus_bootstrap(agent, domains)` (migration
 - the `FOCUS_SCOPE` clause in focus mode
 - unknown labeled domains degrade to empty (with a NOTICE), never an error
 
-`get_agent_bootstrap()` itself is untouched for non-subagent sessions: the
-row SET is unchanged (SNAP asserts set equality; the hook reorders records
-into tier order — AGENT, UNIVERSAL, GLOBAL, generated domain list, DOMAIN,
-WORKFLOW, SCOPE — and applies the model-aware budget for every session:
-whole-record drops from the tail, one log line per drop, capped by the
-OpenClaw limits and 20% of the primary model's context window × CHARS_PER_TOKEN
-= 4, read from the agent's own DB's `ai_models`; missing/NULL window →
-caps-only budget + warning). See the hook's `HOOK.md` for the full v3 rules
-(delivery mechanics, discovery records, label resolution order).
+Both functions also return `priority_rank` and the row `id`. `get_agent_bootstrap()`
+keeps the same row SET for non-subagent sessions (SNAP asserts set equality).
+The hook orders ALL records by `priority_rank` (drop-order rework, migration 068:
+one unique rank per record, seeded in tier bands with gaps; generated items
+hold placeholder ranks; NULL ranks load last by id with a warning) and applies
+the model-aware budget for every session: whole-record drops from the END of
+the rank order, one log line per drop, capped by the OpenClaw limits and 20%
+of the primary model's context window × CHARS_PER_TOKEN=4, read from the
+agent's own DB's `ai_models`; missing/NULL window → caps-only budget +
+warning. See the hook's `HOOK.md` for the full v3 rules (delivery mechanics,
+discovery records, label resolution order, rank contract).
 
 ## Database Schema
 

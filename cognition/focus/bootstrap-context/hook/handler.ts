@@ -133,6 +133,14 @@ interface BootstrapFile {
    * the real origin.
    */
   name?: string;
+  /**
+   * Load/drop rank (ascending); NULL/undefined = not yet ranked: loads AFTER
+   * all ranked rows, ordered by row id, and the handler warns. Drops come
+   * from the END (highest rank) when over budget — whole records only.
+   */
+  priorityRank?: number | null;
+  /** Backing row id, for NULL-rank load ordering. */
+  rowId?: number;
 }
 
 const FALLBACK_DIR = join(homedir(), '.openclaw', 'bootstrap-fallback');
@@ -224,7 +232,9 @@ async function loadFromDatabase(
 
     const files = result.rows.map((row: any) => ({
       path: `db:${row.source}/${row.filename}`,
-      content: row.content
+      content: row.content,
+      priorityRank: row.priority_rank == null ? null : Number(row.priority_rank),
+      rowId: row.id == null ? undefined : Number(row.id),
     }));
     return { ok: true, files };
   } catch (error) {
@@ -495,39 +505,12 @@ function buildSubagentBootstrapFiles(files: BootstrapFile[]): BootstrapFile[] {
 }
 
 // ---------------------------------------------------------------------------
-// Tier order and model-aware budget (nova-mind#767/#795/#854, v3)
+// Priority rank ordering and model-aware budget (nova-mind#850 drop-order
+// rework + #767/#795/#854, v3)
 // ---------------------------------------------------------------------------
-
-/** Tier rank per record, in load (and drop-from-tail) order. */
-export const TIER_ORDER = ['AGENT', 'UNIVERSAL', 'GLOBAL', 'DOMAIN_INDEX', 'DOMAIN', 'WORKFLOW', 'SCOPE'] as const;
-export type TierName = (typeof TIER_ORDER)[number];
 
 const FOCUS_SPAWNING_PATH = 'db:GLOBAL/FOCUS_SPAWNING.md';
 const DOMAIN_INDEX_PATH = 'db:GENERATED/DOMAIN_INDEX.md';
-
-function tierForPath(path: string): TierName {
-  if (path === DOMAIN_INDEX_PATH) {
-    return 'DOMAIN_INDEX';
-  }
-  const source = path.slice('db:'.length).split('/')[0] ?? '';
-  if (source.startsWith('DOMAIN')) {
-    return 'DOMAIN';
-  }
-  if (source.startsWith('WORKFLOW')) {
-    return 'WORKFLOW';
-  }
-  switch (source) {
-    case 'AGENT':
-    case 'UNIVERSAL':
-    case 'GLOBAL':
-    case 'SCOPE':
-      return source;
-    default:
-      // Unknown sources ride last before SCOPE-adjacent tiers; keep them
-      // after GLOBAL rather than guessing importance.
-      return 'DOMAIN_INDEX';
-  }
-}
 
 /** Builds the generated, LIVE domain list record (discovery, v3): every
  * domain that currently has at least one DOMAIN row, plus a pointer to the
@@ -539,8 +522,8 @@ export function buildDomainIndexContent(domains: string[]): string {
   return `# Live focus domain index
 
 Domains that currently have DOMAIN records (computed fresh for every
-bootstrap — spawn a focus with the label Focus[<domain>], comma-separated
-for several):
+bootstrap — spawn a focus with the label Focus[<domain>], one or more
+domains comma-separated):
 
 ${lines}
 
@@ -549,45 +532,92 @@ SELECT model_id, thinking, fallback_models FROM recommended_model_for_domain('<d
 `;
 }
 
+/** Placeholder rank anchors for the hook-generated records (migration 068):
+ * every delivered record holds a rank like any other bootstrap record; the
+ * generated items' contents are produced by the hook/SQL at load time. */
+export const GENERATED_PLACEHOLDER_KEYS = [
+  'GENERATED_DOMAIN_LIST',
+  'GENERATED_WORKFLOWS',
+  'GENERATED_SCOPE',
+] as const;
+
+export type GeneratedPlaceholderRanks = Partial<Record<(typeof GENERATED_PLACEHOLDER_KEYS)[number], number>>;
+
+/** Reads the placeholder rank anchors from this agent's own DB (migration
+ * 068 inserts the rows; the seed ranks them). Missing placeholders or NULL
+ * ranks are simply absent — the handler warns and degrades. */
+export async function fetchGeneratedPlaceholderRanks(): Promise<GeneratedPlaceholderRanks> {
+  const result = await queryOwnDb(
+    'SELECT file_key, priority_rank FROM agent_bootstrap_context ' +
+      `WHERE file_key = ANY($1) AND priority_rank IS NOT NULL`,
+    [[...GENERATED_PLACEHOLDER_KEYS]],
+  );
+  const ranks: GeneratedPlaceholderRanks = {};
+  for (const row of result.rows) {
+    const key = String(row.file_key) as (typeof GENERATED_PLACEHOLDER_KEYS)[number];
+    const rank = Number(row.priority_rank);
+    if (GENERATED_PLACEHOLDER_KEYS.includes(key) && Number.isFinite(rank)) {
+      ranks[key] = rank;
+    }
+  }
+  return ranks;
+}
+
 export type SizedBootstrap = {
   files: BootstrapFile[];
   budgetTotal: number;
   perFileCap: number;
-  dropped: Array<{ path: string; tier: TierName; chars: number }>;
+  dropped: Array<{ path: string; rank: number | null; chars: number }>;
   windowChars: number | undefined;
+  /** Count of NULL-rank records delivered (they load last, by id). */
+  nullRanked: number;
 };
 
+/** Sort key: rank ascending; NULL (unranked) rows load AFTER all ranked rows,
+ * ordered by row id (then path); one warning is emitted by the handler. */
+function rankSortKey(file: BootstrapFile): [number, number, number, string] {
+  if (file.priorityRank == null) {
+    return [1, 0, file.rowId ?? Number.MAX_SAFE_INTEGER, file.path];
+  }
+  return [0, file.priorityRank, 0, file.path];
+}
+
 /**
- * Orders records into tier order and applies the model-aware budget:
- * whole records only, drops from the tail, one caller-loggable entry per
- * drop. A record larger than the per-file cap can never be delivered
+ * Orders records by priority_rank (NULLs last by id) and applies the
+ * model-aware budget: whole records only, drops from the END of the rank
+ * order (highest rank first) when over budget, one caller-loggable entry
+ * per drop. A record larger than the per-file cap can never be delivered
  * whole and is dropped individually (the walk continues). Once the total
  * budget is exhausted, every remaining record drops, each logged.
  */
-export function assembleTieredBootstrap(params: {
+export function assembleRankedBootstrap(params: {
   files: BootstrapFile[];
   perFileCap: number;
   budgetTotal: number;
   windowChars?: number;
 }): SizedBootstrap {
   const ordered = [...params.files].sort((a, b) => {
-    const tier = TIER_ORDER.indexOf(tierForPath(a.path)) - TIER_ORDER.indexOf(tierForPath(b.path));
-    return tier !== 0 ? tier : a.path.localeCompare(b.path);
+    const [aNull, aRank, aRow, aPath] = rankSortKey(a);
+    const [bNull, bRank, bRow, bPath] = rankSortKey(b);
+    return aNull - bNull || aRank - bRank || aRow - bRow || aPath.localeCompare(bPath);
   });
   let used = 0;
   let overBudget = false;
   const files: BootstrapFile[] = [];
   const dropped: SizedBootstrap['dropped'] = [];
+  let nullRanked = 0;
   for (const file of ordered) {
+    if (file.priorityRank == null) {
+      nullRanked += 1;
+    }
     const chars = (file.content ?? '').length;
-    const tier = tierForPath(file.path);
     if (chars > params.perFileCap) {
-      dropped.push({ path: file.path, tier, chars });
+      dropped.push({ path: file.path, rank: file.priorityRank ?? null, chars });
       continue;
     }
     if (overBudget || used + chars > params.budgetTotal) {
       overBudget = true;
-      dropped.push({ path: file.path, tier, chars });
+      dropped.push({ path: file.path, rank: file.priorityRank ?? null, chars });
       continue;
     }
     used += chars;
@@ -599,6 +629,7 @@ export function assembleTieredBootstrap(params: {
     perFileCap: params.perFileCap,
     dropped,
     windowChars: params.windowChars,
+    nullRanked,
   };
 }
 
@@ -763,6 +794,10 @@ export default async function handler(event: Record<string, any>) {
   // Discovery delivery rule (v3): main/peer sessions and labeled focus
   // threads receive the FOCUS_SPAWNING GLOBAL record (when it exists) and
   // the generated DOMAIN_INDEX record; unlabeled subagents receive neither.
+  // Placeholder rank anchors (migration 068) give the generated records a
+  // load/drop rank like any other record; missing anchors warn and degrade
+  // to NULL (loads last).
+  const placeholderRanks = await fetchGeneratedPlaceholderRanks();
   const includeDiscovery = !focus.isSubagent || focus.focusDomains !== undefined;
   if (!includeDiscovery) {
     files = files.filter((file) => file.path !== FOCUS_SPAWNING_PATH);
@@ -770,10 +805,32 @@ export default async function handler(event: Record<string, any>) {
     console.log('[bootstrap-context] FOCUS_SPAWNING record not present yet (seed pending review) — domain index only');
   }
   if (includeDiscovery) {
+    if (placeholderRanks.GENERATED_DOMAIN_LIST === undefined) {
+      console.warn('[bootstrap-context] No GENERATED_DOMAIN_LIST rank anchor — domain list loads last (rank it with bootstrap_set_rank)');
+    }
     files.push({
       path: DOMAIN_INDEX_PATH,
       content: buildDomainIndexContent(liveDomains),
+      priorityRank: placeholderRanks.GENERATED_DOMAIN_LIST ?? null,
     });
+  }
+
+  // Generated WORKFLOW summaries (N per call) are anchored at the
+  // GENERATED_WORKFLOWS placeholder rank: each gets anchor + index in a
+  // stable order, so every delivered record still holds a unique rank and
+  // no ties exist. A missing anchor warns and leaves them NULL-ranked.
+  const workflowFiles = files.filter((file) => file.path.startsWith('db:WORKFLOW:'));
+  if (workflowFiles.length > 0) {
+    const workflowsAnchor = placeholderRanks.GENERATED_WORKFLOWS;
+    if (workflowsAnchor === undefined) {
+      console.warn('[bootstrap-context] No GENERATED_WORKFLOWS rank anchor — workflow summaries load last (rank it with bootstrap_set_rank)');
+    } else {
+      workflowFiles
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .forEach((file, index) => {
+          file.priorityRank = workflowsAnchor + index;
+        });
+    }
   }
 
   // Model-aware budget (v3): min(OpenClaw caps, 20% of the primary
@@ -793,15 +850,20 @@ export default async function handler(event: Record<string, any>) {
   }
   const budgetTotal = windowChars !== undefined ? Math.min(caps.total, windowChars) : caps.total;
 
-  const sized = assembleTieredBootstrap({
+  const sized = assembleRankedBootstrap({
     files,
     perFileCap: caps.perFile,
     budgetTotal,
     windowChars,
   });
+  if (sized.nullRanked > 0) {
+    console.warn(
+      `[bootstrap-context] ${sized.nullRanked} unranked record(s) load last (rank NULL, ordered by id) — rank them with bootstrap_set_rank`,
+    );
+  }
   for (const drop of sized.dropped) {
     console.warn(
-      `[bootstrap-context] budget drop (tier ${drop.tier}): ${drop.path} — ${drop.chars} chars, budget ${budgetTotal}`,
+      `[bootstrap-context] budget drop (rank ${drop.rank ?? 'NULL'}): ${drop.path} — ${drop.chars} chars, budget ${budgetTotal}`,
     );
   }
   console.log(

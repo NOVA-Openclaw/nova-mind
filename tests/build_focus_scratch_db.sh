@@ -20,6 +20,8 @@ PEER_DB="${2:-nova_peer_shape_test_focus_se1572}"
 PEER_ROLE="victoria_app_test"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MIGRATION="$HERE/../cognition/migrations/067_focus_bootstrap.sql"
+MIGRATION_068="$HERE/../cognition/migrations/068_bootstrap_priority_rank.sql"
+SEED_RANKS="$HERE/../cognition/focus/bootstrap-context/sql/seed-priority-ranks.sql"
 ORIG_FN="$(mktemp /tmp/se1572_orig_fn.XXXXXX.sql)"
 
 cleanup() { rm -f "$ORIG_FN"; }
@@ -52,9 +54,13 @@ SQL
   # Recreate the union view exactly as it is defined live.
   VIEWDEF="$(psql -d "$SRC_DB" -t -A -c "SELECT pg_get_viewdef('agent_bootstrap_context')")"
   psql -d "$db" -q -c "CREATE VIEW agent_bootstrap_context AS $VIEWDEF"
-  # Baseline original function, then the additive focus migration.
+  # Baseline original function, then the additive focus migrations. The rank
+  # seed runs AFTER seed_focus_spawning (below) so every fixture row —
+  # including the FOCUS_SPAWNING GLOBAL row — is present when bands are
+  # assigned; re-seeding then stays collision-free.
   psql -d "$db" -q -f "$ORIG_FN"
   psql -d "$db" -q -f "$MIGRATION"
+  psql -d "$db" -q -f "$MIGRATION_068"
   # ai_models fixture (live nova_memory has a table; #854 gives peers a view
   # over shared_memory — same unqualified name either way).
   psql -d "$db" -q <<'SQL'
@@ -85,7 +91,7 @@ SELECT 900001, 'GLOBAL', 'FOCUS_SPAWNING',
   '# Spawning a focus thread
 
 A focus is a same-agent subagent spawn that works one brief in one domain. Spawn one with sessions_spawn: omit agentId; label Focus[<domain>] (comma-separated for several); task = the brief. Model/thinking per domain: SELECT model_id, thinking, fallback_models FROM recommended_model_for_domain(''<domain>''). The orchestrator owns the plan; stay inside the brief and report back.',
-  'How to spawn a focus subagent thread', 'nova', NULL, NULL
+  'How to spawn a focus subagent thread (one or more domains, comma-separated)', 'nova', NULL, NULL
 WHERE NOT EXISTS (SELECT 1 FROM shared_bootstrap_context WHERE context_type='GLOBAL' AND file_key='FOCUS_SPAWNING');
 SQL
 }
@@ -94,7 +100,10 @@ dropdb --if-exists "$SCRATCH_DB"
 createdb "$SCRATCH_DB"
 build_fixture "$SCRATCH_DB"
 seed_focus_spawning "$SCRATCH_DB"
-psql -d "$SCRATCH_DB" -t -c "SELECT 'fixture ready: ' || count(*) || ' bootstrap rows' FROM agent_bootstrap_context"
+# Rank seed LAST (scratch only — the seed is a PROPOSAL for NOVA's review):
+# every fixture row exists, so band assignment is complete and idempotent.
+psql -d "$SCRATCH_DB" -q -f "$SEED_RANKS"
+psql -d "$SCRATCH_DB" -t -c "SELECT 'fixture ready: ' || count(*) || ' bootstrap rows, ' || count(*) FILTER (WHERE priority_rank IS NOT NULL) || ' ranked' FROM agent_bootstrap_context"
 
 # Peer-shaped scratch DB: same fixture, different owner role. The nova-owned
 # scratch is cloned, and every restore connection acts as the peer role

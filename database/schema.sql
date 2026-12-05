@@ -41,8 +41,9 @@ CREATE TABLE IF NOT EXISTS agent_bootstrap_context_local (
     updated_by text DEFAULT CURRENT_USER,
     agent_name text,
     domain_names text[],
+    priority_rank integer,
     CONSTRAINT agent_bootstrap_context_pkey PRIMARY KEY (id),
-    CONSTRAINT agent_bootstrap_context_context_type_check CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'AGENT'::text, 'SYSTEM'::text)),
+    CONSTRAINT agent_bootstrap_context_context_type_check CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'AGENT'::text, 'SYSTEM'::text, 'GENERATED'::text)),
     CONSTRAINT chk_domain_no_agent_name CHECK (context_type <> 'DOMAIN'::text OR agent_name IS NULL),
     CONSTRAINT chk_system_file_key CHECK (context_type <> 'SYSTEM'::text OR file_key = 'SYSTEM_PROMPT'::text),
     CONSTRAINT chk_universal_global_no_names CHECK ((context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) OR agent_name IS NULL AND domain_names IS NULL)
@@ -83,6 +84,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_unique_idx ON agent_bo
 --
 
 CREATE INDEX IF NOT EXISTS idx_abc_agent_name ON agent_bootstrap_context_local (agent_name) WHERE (agent_name IS NOT NULL);
+
+--
+-- Name: agent_bootstrap_context_local_priority_rank_uidx; Type: INDEX; Schema: -; Owner: -
+--
+-- Unique load/drop rank per database (NULLs exempt — unranked rows load last).
+-- See nova-mind#850 drop-order rework (migration 068).
+--
+CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_local_priority_rank_uidx ON agent_bootstrap_context_local USING btree (priority_rank) WHERE (priority_rank IS NOT NULL);
 
 --
 -- Name: agent_jobs; Type: TABLE; Schema: -; Owner: -
@@ -3965,25 +3974,26 @@ $$;
 CREATE OR REPLACE FUNCTION get_agent_bootstrap(
     p_agent_name text
 )
-RETURNS TABLE(filename text, content text, source text)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
     v_agent_id INTEGER;
-    v_stripped TEXT;
 BEGIN
-    SELECT id INTO v_agent_id FROM agents WHERE name = p_agent_name LIMIT 1;
+    SELECT ag.id INTO v_agent_id FROM agents ag WHERE ag.name = p_agent_name LIMIT 1;
 
     RETURN QUERY
     SELECT DISTINCT ON (subq.filename)
         subq.filename,
         subq.content,
-        subq.source
+        subq.source,
+        subq.priority_rank,
+        subq.id
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -3991,8 +4001,8 @@ BEGIN
         UNION ALL
 
         -- 2. GLOBAL (exclude SYSTEM records)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'GLOBAL'::TEXT AS source, 2 AS priority
+        SELECT abc.file_key || '.md', abc.content,
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4001,31 +4011,29 @@ BEGIN
 
         -- 3. DOMAIN — match if ANY domain_names entry overlaps agent's domains
         SELECT
-            abc.file_key || '.md' AS filename,
-            abc.content,
+            abc.file_key || '.md', abc.content,
             'DOMAIN:' || (
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
-            ) AS source,
-            3 AS priority
+            ),
+            3, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
           AND EXISTS (
-              SELECT 1 FROM agent_domains ad
+              SELECT 1
+              FROM agent_domains ad
+              JOIN unnest(abc.domain_names) AS dn ON true
               WHERE ad.agent_id = v_agent_id
-                AND ad.domain_topic = ANY(abc.domain_names)
+                AND ad.domain_topic = dn
           )
 
         UNION ALL
 
-        -- 4. WORKFLOW — compact summary only (name, purpose, id, your steps)
-        --    Full workflow descriptions are read on-demand when executing a workflow.
+        -- 4. WORKFLOW — compact summary only (name, description, agent
+        --    role, query pointer — NO full step descriptions). See #171/#795.
         SELECT
-            'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md' AS filename,
-            w.name || ' (workflow_id=' || w.id || '): ' ||
-            -- Extract first meaningful sentence: strip boilerplate header, then
-            -- strip markdown headings and blank lines, take first real line
+            'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md', w.name || ' (workflow_id=' || w.id || '): ' ||
             (SELECT COALESCE(
                 (SELECT line FROM unnest(string_to_array(
                     regexp_replace(
@@ -4049,17 +4057,16 @@ BEGIN
             E'\n' ||
             CASE WHEN EXISTS (
                 SELECT 1 FROM agent_domains ad
-                WHERE ad.agent_id = v_agent_id
-                  AND ad.domain_topic = w.orchestrator_domain
+                WHERE ad.agent_id = v_agent_id AND ad.domain_topic = w.orchestrator_domain
             )
             THEN 'Managed by ' || p_agent_name || ' (' || w.orchestrator_domain || '). '
             ELSE ''
             END ||
             'Your steps: ' || COALESCE(agent_steps.step_list, 'none directly assigned') ||
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
-            AS content,
-            'WORKFLOW:' || w.name AS source,
-            4 AS priority
+            ,
+            'WORKFLOW:' || w.name,
+            4, NULL::integer, NULL::integer
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -4082,8 +4089,8 @@ BEGIN
         UNION ALL
 
         -- 5. AGENT (never SYSTEM)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'AGENT'::TEXT AS source, 5 AS priority
+        SELECT abc.file_key || '.md', abc.content,
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -4092,10 +4099,6 @@ BEGIN
     ORDER BY subq.filename, subq.priority;
 END;
 $$;
-
---
--- Name: get_agent_bootstrap(text); Type: FUNCTION; Schema: -; Owner: -
---
 
 COMMENT ON FUNCTION get_agent_bootstrap(text) IS 'Bootstrap context: UNIVERSAL + GLOBAL + DOMAIN + WORKFLOW summaries (name, description, agent role, query pointer — NO full step descriptions) + AGENT. Domain-based matching only. See nova-mind#171.';
 
@@ -4107,7 +4110,7 @@ CREATE OR REPLACE FUNCTION get_agent_focus_bootstrap(
     p_agent_name text,
     p_focus_domains text[] DEFAULT NULL
 )
-RETURNS TABLE(filename text, content text, source text)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
@@ -4116,13 +4119,12 @@ DECLARE
     v_use_focus boolean;
     v_effective_domains text[];
     v_unknown_domains text;
+    v_scope_rank integer;
 BEGIN
-    SELECT id INTO v_agent_id FROM agents WHERE name = p_agent_name LIMIT 1;
+    SELECT ag.id INTO v_agent_id FROM agents ag WHERE ag.name = p_agent_name LIMIT 1;
 
     v_use_focus := p_focus_domains IS NOT NULL AND array_length(p_focus_domains, 1) > 0;
 
-    -- Focus mode: only the labeled domains. Otherwise: exactly the agent's own
-    -- agent_domains selection, reproducing get_agent_bootstrap's matching.
     IF v_use_focus THEN
         v_effective_domains := p_focus_domains;
     ELSE
@@ -4130,15 +4132,22 @@ BEGIN
         FROM agent_domains ad WHERE ad.agent_id = v_agent_id;
     END IF;
 
+    -- The scope clause's rank anchor (placeholder row; content is generated).
+    SELECT abc.priority_rank INTO v_scope_rank
+    FROM agent_bootstrap_context abc
+    WHERE abc.file_key = 'GENERATED_SCOPE' LIMIT 1;
+
     RETURN QUERY
     SELECT DISTINCT ON (subq.filename)
         subq.filename,
         subq.content,
-        subq.source
+        subq.source,
+        subq.priority_rank,
+        subq.id
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4146,8 +4155,8 @@ BEGIN
         UNION ALL
 
         -- 2. GLOBAL (exclude SYSTEM records)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'GLOBAL'::TEXT AS source, 2 AS priority
+        SELECT abc.file_key || '.md', abc.content,
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4155,15 +4164,13 @@ BEGIN
         UNION ALL
 
         -- 3. DOMAIN — match against the effective domain set
-        --    (focus labels only in focus mode; the agent's own domains otherwise)
         SELECT
-            abc.file_key || '.md' AS filename,
-            abc.content,
+            abc.file_key || '.md', abc.content,
             'DOMAIN:' || (
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
-            ) AS source,
-            3 AS priority
+            ),
+            3, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -4174,8 +4181,8 @@ BEGIN
 
         UNION ALL
 
-        -- 4. WORKFLOW — compact summary only (same shape as get_agent_bootstrap),
-        --    matched against the effective domain set.
+        -- 4. WORKFLOW — compact summary only (same shape as
+        --    get_agent_bootstrap), matched against the effective domain set.
         SELECT
             'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md' AS filename,
             w.name || ' (workflow_id=' || w.id || '): ' ||
@@ -4211,7 +4218,7 @@ BEGIN
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
             AS content,
             'WORKFLOW:' || w.name AS source,
-            4 AS priority
+            4, NULL::integer, NULL::integer
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -4237,9 +4244,10 @@ BEGIN
 
         UNION ALL
 
-        -- 5. AGENT (never SYSTEM, never HEARTBEAT — the parent already heartbeats)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'AGENT'::TEXT AS source, 5 AS priority
+        -- 5. AGENT (never SYSTEM, never HEARTBEAT — the parent already
+        --    heartbeats)
+        SELECT abc.file_key || '.md', abc.content,
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -4248,7 +4256,8 @@ BEGIN
 
         UNION ALL
 
-        -- 6. SCOPE clause — focus mode only (nova-mind#850 / #718 decision 5)
+        -- 6. SCOPE clause — focus mode only (#718 decision 5); rank from the
+        --    GENERATED_SCOPE placeholder row.
         SELECT 'FOCUS_SCOPE.md' AS filename,
             'You are ' || p_agent_name || ' working one brief in '
             || (SELECT string_agg(d, ', ') FROM unnest(p_focus_domains) AS d)
@@ -4256,14 +4265,15 @@ BEGIN
             || 'For mutating repo/build work, use a separate git worktree or scratch directory.'
             AS content,
             'SCOPE'::TEXT AS source,
-            6 AS priority
+            6, v_scope_rank, NULL::integer
         WHERE v_use_focus
     ) subq
     ORDER BY subq.filename, subq.priority;
 
     -- Unknown-domain warning (never an error, never a fallback): a labeled
-    -- domain that produced no DOMAIN rows and no WORKFLOW rows and matches no
-    -- agent_domains row is a typo or a stale label after a domain rename.
+    -- domain that produced no DOMAIN rows and no WORKFLOW rows and matches
+    -- no agent_domains row is a typo or a stale label. The result for it
+    -- stays empty — never a fallback to the agent's own domains.
     IF v_use_focus THEN
         SELECT string_agg(d, ', ') INTO v_unknown_domains
         FROM unnest(p_focus_domains) AS d
@@ -4289,6 +4299,63 @@ END;
 $$;
 
 COMMENT ON FUNCTION get_agent_focus_bootstrap(text, text[]) IS 'Focus (same-agent subagent) bootstrap: UNIVERSAL + GLOBAL + agent AGENT rows minus HEARTBEAT + labeled focus domains'' DOMAIN/WORKFLOW rows (or the agent''s own domains when no domains are supplied) + FOCUS_SCOPE clause in focus mode. Sibling of get_agent_bootstrap, which stays untouched. See nova-mind#850.';
+
+--
+-- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
+--
+
+CREATE OR REPLACE FUNCTION bootstrap_set_rank(p_id integer, p_rank integer)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_table text;
+    v_count integer;
+BEGIN
+    IF p_rank IS NULL OR p_rank < 0 THEN
+        RAISE EXCEPTION 'bootstrap_set_rank: rank must be a non-negative integer, got %', p_rank;
+    END IF;
+
+    -- Locate the row: prefer the local table, then the shared/federated one.
+    SELECT count(*) INTO v_count FROM agent_bootstrap_context_local WHERE id = p_id;
+    IF v_count > 0 THEN
+        v_table := 'local';
+    ELSE
+        SELECT count(*) INTO v_count FROM shared_bootstrap_context WHERE id = p_id;
+        IF v_count > 0 THEN
+            v_table := 'shared';
+        ELSE
+            RAISE EXCEPTION 'bootstrap_set_rank: no bootstrap record with id % in either backing table', p_id;
+        END IF;
+    END IF;
+
+    IF v_table = 'local' THEN
+        -- Bump every other local row ranked >= p_rank up by one, in reverse
+        -- rank order so intermediate values never collide with the unique index.
+        FOR v_count IN
+            SELECT id FROM agent_bootstrap_context_local
+            WHERE priority_rank >= p_rank AND id <> p_id
+            ORDER BY priority_rank DESC, id DESC
+        LOOP
+            UPDATE agent_bootstrap_context_local
+            SET priority_rank = priority_rank + 1
+            WHERE id = v_count;
+        END LOOP;
+        UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
+    ELSE
+        FOR v_count IN
+            SELECT id FROM shared_bootstrap_context
+            WHERE priority_rank >= p_rank AND id <> p_id
+            ORDER BY priority_rank DESC, id DESC
+        LOOP
+            UPDATE shared_bootstrap_context
+            SET priority_rank = priority_rank + 1
+            WHERE id = v_count;
+        END LOOP;
+        UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
+    END IF;
+END;
+$$;
 
 
 --
@@ -7209,7 +7276,8 @@ CREATE OR REPLACE VIEW agent_bootstrap_context AS
     s.description,
     s.updated_at,
     s.updated_by,
-    s.agent_name
+    s.agent_name,
+    s.priority_rank
    FROM shared_bootstrap_context s
   WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text])
 UNION ALL
@@ -7221,7 +7289,8 @@ UNION ALL
     l.description,
     l.updated_at,
     l.updated_by,
-    l.agent_name
+    l.agent_name,
+    l.priority_rank
    FROM agent_bootstrap_context_local l
   WHERE (l.context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) AND NOT (l.context_type = 'DOMAIN'::text AND (l.file_key IN ( SELECT shared_bootstrap_context.file_key
            FROM shared_bootstrap_context

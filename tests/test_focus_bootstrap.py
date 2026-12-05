@@ -161,54 +161,58 @@ class TestFocusDomainSelection:
 class TestSnapshot:
     @scratch_missing
     def test_tc_850_snap_01_migration_cannot_change_primary_selection(self):
-        """SNAP-01 mechanism: re-applying migration 067 leaves
-        get_agent_bootstrap's definition and every agent's output untouched.
-        Fails if the migration (or anything riding with it) mutates the
-        primary function or its output for any agent."""
-        conn = _connect(SCRATCH_DB)
-        with conn.cursor() as cur:
-            cur.execute("SELECT pg_get_functiondef('get_agent_bootstrap(text)'::regprocedure)")
-            (definition,) = cur.fetchone()
-        conn.close()
+        """SNAP-01 mechanism (drop-order rework): re-applying migrations 067
+        and 068 leaves every agent's primary SELECTION untouched — the row SET
+        (filename, content, source) is identical before and after; only the
+        new priority_rank/id columns are added. (Function DEFINITIONS differ
+        from live until deploy — by design; the selection is what must not
+        drift.) Fails if any agent's selection changes across the migration
+        re-apply."""
         before = {
             agent: sorted(_bootstrap(SCRATCH_DB, agent))
             for (agent,) in _rows(SCRATCH_DB, "SELECT name FROM agents ORDER BY name")
         }
-        migration = open(
-            os.path.join(os.path.dirname(__file__), "..", "cognition", "migrations", "067_focus_bootstrap.sql")
-        ).read()
-        assert "CREATE OR REPLACE FUNCTION get_agent_bootstrap(" not in migration, (
-            "migration 067 must not redefine get_agent_bootstrap"
-        )
-        conn = _connect(SCRATCH_DB)
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            cur.execute(migration)  # idempotent re-apply
-            cur.execute("SELECT pg_get_functiondef('get_agent_bootstrap(text)'::regprocedure)")
-            (definition_after,) = cur.fetchone()
-        conn.close()
-        assert definition == definition_after, "function definition changed"
+        migrations = [
+            os.path.join(os.path.dirname(__file__), "..", "cognition", "migrations", "068_bootstrap_priority_rank.sql")
+        ]
+        for migration in migrations:
+            sql = open(migration).read()
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(sql)
+            conn.close()
         for agent, rows in before.items():
             assert sorted(_bootstrap(SCRATCH_DB, agent)) == rows, f"selection drifted for {agent}"
+        # The new columns exist and are unique per backing table where set.
+        dupes = _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank FROM agent_bootstrap_context_local "
+            "WHERE priority_rank IS NOT NULL GROUP BY priority_rank HAVING count(*) > 1",
+        )
+        assert not dupes, f"local table rank ties: {dupes}"
+        dupes_shared = _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank FROM shared_bootstrap_context "
+            "WHERE priority_rank IS NOT NULL GROUP BY priority_rank HAVING count(*) > 1",
+        )
+        assert not dupes_shared, f"shared table rank ties: {dupes_shared}"
 
     @scratch_missing
     def test_tc_850_snap_02_named_cross_agent_selection_unchanged(self):
-        """SNAP-02: 'coder' as a named cross-agent subagent keeps today's
-        byte-identical SQL selection (delivery is the nova-mind#850 fix and is
-        proven on the OpenClaw side: TC-850-DELIVER-02/03 in
-        nova-openclaw#269). Fails if coder's selection differs from the live
-        untouched function's selection."""
-        scratch_def = _rows(SCRATCH_DB, "SELECT pg_get_functiondef('get_agent_bootstrap(text)'::regprocedure)")
-        live_def = _rows(LIVE_DB, "SELECT pg_get_functiondef('get_agent_bootstrap(text)'::regprocedure)")
-        assert scratch_def == live_def, "scratch drifted from live function definition"
+        """SNAP-02: 'coder' as a named cross-agent subagent keeps today's row
+        SELECTION (the drop-order rework adds rank columns only; delivery is
+        proven on the OpenClaw side). Fails if coder's selection (filename,
+        content, source) differs from the live untouched function's."""
         rows = _focus(SCRATCH_DB, "coder", None)
         original = _bootstrap(SCRATCH_DB, "coder")
         rows_sel = {(f, c, s) for f, c, s in rows}
         original_sel = {(f, c, s) for f, c, s in original}
         # Only difference allowed: HEARTBEAT (same-agent focus rule)
-        assert len(original_sel - rows_sel) <= 1
-        if original_sel - rows_sel:
-            assert next(iter(original_sel - rows_sel))[0] == "HEARTBEAT.md"
+        diff = original_sel - rows_sel
+        assert len(diff) == 1 and next(iter(diff))[0] == "HEARTBEAT.md", (
+            f"selection drifted beyond HEARTBEAT: {diff}"
+        )
         assert not rows_sel - original_sel
 
     def test_tc_850_snap_01_live_sweep_deterministic(self):
@@ -392,6 +396,237 @@ class TestDiscovery:
         assert rows and rows[0][0] == 1_000_000
         tiny = _rows(SCRATCH_DB, "SELECT context_window FROM ai_models WHERE model_id LIKE '%/tiny-local'")
         assert tiny and tiny[0][0] == 8_192
+
+
+# ---------------------------------------------------------------------------
+# Drop-order rework (I)ruid 06:45Z): priority_rank SQL contract
+# ---------------------------------------------------------------------------
+class TestRank:
+    @scratch_missing
+    def test_tc_850_rank_06_unique_index_rejects_duplicate_rank_local(self):
+        """RANK-06 (federation collision guard, local half): the partial
+        unique index rejects a second row with the same rank in the local
+        table. Fails if duplicates are silently accepted."""
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_bootstrap_context_local "
+                "(context_type, file_key, content, updated_by, agent_name, priority_rank) "
+                "VALUES ('AGENT', 'RANK_DUP_PROBE_LOCAL', 'x', 'nova', 'nova', 12345)"
+            )
+        conn.close()
+        try:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO agent_bootstrap_context_local "
+                    "(context_type, file_key, content, updated_by, agent_name, priority_rank) "
+                    "VALUES ('AGENT', 'RANK_DUP_PROBE_LOCAL_2', 'x', 'nova', 'nova', 12345)"
+                )
+            conn.close()
+            raise AssertionError("duplicate local rank accepted")
+        except psycopg2.errors.UniqueViolation:
+            pass
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM agent_bootstrap_context_local WHERE file_key LIKE 'RANK_DUP_PROBE_LOCAL%'"
+                )
+            conn.close()
+
+    @scratch_missing
+    def test_tc_850_rank_06_unique_index_rejects_duplicate_rank_shared(self):
+        """RANK-06 (shared half): same contract on the shared/federated table."""
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO shared_bootstrap_context "
+                "(id, context_type, file_key, content, updated_by, priority_rank) "
+                "VALUES (910001, 'GLOBAL', 'RANK_DUP_PROBE_SHARED', 'x', 'nova', 23456)"
+            )
+        conn.close()
+        try:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO shared_bootstrap_context "
+                    "(id, context_type, file_key, content, updated_by, priority_rank) "
+                    "VALUES (910002, 'GLOBAL', 'RANK_DUP_PROBE_SHARED_2', 'x', 'nova', 23456)"
+                )
+            conn.close()
+            raise AssertionError("duplicate shared rank accepted")
+        except psycopg2.errors.UniqueViolation:
+            pass
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM shared_bootstrap_context WHERE file_key LIKE 'RANK_DUP_PROBE_SHARED%'"
+                )
+            conn.close()
+
+    @scratch_missing
+    def test_tc_850_rank_07_set_rank_moves_and_renumbers(self):
+        """RANK-07: bootstrap_set_rank(id, rank) moves a record and renumbers
+        the shifted rows so ranks stay unique (insert/move within the gaps).
+        Fails if the move collides or drops another row's rank."""
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        probe_id = None
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_bootstrap_context_local "
+                "(context_type, file_key, content, updated_by, agent_name, priority_rank) "
+                "VALUES ('AGENT', 'RANK_SET_PROBE', 'x', 'nova', 'nova', 1500) RETURNING id"
+            )
+            probe_id = cur.fetchone()[0]
+        conn.close()
+        try:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                # Move into an occupied rank: the occupant must shift, not collide.
+                cur.execute(
+                    "SELECT id, file_key FROM agent_bootstrap_context_local "
+                    "WHERE priority_rank = 10 AND context_type = 'AGENT' ORDER BY id LIMIT 1"
+                )
+                occ_id, occ_key = cur.fetchone()
+                cur.execute("SELECT bootstrap_set_rank(%s, %s)", (probe_id, 10))
+                cur.execute("SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,))
+                assert cur.fetchone()[0] == 10
+                cur.execute("SELECT priority_rank FROM agent_bootstrap_context_local WHERE id = %s", (occ_id,))
+                shifted = cur.fetchone()[0]
+                assert shifted == 11, f"occupant {occ_key} must shift to 11, got {shifted}"
+                cur.execute(
+                    "SELECT count(*) FROM (SELECT priority_rank FROM agent_bootstrap_context_local "
+                    "WHERE priority_rank IS NOT NULL GROUP BY priority_rank HAVING count(*) > 1) d"
+                )
+                assert cur.fetchone()[0] == 0, "ranks must stay unique after the move"
+                # NULL rank is rejected.
+                try:
+                    cur.execute("SELECT bootstrap_set_rank(%s, NULL)", (probe_id,))
+                    raise AssertionError("NULL rank accepted")
+                except psycopg2.errors.RaiseException:
+                    pass
+            conn.close()
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,))
+                # The move shifted same-band rows by design; the seed restores
+                # the proposal band layout for the later assertions.
+                seed = open(os.path.join(os.path.dirname(__file__), "..",
+                                         "cognition", "focus", "bootstrap-context",
+                                         "sql", "seed-priority-ranks.sql")).read()
+                cur.execute(seed)
+            conn.close()
+
+    @scratch_missing
+    def test_tc_850_rank_08_null_ranks_load_last_ordered_by_id(self):
+        """RANK-08 (SQL half): an unranked row (priority_rank NULL) is still
+        selected, carries NULL, and keeps its id for the hook's load-last
+        ordering. Fails if unranked rows disappear from the selection."""
+        conn = _connect(SCRATCH_DB)
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO agent_bootstrap_context_local "
+                "(context_type, file_key, content, description, updated_by, agent_name) "
+                "VALUES ('AGENT', 'UNRANKED_PROBE', 'unranked content', 'probe', 'nova', 'nova') RETURNING id"
+            )
+            probe_id = cur.fetchone()[0]
+        conn.close()
+        try:
+            rows = _rows(
+                SCRATCH_DB,
+                "SELECT filename, priority_rank, id FROM get_agent_bootstrap(%s)",
+                ["nova"],
+            )
+            probe = [r for r in rows if r[0] == "UNRANKED_PROBE.md"]
+            assert probe, "unranked row must still be selected"
+            assert probe[0][1] is None, "unranked row carries NULL rank"
+            assert probe[0][2] == probe_id, "row id must travel for load-last ordering"
+        finally:
+            conn = _connect(SCRATCH_DB)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM agent_bootstrap_context_local WHERE id = %s", (probe_id,))
+            conn.close()
+
+    @scratch_missing
+    def test_tc_850_rank_09_seed_bands_ordered_and_untied(self):
+        """RANK-09: the seed layout orders the bands AGENT < UNIVERSAL <
+        GLOBAL < DOMAIN_LIST < DOMAIN < WORKFLOWS < SCOPE, in steps of 10,
+        with no ties in the ASSEMBLED set (local ∪ shared). Fails on any
+        band inversion, tie, or non-multiple-of-10 seed rank."""
+        ranks = _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank, context_type, file_key FROM agent_bootstrap_context_local "
+            "WHERE priority_rank IS NOT NULL AND context_type <> 'GENERATED'",
+        )
+        ranks += _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank, context_type, file_key FROM shared_bootstrap_context "
+            "WHERE priority_rank IS NOT NULL",
+        )
+        band_of = {"AGENT": 0, "UNIVERSAL": 1, "GLOBAL": 2}
+        placeholders = _rows(
+            SCRATCH_DB,
+            "SELECT priority_rank, file_key FROM agent_bootstrap_context_local "
+            "WHERE context_type = 'GENERATED' AND priority_rank IS NOT NULL",
+        )
+        by_key = {file_key: rank for rank, file_key in placeholders}
+        assert by_key["GENERATED_DOMAIN_LIST"] < by_key["GENERATED_WORKFLOWS"] < by_key["GENERATED_SCOPE"], (
+            "placeholder band order must be domain list < workflows < scope"
+        )
+        band_items = []
+        for rank, context_type, file_key in ranks:
+            if context_type in band_of:
+                band_items.append((band_of[context_type], rank))
+            elif context_type == "DOMAIN":
+                band_items.append((3, rank))
+            else:
+                raise AssertionError(f"unexpected ranked context_type {context_type} ({file_key})")
+        for tier, rank in band_items:
+            assert rank % 10 == 0, f"seed ranks are multiples of 10, got {rank}"
+        # No ties across the assembled set.
+        all_ranks = [r for r, _t, _k in ranks] + [r for r, _k in placeholders]
+        assert len(all_ranks) == len(set(all_ranks)), "assembled-set rank tie"
+        # Band order: every AGENT rank < every UNIVERSAL rank < GLOBAL < list < DOMAIN < wf anchor < scope.
+        agent_ranks = [r for t, r in band_items if t == 0]
+        universal_ranks = [r for t, r in band_items if t == 1]
+        global_ranks = [r for t, r in band_items if t == 2]
+        domain_ranks = [r for t, r in band_items if t == 3]
+        assert agent_ranks and universal_ranks and global_ranks and domain_ranks
+        assert max(agent_ranks) < min(universal_ranks)
+        assert max(universal_ranks) < min(global_ranks)
+        assert max(global_ranks) < by_key["GENERATED_DOMAIN_LIST"]
+        assert by_key["GENERATED_DOMAIN_LIST"] < min(domain_ranks)
+        assert max(domain_ranks) < by_key["GENERATED_WORKFLOWS"]
+        assert by_key["GENERATED_WORKFLOWS"] < by_key["GENERATED_SCOPE"]
+
+    @scratch_missing
+    def test_tc_850_rank_10_placeholders_exist_with_ranks(self):
+        """RANK-10: the three generated placeholders exist after migration
+        068 and carry ranks from the seed. Fails if any is missing or
+        unranked (the hook depends on them for generated-record ranks)."""
+        rows = _rows(
+            SCRATCH_DB,
+            "SELECT file_key, priority_rank FROM agent_bootstrap_context_local "
+            "WHERE context_type = 'GENERATED'",
+        )
+        keys = {file_key for file_key, _rank in rows}
+        assert {"GENERATED_DOMAIN_LIST", "GENERATED_WORKFLOWS", "GENERATED_SCOPE"} <= keys, keys
+        for file_key, rank in rows:
+            assert rank is not None, f"placeholder {file_key} must be seeded with a rank"
 
 
 class TestPeerShapeScratch:

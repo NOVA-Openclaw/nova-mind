@@ -120,20 +120,27 @@ const FOCUS_SPAWNING_ROW = {
   source: "GLOBAL",
 };
 
+let fixtureRowId = 1;
 function makeFocusRows(withScope = true, withFocusSpawning = false) {
-  return [
-    { filename: "SOUL.md", content: "soul", source: "AGENT" },
-    { filename: "MEMORY.md", content: "memory", source: "AGENT" },
-    { filename: "HEARTBEAT.md", content: "hb", source: "AGENT" },
-    { filename: "AUTONOMOUS.md", content: "universal", source: "UNIVERSAL" },
-    { filename: "SYSTEM_CONTEXT.md", content: "global", source: "GLOBAL" },
-    ...(withFocusSpawning ? [FOCUS_SPAWNING_ROW] : []),
-    { filename: "TESTING_STANDARDS.md", content: "qa", source: "DOMAIN:Quality Assurance" },
-    { filename: "WORKFLOW_SE.md", content: "workflow summary", source: "WORKFLOW:SE-workflow" },
+  const rows: Array<Record<string, unknown>> = [
+    { filename: "SOUL.md", content: "soul", source: "AGENT", priority_rank: 10 },
+    { filename: "MEMORY.md", content: "memory", source: "AGENT", priority_rank: 20 },
+    { filename: "HEARTBEAT.md", content: "hb", source: "AGENT", priority_rank: 30 },
+    { filename: "AUTONOMOUS.md", content: "universal", source: "UNIVERSAL", priority_rank: 110 },
+    { filename: "SYSTEM_CONTEXT.md", content: "global", source: "GLOBAL", priority_rank: 210 },
+    ...(withFocusSpawning ? [{ ...FOCUS_SPAWNING_ROW, priority_rank: 220 }] : []),
+    { filename: "TESTING_STANDARDS.md", content: "qa", source: "DOMAIN:Quality Assurance", priority_rank: 310 },
+    { filename: "WORKFLOW_SE.md", content: "workflow summary", source: "WORKFLOW:SE-workflow", priority_rank: null },
     ...(withScope
-      ? [{ filename: "FOCUS_SCOPE.md", content: "scope clause", source: "SCOPE" }]
+      ? [{ filename: "FOCUS_SCOPE.md", content: "scope clause", source: "SCOPE", priority_rank: 410 }]
       : []),
   ];
+  for (const row of rows) {
+    if (row.id === undefined) {
+      row.id = fixtureRowId++;
+    }
+  }
+  return rows as any;
 }
 
 type PoolCall = { sql: string; params: unknown[] };
@@ -147,6 +154,7 @@ function makeFakePgPool(options: {
   rows?: Record<string, unknown>[];
   domains?: string[];
   contextWindow?: number | null;
+  placeholderRanks?: Record<string, number>;
   failWith?: { code: string; message: string };
 }) {
   const calls: PoolCall[] = [];
@@ -171,6 +179,13 @@ function makeFakePgPool(options: {
                   : [{ context_window: options.contextWindow }],
             };
           }
+          if (/file_key = ANY/i.test(sql)) {
+            return {
+              rows: Object.entries(options.placeholderRanks ?? {}).map(
+                ([file_key, priority_rank]) => ({ file_key, priority_rank }),
+              ),
+            };
+          }
           if (/unnest\(abc\.domain_names\)/i.test(sql)) {
             return {
               rows: (options.domains ?? ["Quality Assurance", "Project Management"]).map((d) => ({
@@ -178,7 +193,14 @@ function makeFakePgPool(options: {
               })),
             };
           }
-          return { rows: options.rows ?? makeFocusRows() };
+          // Mimic the real focus SQL: the SCOPE row carries the
+          // GENERATED_SCOPE placeholder anchor as its rank.
+          const scoped = (options.rows ?? makeFocusRows()).map((row: any) =>
+            row?.source === "SCOPE" && options.placeholderRanks?.GENERATED_SCOPE !== undefined
+              ? { ...row, priority_rank: options.placeholderRanks.GENERATED_SCOPE }
+              : row,
+          );
+          return { rows: scoped };
         },
         release() {},
       };
@@ -516,125 +538,175 @@ describe("nova-mind#850 TC-850-DOMAIN-04..07/FALLBACK-06: label resolution and t
 // ---------------------------------------------------------------------------
 // TC-850-TIER-01..04 + TC-850-BUDGET-01..05: tier order and budget (pure units)
 // ---------------------------------------------------------------------------
-describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", { concurrency: false }, () => {
+describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware budget (drop-order rework)", { concurrency: false }, () => {
   async function importAssembler(tag: string) {
-    const mod = await importFreshHandler(tag);
-    return mod;
+    return importFreshHandler(tag);
   }
 
-  it("TC-850-TIER-01: rows are ordered AGENT, UNIVERSAL, GLOBAL, DOMAIN_INDEX, DOMAIN, WORKFLOW, SCOPE", async () => {
-    const { assembleTieredBootstrap } = await importAssembler("tier-01");
-    const files = makeFocusRows(true, true).map((row) => ({
-      path: `db:${row.source}/${row.filename}`,
-      content: row.content,
-    }));
-    files.push({ path: "db:GENERATED/DOMAIN_INDEX.md", content: "domain index" });
-    // Reverse the input to prove the sort, not the input order, decides.
-    const sized = assembleTieredBootstrap({
-      files: files.reverse(),
-      perFileCap: 20_000,
-      budgetTotal: 180_000,
-    });
+  it("TC-850-RANK-01: rows load in ascending rank order regardless of input order; no ties", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-01");
+    const files = [
+      { path: "db:SCOPE/FOCUS_SCOPE.md", content: "s", priorityRank: 710 },
+      { path: "db:AGENT/SOUL.md", content: "a", priorityRank: 10 },
+      { path: "db:GLOBAL/G.md", content: "g", priorityRank: 210 },
+      { path: "db:DOMAIN:D/D.md", content: "d", priorityRank: 310 },
+      { path: "db:UNIVERSAL/U.md", content: "u", priorityRank: 110 },
+    ];
+    const sized = assembleRankedBootstrap({ files, perFileCap: 20_000, budgetTotal: 180_000 });
     assert.deepStrictEqual(
-      sized.files.map((file) => file.path),
+      sized.files.map((f) => f.path),
       [
-        "db:AGENT/HEARTBEAT.md",
-        "db:AGENT/MEMORY.md",
         "db:AGENT/SOUL.md",
-        "db:UNIVERSAL/AUTONOMOUS.md",
-        "db:GLOBAL/FOCUS_SPAWNING.md",
-        "db:GLOBAL/SYSTEM_CONTEXT.md",
-        "db:GENERATED/DOMAIN_INDEX.md",
-        "db:DOMAIN:Quality Assurance/TESTING_STANDARDS.md",
-        "db:WORKFLOW:SE-workflow/WORKFLOW_SE.md",
+        "db:UNIVERSAL/U.md",
+        "db:GLOBAL/G.md",
+        "db:DOMAIN:D/D.md",
         "db:SCOPE/FOCUS_SCOPE.md",
       ],
     );
     assert.deepStrictEqual(sized.dropped, []);
   });
 
-  it("TC-850-TIER-02: the same tier order applies to a main session's rows (path-shape independent)", async () => {
-    const { assembleTieredBootstrap } = await importAssembler("tier-02");
-    const sized = assembleTieredBootstrap({
+  it("TC-850-RANK-02: NULL-rank rows load AFTER all ranked rows, ordered by id, and are counted for the warning", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-02");
+    const sized = assembleRankedBootstrap({
       files: [
-        { path: "db:WORKFLOW:X/W.md", content: "w" },
-        { path: "db:GLOBAL/G.md", content: "g" },
-        { path: "db:DOMAIN:D/D.md", content: "d" },
-        { path: "db:AGENT/A.md", content: "a" },
-        { path: "db:UNIVERSAL/U.md", content: "u" },
+        { path: "db:AGENT/A.md", content: "a", priorityRank: 10 },
+        { path: "db:UNIVERSAL/U2.md", content: "u", priorityRank: null, rowId: 57 },
+        { path: "db:UNIVERSAL/U1.md", content: "u", priorityRank: null, rowId: 12 },
+        { path: "db:GLOBAL/G.md", content: "g", priorityRank: 210 },
       ],
-      perFileCap: 100,
-      budgetTotal: 1000,
+      perFileCap: 20_000,
+      budgetTotal: 180_000,
     });
     assert.deepStrictEqual(
-      sized.files.map((file) => file.path),
-      [
-        "db:AGENT/A.md",
-        "db:UNIVERSAL/U.md",
-        "db:GLOBAL/G.md",
-        "db:DOMAIN:D/D.md",
-        "db:WORKFLOW:X/W.md",
-      ],
+      sized.files.map((f) => f.path),
+      ["db:AGENT/A.md", "db:GLOBAL/G.md", "db:UNIVERSAL/U1.md", "db:UNIVERSAL/U2.md"],
     );
+    assert.strictEqual(sized.nullRanked, 2);
   });
 
-  it("TC-850-TIER-03: budget exhausted mid-tail drops whole records only, each logged by the caller", async () => {
-    const { assembleTieredBootstrap } = await importAssembler("tier-03");
-    const sized = assembleTieredBootstrap({
+  it("TC-850-RANK-03: over-budget drops come from the END (highest rank first), whole records only", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-03");
+    const sized = assembleRankedBootstrap({
       files: [
-        { path: "db:AGENT/A.md", content: "a".repeat(40), },
-        { path: "db:UNIVERSAL/U.md", content: "u".repeat(10) },
-        { path: "db:GLOBAL/G1.md", content: "g".repeat(20) },
-        { path: "db:GLOBAL/G2.md", content: "g".repeat(20) },
-        { path: "db:DOMAIN:D/D1.md", content: "d".repeat(30) },
-        { path: "db:WORKFLOW:X/W.md", content: "w".repeat(10) },
+        { path: "db:AGENT/A.md", content: "a".repeat(40), priorityRank: 10 },
+        { path: "db:UNIVERSAL/U.md", content: "u".repeat(10), priorityRank: 110 },
+        { path: "db:GLOBAL/G.md", content: "g".repeat(20), priorityRank: 210 },
+        { path: "db:DOMAIN:D.md", content: "d".repeat(30), priorityRank: 310 },
+        { path: "db:SCOPE/S.md", content: "s".repeat(10), priorityRank: 710 },
       ],
       perFileCap: 20_000,
       budgetTotal: 90,
     });
-    // 40 + 10 + 20 = 70; G2 (20) would hit 90 exactly... it fits; D1 (30)
-    // overflows at 90 -> D1 and W drop whole.
+    // 40 + 10 + 20 = 70; D (30) overflows at 90 -> D and S drop, highest first.
     assert.deepStrictEqual(
-      sized.files.map((file) => file.path),
-      ["db:AGENT/A.md", "db:UNIVERSAL/U.md", "db:GLOBAL/G1.md", "db:GLOBAL/G2.md"],
+      sized.files.map((f) => f.path),
+      ["db:AGENT/A.md", "db:UNIVERSAL/U.md", "db:GLOBAL/G.md"],
     );
     assert.deepStrictEqual(
-      sized.dropped.map((drop) => drop.path),
-      ["db:DOMAIN:D/D1.md", "db:WORKFLOW:X/W.md"],
+      sized.dropped.map((d) => d.path),
+      ["db:DOMAIN:D.md", "db:SCOPE/S.md"],
     );
-    // Whole records only: nothing is cut mid-text.
     for (const file of sized.files) {
       assert.ok(["a".repeat(40), "u".repeat(10), "g".repeat(20)].includes(file.content));
     }
   });
 
-  it("TC-850-TIER-03: an over-per-file-cap record drops whole and the walk continues", async () => {
-    const { assembleTieredBootstrap } = await importAssembler("tier-03b");
-    const sized = assembleTieredBootstrap({
+  it("TC-850-RANK-04: a focus set with gaps (10, 15, 20) is preserved verbatim — no renumbering, no tie-breaking", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-04");
+    const sized = assembleRankedBootstrap({
       files: [
-        { path: "db:AGENT/BIG.md", content: "x".repeat(25_000) },
-        { path: "db:UNIVERSAL/U.md", content: "u".repeat(10) },
+        { path: "db:AGENT/C.md", content: "c", priorityRank: 20 },
+        { path: "db:AGENT/B.md", content: "b", priorityRank: 15 },
+        { path: "db:AGENT/A.md", content: "a", priorityRank: 10 },
+      ],
+      perFileCap: 20_000,
+      budgetTotal: 180_000,
+    });
+    assert.deepStrictEqual(
+      sized.files.map((f) => f.path),
+      ["db:AGENT/A.md", "db:AGENT/B.md", "db:AGENT/C.md"],
+    );
+    assert.deepStrictEqual(sized.files.map((f) => f.priorityRank), [10, 15, 20]);
+  });
+
+  it("TC-850-RANK-05: generated placeholders hold ranks end to end (domain list, workflows anchored, scope)", async () => {
+    const mod = await importAssembler("rank-05");
+    const placeholderRanks = {
+      GENERATED_DOMAIN_LIST: 410,
+      GENERATED_WORKFLOWS: 610,
+      GENERATED_SCOPE: 710,
+    };
+    const { event } = await runHandler(
+      mod,
+      { rows: makeFocusRows(true, true), domains: ["Quality Assurance"], placeholderRanks },
+      { agentId: "nova", sessionKey: SUBAGENT_KEY, sessionLabel: "Focus[Quality Assurance]" },
+    );
+    const byPath = new Map(
+      bootstrapFilesOf({ event, calls: [] }).map((file) => [file.path, file] as const),
+    );
+    assert.strictEqual(byPath.get("db:GENERATED/DOMAIN_INDEX.md")?.priorityRank, 410);
+    // The workflow summary is anchored at 610 + index (stable path order).
+    assert.strictEqual(byPath.get("db:WORKFLOW:SE-workflow/WORKFLOW_SE.md")?.priorityRank, 610);
+    // The scope clause carries the SQL-side GENERATED_SCOPE anchor.
+    assert.strictEqual(byPath.get("db:SCOPE/FOCUS_SCOPE.md")?.priorityRank, 710);
+    // Load order: rank ascending, workflows between DOMAIN and SCOPE.
+    const paths = bootstrapFilesOf({ event, calls: [] }).map((file) => file.path);
+    assert.ok(
+      paths.indexOf("db:WORKFLOW:SE-workflow/WORKFLOW_SE.md") >
+        paths.indexOf("db:DOMAIN:Quality Assurance/TESTING_STANDARDS.md"),
+    );
+    assert.ok(
+      paths.indexOf("db:WORKFLOW:SE-workflow/WORKFLOW_SE.md") <
+        paths.indexOf("db:SCOPE/FOCUS_SCOPE.md"),
+    );
+  });
+
+  it("TC-850-RANK-06 (hook half): missing placeholder anchors degrade to NULL (load last) with warnings", async () => {
+    const mod = await importAssembler("rank-06");
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(String(args[0]));
+    try {
+      const { event } = await runHandler(
+        mod,
+        { rows: makeFocusRows(true, true), domains: ["Quality Assurance"], placeholderRanks: {} },
+        { agentId: "nova", sessionKey: SUBAGENT_KEY, sessionLabel: "Focus[Quality Assurance]" },
+      );
+      const paths = bootstrapFilesOf({ event, calls: [] }).map((file) => file.path);
+      assert.ok(paths.includes("db:GENERATED/DOMAIN_INDEX.md"));
+      assert.ok(warnings.some((w) => w.includes("No GENERATED_DOMAIN_LIST rank anchor")));
+      assert.ok(warnings.some((w) => w.includes("No GENERATED_WORKFLOWS rank anchor")));
+      assert.ok(warnings.some((w) => w.includes("unranked record")));
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  it("TC-850-RANK-03b (kept): an over-per-file-cap record drops whole and the walk continues", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-03b");
+    const sized = assembleRankedBootstrap({
+      files: [
+        { path: "db:AGENT/BIG.md", content: "x".repeat(25_000), priorityRank: 10 },
+        { path: "db:UNIVERSAL/U.md", content: "u".repeat(10), priorityRank: 110 },
       ],
       perFileCap: 20_000,
       budgetTotal: 180_000,
     });
     assert.deepStrictEqual(sized.files.map((file) => file.path), ["db:UNIVERSAL/U.md"]);
     assert.deepStrictEqual(sized.dropped, [
-      { path: "db:AGENT/BIG.md", tier: "AGENT", chars: 25_000 },
+      { path: "db:AGENT/BIG.md", rank: 10, chars: 25_000 },
     ]);
   });
 
-  it("TC-850-TIER-04: output stays strictly under both OpenClaw caps in every boundary case", async () => {
-    const { assembleTieredBootstrap } = await importAssembler("tier-04");
+  it("TC-850-RANK-04b (kept): output stays strictly under both OpenClaw caps", async () => {
+    const { assembleRankedBootstrap } = await importAssembler("rank-04b");
     const files = Array.from({ length: 30 }, (_, i) => ({
       path: `db:GLOBAL/G${i}.md`,
       content: "g".repeat(15_000),
+      priorityRank: 210 + i,
     }));
-    const sized = assembleTieredBootstrap({
-      files,
-      perFileCap: 20_000,
-      budgetTotal: 180_000,
-    });
+    const sized = assembleRankedBootstrap({ files, perFileCap: 20_000, budgetTotal: 180_000 });
     const total = sized.files.reduce((sum, file) => sum + file.content.length, 0);
     assert.ok(total <= 180_000);
     assert.ok(sized.files.every((file) => file.content.length < 20_000));
@@ -644,20 +716,16 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
   it("TC-850-BUDGET-01: budget = min(per-file cap, total cap, 20% of context_window x CHARS_PER_TOKEN)", async () => {
     const mod = await importAssembler("budget-01");
     const { resolveOpenClawCaps, CHARS_PER_TOKEN, CONTEXT_WINDOW_SHARE } = mod;
-    // Caps from cfg mirror OpenClaw: this gateway's 20000/180000.
     const caps = resolveOpenClawCaps(
       { agents: { defaults: { bootstrapMaxChars: 20_000, bootstrapTotalMaxChars: 180_000 } } },
       "nova",
     );
     assert.deepStrictEqual(caps, { perFile: 20_000, total: 180_000 });
-    // A small 128k-token window binds: 0.2 * 128000 * 4 = 102400 < 180000.
     const windowChars = Math.floor(128_000 * CHARS_PER_TOKEN * CONTEXT_WINDOW_SHARE);
     assert.strictEqual(windowChars, 102_400);
     assert.strictEqual(Math.min(caps.total, windowChars), 102_400);
-    // A 1M-token window does not bind: 800000 > 180000 (the OpenClaw cap wins).
     const bigWindow = Math.floor(1_000_000 * CHARS_PER_TOKEN * CONTEXT_WINDOW_SHARE);
     assert.strictEqual(Math.min(caps.total, bigWindow), caps.total);
-    // Per-agent overrides beat defaults (mirroring OpenClaw).
     const overridden = resolveOpenClawCaps(
       {
         agents: {
@@ -668,7 +736,6 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
       "nova",
     );
     assert.deepStrictEqual(overridden, { perFile: 10_000, total: 90_000 });
-    // OpenClaw built-in defaults when nothing is configured.
     assert.deepStrictEqual(resolveOpenClawCaps({}, "nova"), { perFile: 20_000, total: 60_000 });
   });
 
@@ -687,7 +754,6 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
     const windowCall = calls.find((call) => /FROM ai_models/i.test(call.sql));
     assert.ok(windowCall, "the ai_models lookup runs");
     assert.strictEqual(windowCall!.params[0], "openai/gpt-5.4");
-    // Only unqualified ai_models — never shared_memory.*, never a file read.
     assert.ok(!calls.some((call) => /shared_memory/i.test(call.sql)));
   });
 
@@ -697,7 +763,6 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => warnings.push(String(args[0]));
     try {
-      // contextWindow undefined -> zero rows returned (missing view or model).
       const { event } = await runHandler(
         mod,
         { rows: makeFocusRows(false), contextWindow: undefined },
@@ -709,7 +774,6 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
         "missing window must warn loudly",
       );
       warnings.length = 0;
-      // NULL window: same code path.
       const { event: nullEvent } = await runHandler(
         mod,
         { rows: makeFocusRows(false), contextWindow: null },
@@ -724,13 +788,14 @@ describe("nova-mind#850 TC-850-TIER/BUDGET: tier order and model-aware budget", 
 
   it("TC-850-BUDGET-05: a binding window shrinks the delivered total below the caps", async () => {
     const mod = await importAssembler("budget-05");
-    // 8192-token local model -> 0.2 * 8192 * 4 = 6553 chars budget.
     const rows = [
       ...makeFocusRows(false),
       ...Array.from({ length: 30 }, (_, i) => ({
         filename: `BIG${i}.md`,
         content: "x".repeat(2000),
         source: "GLOBAL",
+        priority_rank: 500 + i,
+        id: 5000 + i,
       })),
     ] as any;
     const { event } = await runHandler(
@@ -890,3 +955,4 @@ describe("nova-mind#850 TC-850-FALLBACK-01..04: DB-unavailable degradation", { c
     fs.rmSync(home, { recursive: true, force: true });
   });
 });
+

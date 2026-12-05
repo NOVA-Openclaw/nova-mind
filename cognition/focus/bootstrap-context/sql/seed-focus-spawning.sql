@@ -24,7 +24,7 @@ keeping your identity and tools while staying inside the brief. Spawn one
 with the `sessions_spawn` tool:
 
 - **Omit `agentId`** — the focus runs as you.
-- **`label`**: `Focus[<domain>]`, comma-separated for several
+- **`label`**: `Focus[<domain>]` for one or more domains, comma-separated
   (`Focus[Domain A, Domain B]`). The label names the domain(s) whose DOMAIN
   and WORKFLOW records the focus receives. Check the live domain index
   (delivered next to this record, regenerated on every bootstrap) for the

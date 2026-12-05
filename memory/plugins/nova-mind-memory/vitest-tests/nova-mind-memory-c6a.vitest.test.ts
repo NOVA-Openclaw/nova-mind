@@ -274,6 +274,39 @@ describe("nova-mind-memory C6a: memory_get (TC-430-093/094/095/098/099/100/102)"
     expect(foreign.warnings).toBeUndefined(); // indistinguishable from absence
   });
 
+  // ── D7 (QA step-6 defect #7): byte/hash-level parity for the SAME
+  // record with EVERY optional field co-present, rendered twice —
+  // content-identity was already covered; byte-identical output across
+  // two render calls is the specific gap.  Hash + byte comparison.
+  it("D7: the same record with ALL optional fields present renders BYTE-IDENTICALLY twice", () => {
+    const full = {
+      source_type: "lesson",
+      source_id: "L-d7-full",
+      created_at: "2026-12-05T00:00:00.000Z",
+      confidence: 0.87,
+      content: "line one\nmiddle line with punctuation: — and emoji 🧠\nfinal line",
+    };
+    const first = renderMemoryRecord(full);
+    const second = renderMemoryRecord(full);
+    // BYTE parity, not just deep equality: join the rendered lines and
+    // compare the exact bytes + a content hash.
+    const firstBytes = Buffer.from(first.join("\n"), "utf8");
+    const secondBytes = Buffer.from(second.join("\n"), "utf8");
+    expect(firstBytes.equals(secondBytes)).toBe(true);
+    expect(firstBytes.length).toBe(secondBytes.length);
+    const { createHash } = require("node:crypto") as typeof import("node:crypto");
+    expect(createHash("sha256").update(firstBytes).digest("hex")).toBe(
+      createHash("sha256").update(secondBytes).digest("hex")
+    );
+    // All optional fields actually rendered (the fixture is not
+    // accidentally exercising the empty-string fallbacks).
+    expect(first[0]).toBe("[type]: lesson");
+    expect(first[1]).toBe("[id]: L-d7-full");
+    expect(first[2]).toBe("[created]: 2026-12-05T00:00:00.000Z");
+    expect(first[3]).toBe("[confidence]: 0.87");
+    expect(first[4]).toBe("line one");
+  });
+
   // ── Deterministic rendering helpers (Q2) ──
   it("rendering is byte-stable: same row, same output; sliceRenderedLines carries defaults", () => {
     const row = MEMORY_ROWS[0];

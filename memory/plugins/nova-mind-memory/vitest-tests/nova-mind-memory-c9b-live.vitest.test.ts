@@ -517,4 +517,102 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
     },
     60_000
   );
+
+  it(
+    "G1 (coverage gap): pass 4 promotes ONLY the CONFIRMED reflection — pending and rejected never promote",
+    { timeout: 120_000 } as never,
+    async () => {
+      // LIVE, not the unit fake: the c9b fake answers by SQL-fragment
+      // matching and never evaluates WHERE clauses — removing the
+      // review_status filter changes nothing the fake can see (the
+      // verifier's mutation left all 234 tests green through it).  Only
+      // Postgres against real DDL applies AND review_status = 'confirmed'.
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      try {
+        await pool.query(`INSERT INTO entities (id, name, type) VALUES (77, 'g1-entity', 'person')
+          ON CONFLICT DO NOTHING`);
+        // Six facts: two per theme, observable promotion state
+        // (short_term + 0.5, like the fixture convention).
+        const factIds: Record<string, number[]> = {
+          g1confirmed: [],
+          g1pending: [],
+          g1rejected: [],
+        };
+        for (const theme of Object.keys(factIds)) {
+          for (let i = 0; i < 2; i++) {
+            const inserted = await pool.query(
+              `INSERT INTO entity_facts (entity_id, key, value, durability, confidence)
+               VALUES (77, $1, $2, 'short_term', 0.5) RETURNING id`,
+              [`${theme}_${i}`, `${theme} fact ${i}`]
+            );
+            factIds[theme].push(Number(inserted.rows?.[0]?.id));
+          }
+        }
+        // Three reflections, identical qualifying shape (recurrence 2),
+        // differing ONLY in review_status.
+        for (const [theme, status] of [
+          ["g1confirmed", "confirmed"],
+          ["g1pending", "pending"],
+          ["g1rejected", "rejected"],
+        ] as const) {
+          await pool.query(
+            `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords,
+               reflection, source_fact_ids, recurrence_count, cycle_id,
+               review_status, review_rationale, review_attempts)
+             VALUES ('nova', 'agent-wide', $1, $2::jsonb, $3, $4::jsonb, 2, 'g1-cycle',
+               $5, 'g1 fixture status', 1)`,
+            [
+              theme,
+              JSON.stringify([theme]),
+              `Recurring theme "${theme}" (2 corroborating facts: ${theme}).`,
+              JSON.stringify(factIds[theme]),
+              status,
+            ]
+          );
+        }
+
+        await runPromotePass({
+          registry,
+          agentId: "nova",
+          promoteLessons: true,
+        });
+        // (No global-count assertion: the shared throwaway DB carries
+        // earlier tests' confirmed reflections — the verifier's point is
+        // the STATUS FILTER, proven by the theme-scoped assertions below.)
+
+        // The ONLY g1 lesson is the confirmed theme's.
+        const lessons = await pool.query(`SELECT lesson FROM lessons`);
+        const lessonTexts = (lessons.rows ?? []).map((r) => String(r.lesson));
+        expect(lessonTexts.some((t) => t.includes("g1confirmed"))).toBe(true);
+        expect(lessonTexts.some((t) => t.includes("g1pending"))).toBe(false);
+        expect(lessonTexts.some((t) => t.includes("g1rejected"))).toBe(false);
+
+        // Metadata promotion touched ONLY the confirmed theme's facts.
+        for (const [theme, expected] of [
+          ["g1confirmed", true],
+          ["g1pending", false],
+          ["g1rejected", false],
+        ] as const) {
+          const rows = await pool.query(
+            `SELECT durability, confidence FROM entity_facts WHERE id = ANY($1::int[])`,
+            [factIds[theme]]
+          );
+          for (const row of (rows.rows ?? []) as Array<{ durability?: string; confidence?: number }>) {
+            if (expected) {
+              // Metadata promotion is durability + last_confirmed_at ONLY
+              // (the 2026-11-12 ruling: pass 4 NEVER changes confidence).
+              expect(row.durability).toBe("long_term");
+              expect(Number(row.confidence)).toBe(0.5);
+            } else {
+              expect(row.durability).toBe("short_term");
+              expect(Number(row.confidence)).toBe(0.5);
+            }
+          }
+        }
+      } finally {
+        await registry.closeAll();
+      }
+    }
+  );
 });

@@ -278,7 +278,7 @@ export async function searchMemory(params: {
   corpus?: "memory" | "wiki" | "all" | "sessions";
   /** Audience-derived read scope (C4 rules); scopes the sessions corpus. */
   scope?: ReadScope;
-  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities" | "conversation">;
   deps?: {
     embedFn?: (text: string) => Promise<number[]>;
     assertCurrent?: () => void;
@@ -288,6 +288,15 @@ export async function searchMemory(params: {
   const { registry, agentId, query } = params;
   const deps = params.deps ?? {};
   const assertCurrent = () => deps.assertCurrent?.();
+  // F1 (I)ruid ruling 2026-12-05: a CONVERSATION audience gets
+  // privacy-filtered PUBLIC FACTS from the memory corpus — never the
+  // unmarked hybrid corpus.  Before this, searchMemory never gated the
+  // memory corpus by scope at all: a conversation-scoped caller with
+  // corpus=memory|all received the FULL unfiltered memory_embeddings
+  // corpus (a leak against the documented v1 decision, enforced only in
+  // get.ts and capability.ts — found during this ruling's corpus audit).
+  const conversationScope =
+    params.scope?.kind === "conversation" ? params.scope : undefined;
 
   // Ensure the registry entry exists FIRST: the embedding-issue notes below
   // land on the entry, and without this the embed-failure note (which fires
@@ -332,12 +341,13 @@ export async function searchMemory(params: {
   const wantsMemory = requested.includes("memory");
 
   // ── Embed the query (single model, no fallback — TC-430-034/036) ──
-  // Only when the memory corpus is requested: the sessions keyword half
-  // needs no embedding, and a sessions-only search must not fail just
-  // because the embedding service is down.
+  // Only when the UNMARKED hybrid corpus is requested for an
+  // agent-wide scope: the conversation public-facts path is keyword-only
+  // (entity_facts carry no embeddings), and a sessions-only search must
+  // not fail just because the embedding service is down.
   let queryVector: number[] | null = null;
   let keywordOnly = false;
-  if (wantsMemory) try {
+  if (wantsMemory && !conversationScope) try {
     queryVector = await (deps.embedFn ?? (async (text: string) => embedQueryDefault(text)))(query);
     assertCurrent();
   } catch (err) {
@@ -357,7 +367,9 @@ export async function searchMemory(params: {
   );
 
   // ── Integrity scan: rows embedded with a different model (TC-430-035) ──
-  const mismatched = wantsMemory
+  // Conversation-scoped memory requests never touch the embedded corpus,
+  // so the integrity scan (a scan OF memory_embeddings) does not apply.
+  const mismatched = wantsMemory && !conversationScope
     ? await registry.withAgent(agentId, async (pool) => {
     // Two independent scalar subqueries: a total count and a bounded id
     // sample.  (An earlier draft cross-joined them, which multiplied the
@@ -388,9 +400,42 @@ export async function searchMemory(params: {
     registry.noteEmbeddingIssue(agentId, null);
   }
 
-  // ── The hybrid query itself ──
-  const rows: HybridRow[] = wantsMemory
-    ? await registry.withAgent(agentId, async (pool: AgentPoolLike) => {
+  // ── The conversation public-facts corpus (F1) ──
+  // HybridRow-compatible rows feed the SAME ranking/shaping pipeline;
+  // the visibility filter is the only corpus difference.
+  const conversationFactRows: HybridRow[] =
+    wantsMemory && conversationScope
+      ? await registry.withAgent(agentId, async (pool: AgentPoolLike) => {
+          const admitTrusted = params.config.conversation?.admitTrustedFacts === true;
+          const result = await pool.query(
+            `SELECT ef.id::text AS id, 'entity_fact' AS source_type, ` +
+              `('entity_facts:' || ef.id) AS source_id, ` +
+              `(ef.key || ': ' || ef.value) AS content, ` +
+              `ts_rank(to_tsvector('english', ef.key || ' ' || ef.value), ` +
+              `plainto_tsquery('english', $1)) AS kw_rank ` +
+              `FROM entity_facts ef ` +
+              // F1 privacy filter, fail closed: NULL/unknown visibility is
+              // not public; 'private' is never admitted to a conversation
+              // in v1 (privacy_scope needs a reliable viewer-entity mapping
+              // a session key does not carry — excluded rather than
+              // guessed); 'trusted' only behind the named config flag.
+              `WHERE (ef.visibility = 'public' OR ($2 AND ef.visibility = 'trusted')) ` +
+              `AND to_tsvector('english', ef.key || ' ' || ef.value) ` +
+              `@@ plainto_tsquery('english', $1) ` +
+              `ORDER BY kw_rank DESC LIMIT $3`,
+            [params.query, admitTrusted, maxResults * 4]
+          );
+          return (((result.rows ?? []) as unknown) as HybridRow[]).map((row) => ({
+            ...row,
+            vec_sim: null,
+          }));
+        })
+      : [];
+
+  // ── The hybrid query itself (agent-wide scopes only) ──
+  const rows: HybridRow[] =
+    wantsMemory && !conversationScope
+      ? await registry.withAgent(agentId, async (pool: AgentPoolLike) => {
     // Overfetch 4x the requested cap, then rank+slice in-process: the SQL
     // cannot rank by type-weighted hybrid score (weights are live config),
     // so it must not pre-truncate the candidate set at maxResults.
@@ -407,6 +452,11 @@ export async function searchMemory(params: {
     })
     : [];
   assertCurrent();
+  // F1: the conversation path's rows are the public facts above; agent-wide
+  // paths use the hybrid rows.  Exactly one of the two is non-empty.
+  const corpusRows: HybridRow[] = conversationScope
+    ? conversationFactRows
+    : rows;
 
   // ── Sessions corpus (C5c): served from channel_transcripts + the
   // migration-067 join.  Keyword half ALWAYS runs; the vector half runs
@@ -430,7 +480,7 @@ export async function searchMemory(params: {
   }
 
   // ── Rank, filter, shape (TC-430-092) ──
-  const scored = rows
+  const scored = corpusRows
     .map((row) => ({
       row,
       score: scoreCandidate({

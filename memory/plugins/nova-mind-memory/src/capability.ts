@@ -57,7 +57,7 @@ export const SKELETON_REASON =
  */
 export function buildProviderRuntime(params: {
   registry: AgentDbRegistry;
-  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities" | "conversation">;
   /** Injectable embedder: production uses src/embedding.ts (local Ollama). */
   deps?: { embedFn?: (text: string) => Promise<number[]> };
   loggerDebug?: (message: string) => void;
@@ -108,12 +108,18 @@ export function buildProviderRuntime(params: {
             assertReadAllowed();
 
             if (resolution.scope?.kind === "conversation") {
-              // Conversation audience: the host-minted session key is the
-              // ONLY scope — the C4 transcript probe (schema reality:
-              // migration 067's channel_sessions/channel_transcripts join).
+              // Conversation audience: the host-minted session key scopes
+              // the C4 transcript probe (migration 067's
+              // channel_sessions/channel_transcripts join), AND — since the
+              // F1 ruling (I)ruid, 2026-12-05) — the privacy-filtered
+              // PUBLIC-FACTS probe over entity_facts.  Unmarked corpus
+              // sources are still excluded: unmarked does not mean public.
               // Narrow before the closure: TS cannot hold narrowing across
               // async callback boundaries.
               const conversationScope = resolution.scope;
+              const rawRequest = (request ?? {}) as Record<string, unknown>;
+              const conversationQuery =
+                typeof rawRequest.query === "string" ? rawRequest.query : "";
               const rows = await registry.withAgent(agentId, async (pool) => {
                 const result = await pool.query(
                   "SELECT ct.id::text, cs.session_key, ct.content " +
@@ -124,12 +130,38 @@ export function buildProviderRuntime(params: {
                 );
                 return result.rows ?? [];
               });
+              // The public-facts probe mirrors searchMemory's conversation
+              // corpus exactly (same SQL, same fail-closed filter), so the
+              // provider handle and the tool surface cannot diverge.
+              const factRows = conversationQuery
+                ? await registry.withAgent(agentId, async (pool) => {
+                    const admitTrusted =
+                      params.config.conversation?.admitTrustedFacts === true;
+                    const result = await pool.query(
+                      `SELECT ef.id::text AS id, (ef.key || ': ' || ef.value) AS content ` +
+                        `FROM entity_facts ef ` +
+                        `WHERE (ef.visibility = 'public' OR ($1 AND ef.visibility = 'trusted')) ` +
+                        `AND to_tsvector('english', ef.key || ' ' || ef.value) ` +
+                        `@@ plainto_tsquery('english', $2) ` +
+                        `ORDER BY ts_rank(to_tsvector('english', ef.key || ' ' || ef.value), ` +
+                        `plainto_tsquery('english', $2)) DESC LIMIT 25`,
+                      [admitTrusted, conversationQuery]
+                    );
+                    return result.rows ?? [];
+                  })
+                : [];
               assertCurrent();
               return {
-                hits: rows.map((row) => ({
-                  reference: { providerId: PROVIDER_ID, id: row.id },
-                  excerpt: String(row.content ?? "").slice(0, 500),
-                })),
+                hits: [
+                  ...rows.map((row) => ({
+                    reference: { providerId: PROVIDER_ID, id: row.id },
+                    excerpt: String(row.content ?? "").slice(0, 500),
+                  })),
+                  ...factRows.map((row) => ({
+                    reference: { providerId: PROVIDER_ID, id: `entity_facts:${String(row.id)}` },
+                    excerpt: String(row.content ?? "").slice(0, 500),
+                  })),
+                ],
               };
             }
 
@@ -278,7 +310,7 @@ export function resolveFlushPlan(): MemoryFlushToolsPlan | null {
  */
 export function buildMemoryCapability(params: {
   registry: AgentDbRegistry;
-  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities" | "conversation">;
   deps?: { embedFn?: (text: string) => Promise<number[]> };
   loggerDebug?: (message: string) => void;
 }): MemoryPluginCapability {

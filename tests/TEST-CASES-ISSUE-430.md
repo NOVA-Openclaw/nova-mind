@@ -181,6 +181,35 @@ Seed two private facts under the same agent but two distinct conversation/sessio
 **Type:** integration | **CI:** dual
 Seed facts tagged to two different conversations under `audience.kind === "conversation"`. Assert a caller in conversation X only ever sees conversation X's facts.
 
+### TC-430-024 note (F1 revision, I)ruid ruling 2026-12-05): conversation audiences get privacy-filtered facts, not none
+**Behavior change.**  Conversation audiences now receive entity_facts with
+`visibility='public'` through BOTH the provider handle (capability path,
+alongside its own transcript probe) and the `memory_search` tool — never
+the unmarked memory corpus.  Fail-closed ladder: `private` is never
+admitted to a conversation in v1 (privacy_scope admission needs a reliable
+viewer-entity mapping a session key does not carry — excluded rather than
+guessed, even when privacy_scope lists entities); `trusted` is excluded by
+default behind the named config flag `conversation.admitTrustedFacts`
+(default false — a shared channel can contain non-trusted people); NULL /
+unknown visibility is not public.  **Unmarked corpus sources
+(memory_embeddings, flush notes) stay EXCLUDED for conversation
+audiences: unmarked does not mean public.**  Owner-private / operator
+(agent-wide) scopes are unchanged.  `memory_get`'s conversation gate is
+unchanged (its memory corpus is memory_embeddings records — unmarked).
+**Corpus-audit finding (disclosed):** before F1, `searchMemory` never
+gated the memory corpus by scope at all — the documented "conversation
+audiences read no memory corpus" decision was enforced only in get.ts and
+capability.ts, so a conversation-scoped `corpus=memory|all` tool call
+served the FULL unfiltered memory_embeddings corpus.  F1 closes that leak
+as part of admitting public facts.  Tests:
+vitest-tests/nova-mind-memory-f1-conversation-facts.vitest.test.ts
+(public admitted; private, private+privacy_scope, trusted-default and
+NULL excluded; unmarked excluded; trusted behind the flag; owner
+unchanged; capability path).  No existing test asserted the leak — the
+c5c conversation tests use corpus=sessions only; the c6a get-side
+assertion ("memory corpus is not in this conversation's scope") is
+unchanged and still holds.
+
 ### TC-430-025: cross-agent isolation — agent B's authority never resolves agent A's `<agent>_memory` database
 **Type:** integration | **CI:** dual
 With two per-agent databases live (`nova_memory`, `newhart_memory`), call the provider under newhart's authority and assert zero rows originate from `nova_memory` (verify both by content marker and by asserting the underlying DB connection/pool used matches newhart's resolved DSN). Overlaps with Area 4 but tested here specifically as an authority-leakage check rather than a config-resolution check.

@@ -51,6 +51,20 @@ export interface NormalizedPluginConfig {
    * last_confirmed_at — never confidence, never content) stays on.
    */
   maintenance: { promoteLessons: boolean };
+  /**
+   * Conversation-audience fact visibility (F1, I)ruid ruling
+   * 2026-12-05: conversation audiences get PRIVACY-FILTERED facts, not
+   * none.  Only entity_facts.visibility='public' is admitted by default.
+   * 'trusted' is EXCLUDED in v1 (a shared channel can contain non-trusted
+   * people) — this named flag exists because I)ruid may rule differently.
+   * 'private' is NEVER admitted to conversations in v1: privacy_scope
+   * admission needs a reliable viewer-entity mapping, which a session key
+   * does not carry — excluded rather than guessed (fail closed).
+   * NULL/unknown visibility is not public (fail closed).  Unmarked
+   * corpus sources (memory_embeddings, flush notes) stay EXCLUDED for
+   * conversation audiences: unmarked does not mean public.
+   */
+  conversation: { admitTrustedFacts: boolean };
   /** Embedding settings; model is pinned to snowflake-arctic-embed2. */
   embedding: { model: string; apiKey?: string };
 }
@@ -217,7 +231,26 @@ export function normalizePluginConfig(raw: unknown): NormalizedPluginConfig {
     promoteLessons: readOptionalBoolean(maintenanceRaw, "maintenance", "promoteLessons", false),
   };
 
-  return { agentDatabases, databaseDefaults, memoryTypePriorities, dreaming, maintenance, embedding };
+  // ── conversation: trusted-fact admission is OPT-IN (default false) ──
+  const conversationRaw = readOptionalRecord(root, "conversation");
+  const conversation: NormalizedPluginConfig["conversation"] = {
+    admitTrustedFacts: readOptionalBoolean(
+      conversationRaw,
+      "conversation",
+      "admitTrustedFacts",
+      false
+    ),
+  };
+
+  return {
+    agentDatabases,
+    databaseDefaults,
+    memoryTypePriorities,
+    dreaming,
+    maintenance,
+    conversation,
+    embedding,
+  };
 }
 
 /**

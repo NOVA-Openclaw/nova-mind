@@ -132,7 +132,7 @@ function readSearchParams(raw: unknown): {
  */
 export function createMemorySearchTool(params: {
   registry: AgentDbRegistry;
-  config: Pick<NormalizedPluginConfig, "memoryTypePriorities">;
+  config: Pick<NormalizedPluginConfig, "memoryTypePriorities" | "conversation">;
   ctx?: Record<string, unknown>;
 }): AnyAgentTool {
   return {

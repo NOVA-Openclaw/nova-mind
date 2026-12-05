@@ -457,10 +457,31 @@ harness resolver, with `runInBackgroundContext: AsyncLocalStorage.snapshot()`
 (memory-core's own direct-manager test fixture pattern) and
 `memory.search.sources: ["memory"]` (the deployed v1 scope; the default
 sources would additionally spawn the sessionTranscript worker task, whose
-context clone fails inside a vitest worker). Tool execution itself stays
-in the C12a real-boot legs: the loader's tool factories return null
-outside an admitted host run (registry-registrars.ts admitFactory wrap),
-which is host-internal by design.
+context clone fails inside a vitest worker).
+
+**Substitution scope at EVERY layer (QA step-6 defect #4 correction — the
+earlier wording wrongly claimed tool execution 'stays in the C12a
+real-boot legs'):**
+- **Capability-surface layer (what these tests actually drive):** the
+  memory-core halves call the manager machinery directly in-worker — the
+  same functions the legacy runtime wraps — NOT the registered
+  `memory_search` tool.
+- **Tool-call layer (nova-mind side):** also capability-surface calls —
+  `searchMemory`/`listIntents` on the real pool; the registered
+  `memory_search`/`intent` TOOLS of BOTH backends are never EXECUTED
+  anywhere in the current suite.
+- **Registration layer (what IS covered):** the C12a real-boot legs prove
+  the TOOLS register under the real loader (names, schema parity), and
+  TC-430-089/090 assert content parity through the capability surfaces.
+- **Why tool-call-level parity is untested:** the loader's inspected tool
+  factories return null outside an admitted host run
+  (registry-registrars.ts admitFactory wrap), and the one harness that
+  boots a real admitted run (the tsx child) dies at module load on an
+  ESM/CJS interop failure — `No "exports" main defined in
+  .../npm-run-path@6.0.0/.../unicorn-magic/package.json` — in
+  memory-core's lazy runtime.  Tracked as **nova-mind#851** (fix the
+  interop or build an alternative real-tool-call harness); NOT implicitly
+  resolved by this substitution.
 
 ### TC-430-076: rollback does NOT lose data accumulated by the nova-mind plugin while it owned the slot
 **Type:** integration, data-integrity | **CI:** dual

@@ -14,14 +14,56 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import register from "../src/index.ts";
 
-// D1 canary opt-out (disclosed fixture edit): the CLI-shape tests below
-// drive the REAL register() whose fixture config names nova_memory (a
-// pre-existing read-only contact for PROBE_SQL).  The TC-430-137 ivfflat
-// canary would add index probes against that same pre-existing database
-// from unit context — it is an OPERATIONAL deployment probe, so this
-// unit suite opts out explicitly; the canary's own tests live in
-// nova-mind-memory-c137-ivfflat-canary.vitest.test.ts on throwaway DBs.
-process.env.NMM_IVFFLAT_CANARY = "off";
+// ── E2 (QA loop-back): HERMETIC pg — zero real connections are possible.
+// The CLI-shape tests drive the REAL register(), whose fixture config
+// names nova_memory; before this mock, the register()-built registry's
+// DEFAULT pool factory opened REAL connections and ran PROBE_SQL against
+// production (a pre-existing read-only contact — the canary made it
+// worse, and the opt-out env only silenced the canary).  vi.mock replaces
+// the pg module in this file's entire module graph, so createPool
+// (dynamic `await import("pg")` included) constructs FakePool instances:
+// no socket code from pg ever runs, for any test in this file, ever.
+const pgMock = vi.hoisted(() => {
+  class FakePool {
+    static instances: FakePool[] = [];
+    options: Record<string, unknown>;
+    constructor(options: Record<string, unknown>) {
+      this.options = options;
+      FakePool.instances.push(this);
+    }
+    // PROBE_SQL (identity + pgvector gate) -> ready shape; status counts;
+    // to_regclass (flushNotesPresent) -> absent.  The canary's client
+    // answers count=0 (empty table -> healthy — the canary runs hermet-
+    // ically, so the NMM_IVFFLAT_CANARY opt-out is no longer needed).
+    async query(text: string) {
+      if (text.includes("pg_control_system")) {
+        return {
+          rows: [{ database: "x", system_identifier: "1", database_oid: "1", vector_ext: 1 }],
+        };
+      }
+      if (text.includes("count(*)")) return { rows: [{ n: 3 }] };
+      if (text.includes("to_regclass")) return { rows: [{ t: null }] };
+      return { rows: [] };
+    }
+    async connect() {
+      return {
+        query: async (t: string) =>
+          t.includes("count(*)") ? { rows: [{ n: 0 }] } : { rows: [] },
+        release: () => undefined,
+      };
+    }
+    async end() {}
+    // pg.Pool is an EventEmitter and createPool wires 'error' listeners —
+    // the fake needs the event surface (found via the direct-createPool
+    // probe: 'created.on is not a function').
+    on() { return this; }
+    once() { return this; }
+    off() { return this; }
+    removeListener() { return this; }
+  }
+  return { FakePool };
+});
+vi.mock("pg", () => ({ Pool: pgMock.FakePool }));
 import type { PluginApi } from "../src/plugin-types.ts";
 import type { CliCommandNode } from "../src/cli.ts";
 import { normalizePluginConfig } from "../src/config.ts";
@@ -180,6 +222,28 @@ describe("nova-mind-memory C11a: CLI wiring (TC-430-017/018 unit halves)", () =>
     const metadata = capture.cliMetadata as { commands?: unknown };
     expect(Array.isArray(metadata.commands)).toBe(true);
     expect(metadata.commands).toContain("memory");
+  });
+
+  it("E2: the register()-built registry constructs ONLY the hermetic FakePool — a real connection is impossible", async () => {
+    // Proof 1 (module graph): the imported Pool IS the fake — pg's socket
+    // code is not in this file's module graph at all.
+    const pg = (await import("pg")) as unknown as { Pool: unknown };
+    expect(pg.Pool).toBe(pgMock.FakePool);
+    // Proof 2 (construction): open the registry and confirm the pool it
+    // built is a FakePool instance carrying the fixture's database name —
+    // the name exists in CONFIG ONLY, never on a socket.
+    const capture = makeCliApi({ agentDatabases: { nova: { database: "nova_memory" } } });
+    const status = capture.program.subcommands.get("memory")!.subcommands.get("status")!;
+    await status.action!({ agent: "nova" });
+    expect(pgMock.FakePool.instances.length).toBeGreaterThan(0);
+    for (const instance of pgMock.FakePool.instances) {
+      expect(instance).toBeInstanceOf(pgMock.FakePool);
+    }
+    expect(
+      pgMock.FakePool.instances.some((i) => String(i.options.database).includes("nova_memory"))
+    ).toBe(true);
+    // The CLI still reports through the fake — status stays functional.
+    expect(capture.logs.join("\n")).toMatch(/agent=nova status=ready/);
   });
 
   it("TC-430-017 (unit): register() wires `openclaw memory` status|search|index through registerCli", () => {

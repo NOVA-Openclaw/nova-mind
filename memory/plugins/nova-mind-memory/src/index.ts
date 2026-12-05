@@ -591,6 +591,8 @@ export {
   AgentDatabaseFailedClosedError,
   AgentDatabaseUnavailableError,
   resolveAgentIdFromSessionKey,
+  decideIvfflatCanary,
+  perturbVectorLiteral,
   type AgentPoolLike,
   type PoolFactory,
   type RegistryHealth,

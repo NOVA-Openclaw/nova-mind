@@ -113,6 +113,14 @@ interface AgentEntry {
    * next clean search.
    */
   embeddingIssue?: string | null;
+  /**
+   * TC-430-137: the ivfflat canary's degraded reason (degenerate index
+   * centroids from an empty-table CREATE INDEX — the C14 deploy finding),
+   * or null when the canary found the index healthy.  Set once per
+   * process per database at open time; health() reports it like
+   * embeddingIssue (degraded, with remediation in the reason).
+   */
+  ivfflatDegraded?: string | null;
 }
 
 /** Aggregate health shape: operational fields only, no DSN, no secrets. */
@@ -122,6 +130,169 @@ export interface RegistryHealth {
     agents: Record<string, { status: EntryStatus; reason?: string }>;
     readyCount: number;
   };
+}
+
+/**
+ * TC-430-137 — the ivfflat canary.  An ivfflat index CREATEd on an EMPTY
+ * table has degenerate centroids: the plugin's own KNN shape
+ * (ORDER BY embedding <=> $q LIMIT k, the C14 split) then returns ZERO
+ * rows on a non-empty table while the sequential scan returns the right
+ * ones (measured live during C14).  The canary is a ONE-TIME, READ-ONLY
+ * binary probe at pool-creation (open) time, cached PER PROCESS per
+ * database: if the table holds embedded rows but a forced index scan
+ * (enable_seqscan=off inside a transaction, ROLLBACKed) returns nothing,
+ * health() reports the agent DEGRADED with a reason naming the index and
+ * the remediation.  It NEVER writes, NEVER reindexes, and FAILS OPEN on
+ * any probe error (a missing table, a permission failure, or an empty
+ * table is never degraded — an empty table has nothing to index).
+ */
+const ivfflatCanaryCache = new Map<string, string | null>();
+
+export const IVFFLAT_CANARY_INDEX = "idx_memory_embeddings_vector";
+
+function ivfflatCanaryReason(): string {
+  return (
+    `ivfflat_index_degenerate: a forced index scan on ${IVFFLAT_CANARY_INDEX} returned ` +
+    `no rows on a non-empty table (degenerate centroids from an empty-table CREATE ` +
+    `INDEX) — remediation: REINDEX INDEX CONCURRENTLY ${IVFFLAT_CANARY_INDEX}`
+  );
+}
+
+/**
+ * Deterministically perturb a pgvector text literal (first component
+ * x1.05, renormalized) — the canary's user-shaped near query.  Returns ""
+ * for unparseable input (the probe then skips, fail-open).
+ */
+export function perturbVectorLiteral(literal: string): string {
+  const body = literal.trim().replace(/^\[/, "").replace(/\]$/, "");
+  if (!body) return "";
+  const parts = body.split(",").map((p) => Number(p.trim()));
+  if (parts.length === 0 || parts.some((p) => !Number.isFinite(p))) return "";
+  parts[0] = parts[0] * 1.05;
+  const norm = Math.sqrt(parts.reduce((acc, v) => acc + v * v, 0));
+  const scale = norm > 0 ? 1 / norm : 1;
+  return `[${parts.map((v) => (v * scale).toFixed(6)).join(",")}]`;
+}
+
+/**
+ * The canary's decision core, exported for DETERMINISTIC unit tests:
+ * degraded ⟺ the table holds embedded rows AND the sequential path
+ * answers the probe query AND the index path returns nothing for it.
+ * Every other combination is healthy (including a table that is empty or
+ * a query the seq path cannot answer — nothing to protect).
+ */
+export function decideIvfflatCanary(
+  embeddedRowCount: number,
+  indexHits: number,
+  seqHits: number
+): string | null {
+  if (embeddedRowCount <= 0) return null;
+  if (indexHits > 0) return null;
+  if (seqHits <= 0) return null;
+  return ivfflatCanaryReason();
+}
+
+interface PgClientLike {
+  query: (sql: string, values?: unknown[]) => Promise<{ rows?: unknown[] }>;
+  release: () => void;
+}
+
+async function probeIvfflatCanary(
+  pool: AgentPoolLike,
+  database: string
+): Promise<string | null> {
+  const cached = ivfflatCanaryCache.get(database);
+  if (cached !== undefined) return cached;
+  let reason: string | null = null;
+  try {
+    const client = await (
+      pool as unknown as { connect: () => Promise<PgClientLike> }
+    ).connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL enable_seqscan = off");
+      const counted = await client.query(
+        `SELECT count(*)::int AS n FROM memory_embeddings WHERE embedding IS NOT NULL`
+      );
+      const n = Number((counted.rows ?? [])[0] !== undefined ? ((counted.rows as Array<{ n?: unknown }>)[0]?.n) : 0);
+      if (n > 0) {
+        // The probe query is a USER-SHAPED near query: an existing row's
+        // embedding with a deterministic perturbation, bound as a
+        // parameter (pgvector's KNN index path only engages for a
+        // constant-or-PARAMETER comparison — a subquery operand
+        // silently defeats it).  WHY near, not far: a member-shaped
+        // query can NEVER false-positive — the member row lives, by
+        // ivfflat construction, in the list whose centroid is NEAREST
+        // to it, so the probe's own list is always among the probed
+        // lists on a functioning index (measured at 30-row and 2,000-row
+        // scales, empty-built AND reindexed).  A FAR query, by contrast,
+        // false-positives on small HEALTHY indexes (measured: a 30-row
+        // REINDEXed corpus returns zero rows for a maximally-far query —
+        // empty duplicate centroid lists) — unacceptable for a fresh
+        // install.  The canary fires exactly when the user-visible
+        // symptom is present: the index path returns NOTHING where the
+        // sequential path answers the same query (the C14-observed
+        // failure).  The empty-built defect itself is a centroid-draw
+        // LOTTERY (8 corpus/query constructions measured; only one
+        // historical draw produced the symptom — even the exact C14
+        // real-embedding corpus reproduces as non-firing), so the live
+        // DEGENERATE scenario is not deterministically constructible;
+        // the decision core is therefore exported for deterministic
+        // unit tests (decideIvfflatCanary).
+        const sample = await client.query(
+          `SELECT embedding::text AS v FROM memory_embeddings
+           WHERE embedding IS NOT NULL LIMIT 1`
+        );
+        const memberVector = String(
+          ((sample.rows ?? []) as Array<{ v?: unknown }>)[0]?.v ?? ""
+        );
+        const probeQuery = perturbVectorLiteral(memberVector);
+        if (probeQuery) {
+          await client.query("SET LOCAL ivfflat.probes = 10");
+          const indexRows = await client.query(
+            `SELECT 1 AS hit FROM memory_embeddings
+             WHERE embedding IS NOT NULL
+             ORDER BY embedding <=> $1::vector
+             LIMIT 1`,
+            [probeQuery]
+          );
+          const indexHits = (indexRows.rows ?? []).length;
+          let seqHits = 1;
+          if (indexHits === 0) {
+            // Only pay the cross-check when the index path came up empty.
+            await client.query("SET LOCAL enable_indexscan = off");
+            await client.query("SET LOCAL enable_bitmapscan = off");
+            const seqRows = await client.query(
+              `SELECT 1 AS hit FROM memory_embeddings
+               WHERE embedding IS NOT NULL
+               ORDER BY embedding <=> $1::vector
+               LIMIT 1`,
+              [probeQuery]
+            );
+            seqHits = (seqRows.rows ?? []).length;
+          }
+          reason = decideIvfflatCanary(n, indexHits, seqHits);
+        }
+      }
+    } finally {
+      await client.query("ROLLBACK").catch(() => undefined);
+      // pg's release() returns VOID — never chain .catch on it (the
+      // undefined.catch TypeError was swallowed by the fail-open catch,
+      // silently turning every probe 'healthy' — found by the manual
+      // repro: identical SQL detected the degenerate index, the in-code
+      // probe did not).
+      try {
+        client.release();
+      } catch {
+        /* best-effort release */
+      }
+    }
+  } catch {
+    // Fail open: a probe that cannot run never degrades health.
+    reason = null;
+  }
+  ivfflatCanaryCache.set(database, reason);
+  return reason;
 }
 
 /**
@@ -286,6 +457,18 @@ export class AgentDbRegistry {
 
     entry.status = "ready";
     entry.reason = undefined;
+
+    // TC-430-137: the one-time ivfflat canary at pool-creation time.
+    // Cached per process per database — later opens (including new
+    // registries for the same database) reuse the probe result.
+    try {
+      entry.ivfflatDegraded = await probeIvfflatCanary(
+        entry.pool as unknown as AgentPoolLike,
+        entry.database
+      );
+    } catch {
+      entry.ivfflatDegraded = null;
+    }
   }
 
   /**
@@ -358,22 +541,38 @@ export class AgentDbRegistry {
     let ready = 0;
     let allGood = true;
     let anyKnown = false;
+    let anyIssueDegraded = false;
     for (const entry of this.entries.values()) {
       anyKnown = true;
-      const degradedByIssue = entry.status === "ready" && entry.embeddingIssue;
+      const issue = entry.embeddingIssue ?? entry.ivfflatDegraded ?? null;
+      const degradedByIssue = entry.status === "ready" && issue;
       agents[entry.agentId] = {
         status: degradedByIssue ? "degraded" : entry.status,
         ...(degradedByIssue
-          ? { reason: entry.embeddingIssue! }
+          ? { reason: issue! }
           : entry.reason
             ? { reason: entry.reason }
             : {}),
       };
+      if (degradedByIssue) anyIssueDegraded = true;
       if (entry.status === "ready" && !degradedByIssue) ready++;
       if (entry.status !== "ready" || degradedByIssue) allGood = false;
     }
+    // Aggregate: an issue-DEGRADED agent is operational (search works;
+    // quality/latency impaired — TC-430-035's "degraded, not healthy"
+    // ruling, extended by the TC-430-137 canary).  'unavailable' must
+    // mean NOTHING is usable, so an all-degraded registry reads
+    // 'degraded', not 'unavailable' (fixed with the canary: the
+    // single-agent registry — the common shape — otherwise reported
+    // its own canary finding as 'unavailable', hiding the remediation).
     return {
-      status: !anyKnown ? "unavailable" : allGood ? "ready" : ready > 0 ? "degraded" : "unavailable",
+      status: !anyKnown
+        ? "unavailable"
+        : allGood
+          ? "ready"
+          : ready > 0 || anyIssueDegraded
+            ? "degraded"
+            : "unavailable",
       details: { agents, readyCount: ready },
     };
   }

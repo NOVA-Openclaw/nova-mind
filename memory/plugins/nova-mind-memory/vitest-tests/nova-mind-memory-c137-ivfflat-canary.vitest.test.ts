@@ -49,6 +49,9 @@ const DB_HEALTHY = `${TAG}_healthy`;
 const DB_EMPTY = `${TAG}_empty`;
 /** A SECOND healthy database, proving the cache keys per database. */
 const DB_HEALTHY2 = `${TAG}_healthy2`;
+/** FRESH seeded database for the probe-count test (E1) — untouched by any
+ * earlier test in this file, so its canary cache entry starts cold. */
+const DB_CACHECOUNT = `${TAG}_count`;
 
 let adminPool: AgentPoolLike;
 
@@ -138,10 +141,11 @@ beforeAll(async () => {
   await makeSeededDb(DB_HEALTHY, true);
   await makeSeededDb(DB_HEALTHY2, true);
   await makeSeededDb(DB_EMPTY, false);
+  await makeSeededDb(DB_CACHECOUNT, true);
 }, 300_000);
 
 afterAll(async () => {
-  for (const db of [DB_HEALTHY, DB_HEALTHY2, DB_EMPTY]) {
+  for (const db of [DB_HEALTHY, DB_HEALTHY2, DB_EMPTY, DB_CACHECOUNT]) {
     await adminQuery(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
   }
   const rows = await adminQuery(
@@ -236,6 +240,70 @@ describe("TC-430-137 live: the canary probe (healthy shapes never fire; cache se
         expect(other.health().details.agents.nova.status).toBe("ready");
       } finally {
         await other.closeAll();
+      }
+    }
+  );
+
+  it(
+    "E1: the canary probe runs EXACTLY ONCE per process per database (counting connect; second open hits the cache)",
+    { timeout: 120_000 },
+    async () => {
+      // A counting pool factory: every pool's connect() is wrapped so the
+      // count equals the number of canary probes (the probe is the only
+      // connect() caller on these fixtures — openForAgent's PROBE_SQL
+      // goes through pool.query).
+      let connectCalls = 0;
+      const countingFactory: PoolFactory = async (overrides) => {
+        const pool = (await createPool(overrides)) as unknown as AgentPoolLike & {
+          connect: (...args: unknown[]) => unknown;
+        };
+        const inner = pool.connect.bind(pool);
+        const wrapped = Object.create(pool) as typeof pool;
+        // ARGUMENT-PASS-THROUGH is load-bearing: pg's Pool.query
+        // INTERNALLY calls this.connect(CALLBACK) — a promise-only
+        // wrapper swallows the callback and every pool.query on the
+        // wrapped object hangs forever (found the hard way: PROBE_SQL
+        // hung).  The count must ALSO discriminate: pg's internal
+        // callback-style calls (args[0] is a function) are QUERY client
+        // checkouts, not canary probes — the canary is the ONLY
+        // zero-argument (promise-style) connect() caller on these
+        // fixtures, so only that form increments the probe count.
+        wrapped.connect = (...args: unknown[]) => {
+          if (args.length === 0 || typeof args[0] !== "function") {
+            connectCalls++;
+          }
+          return inner(...args);
+        };
+        return wrapped;
+      };
+      const registryOne = new AgentDbRegistry({
+        config: normalizePluginConfig({
+          databaseDefaults: { host: SOCKET_HOST },
+          agentDatabases: { nova: { database: DB_CACHECOUNT } },
+        }),
+        poolFactory: countingFactory,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+      });
+      const registryTwo = new AgentDbRegistry({
+        config: normalizePluginConfig({
+          databaseDefaults: { host: SOCKET_HOST },
+          agentDatabases: { nova: { database: DB_CACHECOUNT } },
+        }),
+        poolFactory: countingFactory,
+        logger: { warn: vi.fn(), debug: vi.fn() },
+      });
+      try {
+        await registryOne.openForAgent("nova");
+        // First open: exactly one probe so far (the cache was cold).
+        expect(connectCalls).toBe(1);
+        await registryTwo.openForAgent("nova");
+        // Second open, same process, same database: the cache must
+        // short-circuit — NO second probe.
+        expect(connectCalls).toBe(1);
+        expect(registryTwo.health().details.agents.nova.status).toBe("ready");
+      } finally {
+        await registryOne.closeAll();
+        await registryTwo.closeAll();
       }
     }
   );

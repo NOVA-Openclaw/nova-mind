@@ -43,6 +43,13 @@ set -uo pipefail
 
 SHARED_DB="${1:-se1572_fdw_shared_scratch}"
 PEER_DB="${2:-se1572_fdw_peer_scratch}"
+CLEANUP_MAPPINGS=0
+if [[ "${1:-}" == "--cleanup-mappings" || "${2:-}" == "--cleanup-mappings" ]]; then
+  CLEANUP_MAPPINGS=1
+  shift 2>/dev/null || true
+  shift 2>/dev/null || true
+fi
+REAL_HOME="$HOME"   # saved before A5 overrides HOME for the hook run
 SOURCE_PEER_DB="${NOVA_FOCUS_SOURCE_DB:-nova_memory}"
 SOURCE_SHARED_DB="${NOVA_FOCUS_SHARED_SOURCE_DB:-shared_memory}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -53,6 +60,19 @@ MIGRATION_069="$REPO/cognition/migrations/069_bootstrap_priority_rank_shared.sql
 log()  { echo "[fdw-rehearsal] $*"; }
 fail() { echo "[fdw-rehearsal] FAIL: $*" >&2; exit 1; }
 skip() { echo "[fdw-rehearsal] SKIP: $*" >&2; exit 2; }
+
+if [[ "$CLEANUP_MAPPINGS" == "1" ]]; then
+  # --cleanup-mappings: drop the FDW user mappings created by this rehearsal
+  # (for when SE #1572 closes). DROP SERVER ... CASCADE in teardown_peer
+  # already removes mappings; this is the standalone path.
+  for db in "$SHARED_DB" "$PEER_DB"; do
+    psql -d "$db" -q -c "DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER shared_memory_server" 2>/dev/null \
+      && log "user mapping dropped on $db" \
+      || log "no user mapping to drop on $db (or server absent)"
+  done
+  log "cleanup complete"
+  exit 0
+fi
 
 db_exists() { psql -d postgres -t -A -c "SELECT 1 FROM pg_database WHERE datname='$1'" 2>/dev/null | grep -q 1; }
 
@@ -70,6 +90,10 @@ teardown_peer() {
 DROP VIEW IF EXISTS public.agent_bootstrap_context CASCADE;
 DROP VIEW IF EXISTS public.ai_models CASCADE;
 DROP TABLE IF EXISTS public.agent_bootstrap_context_local CASCADE;
+DROP TABLE IF EXISTS public.agents CASCADE;
+DROP TABLE IF EXISTS public.agent_domains CASCADE;
+DROP TABLE IF EXISTS public.workflows CASCADE;
+DROP TABLE IF EXISTS public.workflow_steps CASCADE;
 DROP FOREIGN TABLE IF EXISTS public.shared_bootstrap_context CASCADE;
 DROP FOREIGN TABLE IF EXISTS public.shared_ai_models CASCADE;
 DROP SERVER IF EXISTS shared_memory_server CASCADE;
@@ -132,8 +156,14 @@ log "postgres_fdw available on $PEER_DB"
 # 1. Shared-scratch: base tables from the REAL shared_memory DDL (no data).
 # ---------------------------------------------------------------------------
 pg_dump "$SOURCE_SHARED_DB" --schema-only --no-owner --no-privileges \
-  -t public.agent_bootstrap_context -t public.ai_models \
-  | psql -d "$SHARED_DB" -q || fail "shared base DDL load"
+  -t public.agent_bootstrap_context \
+  | psql -d "$SHARED_DB" -q || fail "shared base DDL load (agent_bootstrap_context)"
+# ai_models: SELECT on shared_memory.ai_models is revoked from agents on
+# purpose (I)ruid: agents never read shared_memory directly) and the dump
+# fails — build the base table from database/schema.sql DDL instead.
+# Never read shared_memory for this.
+sed -n "/^CREATE TABLE IF NOT EXISTS ai_models (/,/^);/p" "$REPO/database/schema.sql" \
+  | psql -d "$SHARED_DB" -q || fail "shared base DDL load (ai_models from schema.sql)"
 psql -d "$SHARED_DB" -q -f "$MIGRATION_069" || fail "069 on shared-scratch"
 log "shared-scratch built (base + 069)"
 
@@ -141,18 +171,28 @@ log "shared-scratch built (base + 069)"
 # 2. Peer-scratch: FDW server/mapping/foreign tables mirroring production,
 #    local base + view with REAL nova_memory DDL (no data), then 068.
 # ---------------------------------------------------------------------------
+# The password comes from ~/.pgpass and MUST NEVER be echoed, logged, or
+# printed: no set -x anywhere in this script, no printing of FDW_PASSWORD,
+# psql errors surface only the server's message (never the statement), and
+# the SQL below is fed via stdin so the value never appears in argv.
+FDW_HOST="localhost"
+FDW_USER="$(whoami)"
+FDW_PASSWORD="$(awk -F: -v h="$FDW_HOST" -v u="$FDW_USER" '$1==h && $4==u {print $5; exit}' "$REAL_HOME/.pgpass")"
+if [[ -z "$FDW_PASSWORD" ]]; then
+  fail "no ~/.pgpass entry for $FDW_HOST/$FDW_USER — cannot create the FDW user mapping"
+fi
 psql -d "$PEER_DB" -q <<SQL || fail "fdw objects"
 CREATE SERVER shared_memory_server
   FOREIGN DATA WRAPPER postgres_fdw
   OPTIONS (host 'localhost', port '5432', dbname '$SHARED_DB');
 CREATE USER MAPPING FOR CURRENT_USER
   SERVER shared_memory_server
-  OPTIONS (user '$(whoami)');
+  OPTIONS (user '$FDW_USER', password '$FDW_PASSWORD');
 IMPORT FOREIGN SCHEMA public
   FROM SERVER shared_memory_server
-  INTO public
-  OPTIONS (import_with_defaults 'true');
+  INTO public;
 SQL
+unset FDW_PASSWORD
 # Rename to the production names if the import brought the base table name in.
 psql -d "$PEER_DB" -q -c "ALTER FOREIGN TABLE IF EXISTS public.agent_bootstrap_context RENAME TO shared_bootstrap_context" 2>/dev/null || true
 psql -d "$PEER_DB" -q -c "ALTER FOREIGN TABLE IF EXISTS public.ai_models RENAME TO shared_ai_models" 2>/dev/null || true
@@ -163,6 +203,52 @@ pg_dump "$SOURCE_PEER_DB" --schema-only --no-owner --no-privileges \
   | psql -d "$PEER_DB" -q || fail "peer local DDL load"
 psql -d "$PEER_DB" -q -f "$MIGRATION_068" || fail "068 on peer-scratch"
 log "peer-scratch built (FDW + local + view + 068)"
+
+# ---------------------------------------------------------------------------
+# 2b. Minimal rehearsal fixture (SCRATCH ONLY — no production data copied):
+#     a few shared rows written through the REAL foreign table, one local
+#     AGENT row on the peer base, then the seed proposal so every row —
+#     including the 069 placeholder anchors — holds a rank.
+# ---------------------------------------------------------------------------
+psql -d "$PEER_DB" -q <<'SQL' || fail "rehearsal fixture (shared via FT)"
+-- Plain INSERT: teardown has already cleared the base, and ON CONFLICT
+-- cannot be inferred through a foreign table (postgres_fdw needs the
+-- constraint declared on the FT itself).
+INSERT INTO shared_bootstrap_context (id, context_type, file_key, content, description, updated_by)
+VALUES
+  (900100, 'UNIVERSAL', 'REHEARSAL_UNIVERSAL', 'rehearsal universal content', 'fdw rehearsal', CURRENT_USER),
+  (900101, 'GLOBAL', 'REHEARSAL_GLOBAL', 'rehearsal global content', 'fdw rehearsal', CURRENT_USER);
+SQL
+psql -d "$PEER_DB" -q -c "INSERT INTO agent_bootstrap_context_local (context_type, file_key, content, updated_by, agent_name) VALUES ('AGENT', 'IDENTITY', 'rehearsal agent identity', 'rehearsal', 'probe')" \
+  || fail "rehearsal fixture (local AGENT row)"
+# get_agent_bootstrap/get_agent_focus_bootstrap resolve the agent id by name;
+# a minimal agents table stands in for nova_memory.agents (no data copied).
+psql -d "$PEER_DB" -q <<'SQL' || fail "rehearsal fixture (agents + lookup tables)"
+CREATE TABLE IF NOT EXISTS agents (
+    id integer PRIMARY KEY,
+    name character varying NOT NULL
+);
+INSERT INTO agents (id, name) VALUES (900001, 'probe') ON CONFLICT (id) DO NOTHING;
+-- Empty stand-ins for the tables get_agent_bootstrap/get_agent_focus_bootstrap
+-- join against (domain/workflow selection and the unknown-domain warning);
+-- no production data is copied.
+CREATE TABLE IF NOT EXISTS agent_domains (
+    id integer PRIMARY KEY, agent_id integer, domain_topic character varying
+);
+CREATE TABLE IF NOT EXISTS workflows (
+    id integer PRIMARY KEY, name text, description text,
+    orchestrator_domain text
+);
+CREATE TABLE IF NOT EXISTS workflow_steps (
+    id integer PRIMARY KEY, workflow_id integer, step_order integer,
+    domain text, domains text[]
+);
+SQL
+# Rank everything with the seed proposal (proposal-only for production; the
+# rehearsal DBs are scratch, so applying it here is exactly its purpose).
+psql -d "$PEER_DB" -q -f "$REPO/cognition/focus/bootstrap-context/sql/seed-priority-ranks.sql" -o /dev/null \
+  || fail "seed proposal on rehearsal peer"
+log "rehearsal fixture seeded"
 
 # ---------------------------------------------------------------------------
 # 3. Assertions.
@@ -208,13 +294,14 @@ cat > "$A5_HOME/.openclaw/postgres.json" <<JSON
 JSON
 cp "$REPO/cognition/focus/bootstrap-context/hook/handler.ts" "$A5_HOME/hook/handler.ts"
 cp "$REPO/cognition/focus/bootstrap-context/hook/bootstrap-pg-config.ts" "$A5_HOME/hook/bootstrap-pg-config.ts"
-A5_OUT=$(HOME="$A5_HOME" node --experimental-strip-types -e "
+A5_OUT=$(PGPASSFILE="$REAL_HOME/.pgpass" HOME="$A5_HOME" node --experimental-strip-types -e "
 const { default: handler } = await import(process.env.HOME + '/hook/handler.ts');
 const event = {
   type: 'agent', action: 'bootstrap',
   sessionKey: 'agent:probe:subagent:11111111-2222-3333-4444-555555555555',
   context: {
     agentId: 'probe', workspaceDir: '/tmp',
+    sessionKey: 'agent:probe:subagent:11111111-2222-3333-4444-555555555555',
     bootstrapFiles: [],
     sessionLabel: 'Focus[Quality Assurance]',
   },
@@ -225,11 +312,14 @@ console.log(JSON.stringify({
   count: files.length,
   allAgentsMd: files.every((f) => f.name === 'AGENTS.md'),
   distinctPaths: new Set(files.map((f) => f.path)).size === files.length,
+  ranksAscending: files.every((f, i) => i === 0 || (f.priorityRank ?? Infinity) >= (files[i-1].priorityRank ?? -Infinity)),
+  noHeartbeat: !files.some((f) => f.path === 'db:AGENT/HEARTBEAT.md'),
 }));
 " 2>"$A5_HOME/err.log") || { tail -8 "$A5_HOME/err.log" >&2; fail "A5 hook run"; }
 log "A5 hook summary: $A5_OUT"
-[[ "$A5_OUT" == *'"allAgentsMd":true'* && "$A5_OUT" == *'"distinctPaths":true'* ]] \
-  && log "PASS A5 hook assembles against peer-scratch" \
+[[ "$A5_OUT" == *'"allAgentsMd":true'* && "$A5_OUT" == *'"distinctPaths":true'* \
+   && "$A5_OUT" == *'"ranksAscending":true'* && "$A5_OUT" == *'"noHeartbeat":true'* ]] \
+  && log "PASS A5 hook assembles against peer-scratch (AGENTS.md names, distinct paths, ascending ranks, no HEARTBEAT)" \
   || fail "A5 unexpected hook output: $A5_OUT"
 rm -rf "$A5_HOME"
 

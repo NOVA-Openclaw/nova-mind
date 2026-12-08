@@ -896,6 +896,14 @@ export default async function handler(event: Record<string, any>) {
     console.warn(
       `[bootstrap-context] No ai_models context_window for '${context.modelProvider ?? ''}/${context.model ?? ''}' — using caps-only budget`,
     );
+  } else {
+    // Model-less runs are LOUD, never silently caps-only (SE #1572 staging
+    // symptom): with no resolved model on the bootstrap context there is
+    // nothing to look up in ai_models, so the budget degrades to the caps
+    // — say so, with the session key so the path is diagnosable.
+    console.warn(
+      `[bootstrap-context] caps-only budget: no resolved model on bootstrap context (sessionKey=${context.sessionKey ?? 'unknown'}) — model-aware sizing is inactive; resolve a primary model (session entry override, agent default, or spawn --model) or expect cap-limited bootstrap`,
+    );
   }
   const budgetTotal = windowChars !== undefined ? Math.min(caps.total, windowChars) : caps.total;
 

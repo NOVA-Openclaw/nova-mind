@@ -800,7 +800,7 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
     assert.ok(!calls.some((call) => /shared_memory/i.test(call.sql)));
   });
 
-  it("TC-850-BUDGET-03/04: missing view/row and NULL window both degrade to the caps-only budget with a warning", async () => {
+  it("TC-850-BUDGET-03/04: missing view/row and NULL window both degrade to the caps-only budget with the lookup-miss warning", async () => {
     const mod = await importAssembler("budget-03");
     const warnings: string[] = [];
     const originalWarn = console.warn;
@@ -813,8 +813,12 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
       );
       assert.ok(bootstrapFilesOf({ event, calls: [] }).length > 0, "caps-only budget still delivers");
       assert.ok(
-        warnings.some((w) => w.includes("caps-only budget")),
-        "missing window must warn loudly",
+        warnings.some((w) => w.includes("No ai_models context_window for 'openai/gpt-5.4'")),
+        "missing window must warn loudly with the model ref",
+      );
+      assert.ok(
+        !warnings.some((w) => w.includes("no resolved model on bootstrap context")),
+        "the model-less warning is for the falsy-model path only",
       );
       warnings.length = 0;
       const { event: nullEvent } = await runHandler(
@@ -824,6 +828,34 @@ describe("nova-mind#850 TC-850-RANK/BUDGET: priority-rank order and model-aware 
       );
       assert.ok(bootstrapFilesOf({ event: nullEvent, calls: [] }).length > 0);
       assert.ok(warnings.some((w) => w.includes("caps-only budget")));
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
+
+  it("TC-850-BUDGET-03b (SE #1572 staging symptom): a model-less bootstrap context warns caps-only with the session key", async () => {
+    const mod = await importAssembler("budget-03b");
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(String(args[0]));
+    try {
+      const { event } = await runHandler(
+        mod,
+        { rows: makeFocusRows(false), contextWindow: 128_000 },
+        // No model on the context: nothing to look up, so the 128k window
+        // fixture is irrelevant — the handler must warn model-less, not
+        // silently use the caps-only path.
+        { agentId: "nova", sessionKey: MAIN_KEY },
+      );
+      assert.ok(bootstrapFilesOf({ event, calls: [] }).length > 0, "model-less budget still delivers");
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.includes("caps-only budget: no resolved model on bootstrap context") &&
+            w.includes(`sessionKey=${MAIN_KEY}`),
+        ),
+        "the model-less run must be loud, with the session key for diagnosis",
+      );
     } finally {
       console.warn = originalWarn;
     }

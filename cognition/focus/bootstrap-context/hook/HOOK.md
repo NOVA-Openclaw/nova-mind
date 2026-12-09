@@ -55,6 +55,13 @@ canonicalized against the live domain list (case- and separator-insensitive:
    hook's nameless `db:` records were silently dropped for **every** subagent
    session (full query cost paid, zero context delivered). The path-keyed
    dedupe keeps all same-named files distinct.
+4. **HEARTBEAT exclusion is identity-keyed and covers every source**:
+   `isHeartbeatBootstrapFile` matches on the file's basename, so
+   `db:AGENT/HEARTBEAT.md` (SQL survivor drop) and `fallback:HEARTBEAT.md`
+   (fallback mode: `loadFallbackFiles` skips it for subagent sessions, one
+   loud log line) are both excluded for any subagent — focus or named.
+   Main sessions keep HEARTBEAT on both paths. No path ever gives a
+   subagent HEARTBEAT.
 
 ## Priority-rank order and model-aware budget (nova-mind#850 drop-order rework, topology-corrected + #767/#795/#854)
 

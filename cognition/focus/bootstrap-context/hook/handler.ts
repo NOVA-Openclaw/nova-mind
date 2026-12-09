@@ -290,9 +290,27 @@ async function queryOwnDb(sql: string, params: unknown[] = []): Promise<{ ok: bo
 }
 
 /**
- * Load fallback files from ~/.openclaw/bootstrap-fallback/
+ * True when a bootstrap file IS a HEARTBEAT record, keyed on the file's
+ * basename/identity rather than any source prefix — 'db:AGENT/HEARTBEAT.md',
+ * 'fallback:HEARTBEAT.md', and a workspace-rooted HEARTBEAT.md all match, so
+ * the v3 rule (no path ever gives a subagent HEARTBEAT) holds wherever the
+ * exclusion applies.
  */
-async function loadFallbackFiles(agentName: string): Promise<BootstrapFile[]> {
+function isHeartbeatBootstrapFile(file: Pick<BootstrapFile, 'path'>): boolean {
+  const base = file.path.slice(file.path.lastIndexOf('/') + 1) || file.path;
+  return base === 'HEARTBEAT.md';
+}
+
+/**
+ * Load fallback files from ~/.openclaw/bootstrap-fallback/
+ *
+ * Subagent sessions (focus or named) never receive HEARTBEAT on this path
+ * either — the parent already heartbeats; main sessions keep it.
+ */
+async function loadFallbackFiles(
+  agentName: string,
+  excludeHeartbeat: boolean,
+): Promise<BootstrapFile[]> {
   const fallbackFiles = [
     'UNIVERSAL_SEED.md',
     'AGENTS.md',
@@ -306,6 +324,12 @@ async function loadFallbackFiles(agentName: string): Promise<BootstrapFile[]> {
   const files: BootstrapFile[] = [];
 
   for (const filename of fallbackFiles) {
+    if (excludeHeartbeat && filename === 'HEARTBEAT.md') {
+      // v3 rule: no path ever gives a subagent HEARTBEAT — fallback mode
+      // included. One loud line, then skip.
+      console.warn(`[bootstrap-context] Dropping fallback HEARTBEAT for subagent session (${agentName}) — subagents never heartbeat`);
+      continue;
+    }
     try {
       const content = await readFile(join(FALLBACK_DIR, filename), 'utf-8');
       files.push({
@@ -812,7 +836,7 @@ export default async function handler(event: Record<string, any>) {
     } else {
       console.warn(`[bootstrap-context] DB query failed for '${agentName}', trying fallback files...`);
     }
-    files = await loadFallbackFiles(agentName);
+    files = await loadFallbackFiles(agentName, focus.isSubagent);
 
     if (files.length === 0) {
       console.error('[bootstrap-context] No fallback files, using emergency context');
@@ -831,10 +855,10 @@ export default async function handler(event: Record<string, any>) {
   // already excludes it; the hook drops any survivor loudly so SQL drift
   // can never reintroduce it.
   if (focus.isSubagent) {
-    const heartbeat = files.filter((file) => file.path === 'db:AGENT/HEARTBEAT.md');
+    const heartbeat = files.filter(isHeartbeatBootstrapFile);
     if (heartbeat.length > 0) {
       console.warn(`[bootstrap-context] Dropping ${heartbeat.length} HEARTBEAT row(s) — subagents never heartbeat`);
-      files = files.filter((file) => file.path !== 'db:AGENT/HEARTBEAT.md');
+      files = files.filter((file) => !isHeartbeatBootstrapFile(file));
     }
   }
 

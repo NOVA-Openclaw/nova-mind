@@ -1101,5 +1101,78 @@ describe("nova-mind#850 TC-850-FALLBACK-01..04: DB-unavailable degradation", { c
     assert.ok(Array.isArray(event.context.bootstrapFiles));
     fs.rmSync(home, { recursive: true, force: true });
   });
+
+  /** Seeds ~/.openclaw/bootstrap-fallback/ with the fixed 7-file fallback set. */
+  function makeFallbackHome() {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "se1572-fallback-home-"));
+    const dir = path.join(home, ".openclaw", "bootstrap-fallback");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of [
+      "UNIVERSAL_SEED.md",
+      "AGENTS.md",
+      "SOUL.md",
+      "TOOLS.md",
+      "IDENTITY.md",
+      "USER.md",
+      "HEARTBEAT.md",
+    ]) {
+      fs.writeFileSync(path.join(dir, name), `fallback ${name} content\n`);
+    }
+    return home;
+  }
+
+  it("FALLBACK-05: a Focus[] subagent in fallback mode NEVER receives HEARTBEAT", async () => {
+    const mod = await importFreshHandler("fallback-05");
+    const home = makeFallbackHome();
+    const { event } = await runHandler(
+      mod,
+      { failWith: { code: "ECONNREFUSED", message: "connection refused" } },
+      { agentId: "nova", sessionKey: SUBAGENT_KEY, sessionLabel: "Focus[Quality Assurance]" },
+      home,
+    );
+    const files = bootstrapFilesOf({ event, calls: [] });
+    assert.ok(files.length > 0, "fallback layer still delivers");
+    assert.ok(
+      !files.some((file) => file.path === "fallback:HEARTBEAT.md"),
+      "focus subagent must never receive HEARTBEAT, including in fallback mode",
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("FALLBACK-06b: a named subagent in fallback mode NEVER receives HEARTBEAT", async () => {
+    const mod = await importFreshHandler("fallback-06b");
+    const home = makeFallbackHome();
+    const key = "agent:coder:subagent:11111111-2222-3333-4444-555555555555";
+    const { event } = await runHandler(
+      mod,
+      { failWith: { code: "ECONNREFUSED", message: "connection refused" } },
+      { agentId: "coder", sessionKey: key },
+      home,
+    );
+    const files = bootstrapFilesOf({ event, calls: [] });
+    assert.ok(files.length > 0, "fallback layer still delivers");
+    assert.ok(
+      !files.some((file) => file.path === "fallback:HEARTBEAT.md"),
+      "named subagent must never receive HEARTBEAT, including in fallback mode",
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it("FALLBACK-07: a main session in fallback mode KEEPS HEARTBEAT", async () => {
+    const mod = await importFreshHandler("fallback-07");
+    const home = makeFallbackHome();
+    const { event } = await runHandler(
+      mod,
+      { failWith: { code: "ECONNREFUSED", message: "connection refused" } },
+      { agentId: "nova", sessionKey: MAIN_KEY },
+      home,
+    );
+    const files = bootstrapFilesOf({ event, calls: [] });
+    assert.ok(
+      files.some((file) => file.path === "fallback:HEARTBEAT.md"),
+      "main sessions keep HEARTBEAT in fallback mode",
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
 });
 

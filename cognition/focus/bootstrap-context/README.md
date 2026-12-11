@@ -127,6 +127,46 @@ JOIN agent_domains ad ON a.id = ad.agent_id
 WHERE ad.domain_topic = 'Software Engineering';
 ```
 
+## Focus Subagents (nova-mind#850, v3 final)
+
+A **focus** is a same-agent subagent spawn whose domain assignment rides the
+spawn label `Focus[<domain>]` (comma-separated for several; first occurrence
+only, case-insensitive, canonicalized against the live domain list). Every
+subagent session — labeled or not, same-agent or named — is served by the
+sibling function `get_agent_focus_bootstrap(agent, domains)` (migration
+`cognition/migrations/067_focus_bootstrap.sql`):
+
+- UNIVERSAL + GLOBAL (identical to the primary selection)
+- the agent's AGENT rows **minus HEARTBEAT** — no path ever gives a
+  subagent HEARTBEAT
+- the labeled domains' DOMAIN/WORKFLOW rows only — never the agent's own
+  orchestrator domains — or, without a label (or a failed label read), the
+  agent's own domain selection, with no scope clause
+- the `FOCUS_SCOPE` clause in focus mode
+- unknown labeled domains degrade to empty (with a NOTICE), never an error
+
+**Topology:** `agent_bootstrap_context` in each peer DB is a VIEW —
+UNIVERSAL/GLOBAL/DOMAIN federate from `shared_memory.agent_bootstrap_context`
+(base) via the `shared_bootstrap_context` foreign table; AGENT/SYSTEM live in
+the local `agent_bootstrap_context_local` base. `priority_rank` sits on BOTH
+base tables (migration 069 = shared side, run first; 068 = peer side: local
+column, foreign-table refresh, view with a `side` column, helpers).
+
+Both functions also return `priority_rank`, the row `id`, and `side`.
+`get_agent_bootstrap()` keeps the same row SET for non-subagent sessions
+(SNAP asserts set equality).
+The hook orders ALL records by `priority_rank` (drop-order rework, migrations
+068+069: one unique rank per record per base table, seeded in tier bands with
+gaps; generated items hold shared placeholder ranks; NULL ranks load last by
+id with a warning; ties order shared-before-local then id, warned loudly, and
+`bootstrap_assert_no_rank_conflicts()` validates cross-table collisions) and applies
+the model-aware budget for every session: whole-record drops from the END of
+the rank order, one log line per drop, capped by the OpenClaw limits and 20%
+of the primary model's context window × CHARS_PER_TOKEN=4, read from the
+agent's own DB's `ai_models`; missing/NULL window → caps-only budget +
+warning. See the hook's `HOOK.md` for the full v3 rules (delivery mechanics,
+discovery records, label resolution order, rank contract).
+
 ## Database Schema
 
 ### Table: `agent_bootstrap_context`

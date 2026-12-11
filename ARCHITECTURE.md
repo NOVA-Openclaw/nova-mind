@@ -226,7 +226,7 @@ Return entity + profile for personalization
 
 **Note:** The complete schema (`database/schema.sql`) contains ~100 tables; the above highlights the core inter‑subsystem tables.
 
-**Bootstrap context replication:** `UNIVERSAL`/`GLOBAL` rows of `agent_bootstrap_context` are replicated live to peer agent databases (Graybeard, Victoria, Newhart) via `postgres_fdw`, with `nova_memory` as the canonical source — see [`database/BOOTSTRAP-FDW-REPLICATION.md`](database/BOOTSTRAP-FDW-REPLICATION.md) for the full architecture.
+**Bootstrap context replication:** `UNIVERSAL`/`GLOBAL`/`DOMAIN` rows of `agent_bootstrap_context` are replicated live to every peer agent database — including `nova_memory` itself — via `postgres_fdw`, with the dedicated `shared_memory` database (not `nova_memory`) as the canonical source since the 2026-12-05 topology correction (nova-mind#850) — see [`database/BOOTSTRAP-FDW-REPLICATION.md`](database/BOOTSTRAP-FDW-REPLICATION.md) for the full architecture.
 
 ## Hook System
 
@@ -248,7 +248,7 @@ nova‑mind integrates with OpenClaw via hooks that run on gateway events:
 
 | Hook | Event | Purpose |
 |------|-------|---------|
-| `bootstrap‑context` | `agent:spawn` | Seed agent sessions with context from `agent_bootstrap_context` |
+| `db-bootstrap-context` | `agent:bootstrap` | Seed agent sessions with context from `agent_bootstrap_context`, including same-agent "focus" subagent spawns (`Focus[<domain>]` spawn labels, nova-mind#850) that get a domain-scoped subset instead of the full agent bootstrap. See `cognition/focus/bootstrap-context/README.md` and its `hook/HOOK.md` for the full rules. |
 | `agent‑config‑sync` | (plugin) | LISTEN/NOTIFY sync of `agents` table → `agents.json` |
 
 ### Relationship Hooks (`relationships/`)

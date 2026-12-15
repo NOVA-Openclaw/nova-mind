@@ -2,7 +2,7 @@
 -- pgschema database dump
 --
 
--- Dumped from database version PostgreSQL 16.15
+-- Dumped from database version PostgreSQL 16.16
 -- Dumped by pgschema version 1.7.2
 
 --
@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS agent_bootstrap_context_local (
     updated_by text DEFAULT CURRENT_USER,
     agent_name text,
     domain_names text[],
+    priority_rank integer,
     CONSTRAINT agent_bootstrap_context_pkey PRIMARY KEY (id),
     CONSTRAINT agent_bootstrap_context_context_type_check CHECK (context_type IN ('UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'AGENT'::text, 'SYSTEM'::text)),
     CONSTRAINT chk_domain_no_agent_name CHECK (context_type <> 'DOMAIN'::text OR agent_name IS NULL),
@@ -54,6 +55,8 @@ COMMENT ON COLUMN agent_bootstrap_context_local.context_type IS 'GLOBAL (all age
 
 COMMENT ON COLUMN agent_bootstrap_context_local.file_key IS 'Identifier for context block, becomes filename in bootstrap';
 
+COMMENT ON COLUMN agent_bootstrap_context_local.priority_rank IS 'Unique load/drop rank (ascending; drops from the END/highest when over budget). NULL = not yet ranked: loads after all ranked rows, ordered by id, with a warning. Bands with 90-gaps, steps of 10 (seed convention); bootstrap_set_rank() renumbers minimally. See nova-mind#850 drop-order rework.';
+
 --
 -- Name: agent_bootstrap_context_domain_unique_idx; Type: INDEX; Schema: -; Owner: -
 --
@@ -65,6 +68,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_domain_unique_idx ON a
 --
 
 CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_local_domain_uniq ON agent_bootstrap_context_local (file_key) WHERE (context_type = 'DOMAIN'::text);
+
+--
+-- Name: agent_bootstrap_context_local_priority_rank_uidx; Type: INDEX; Schema: -; Owner: -
+--
+
+CREATE UNIQUE INDEX IF NOT EXISTS agent_bootstrap_context_local_priority_rank_uidx ON agent_bootstrap_context_local (priority_rank) WHERE (priority_rank IS NOT NULL);
 
 --
 -- Name: agent_bootstrap_context_system_unique_idx; Type: INDEX; Schema: -; Owner: -
@@ -216,8 +225,6 @@ CREATE TABLE IF NOT EXISTS agents (
     CONSTRAINT agents_context_type_check CHECK (context_type IN ('ephemeral'::text, 'persistent'::text)),
     CONSTRAINT agents_thinking_check CHECK (thinking::text IN ('off'::text, 'minimal'::text, 'low'::text, 'medium'::text, 'high'::text, 'xhigh'::text, 'adaptive'::text))
 );
-
-COMMENT ON TABLE agents IS 'Agent registry';
 
 COMMENT ON COLUMN agents.access_details IS 'JSON: session_key, cli_command, endpoint URL, etc.';
 
@@ -3630,6 +3637,136 @@ END;
 $$;
 
 --
+-- Name: bootstrap_assert_no_rank_conflicts(); Type: FUNCTION; Schema: -; Owner: -
+--
+
+CREATE OR REPLACE FUNCTION bootstrap_assert_no_rank_conflicts()
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_conflicts text;
+BEGIN
+    SELECT string_agg(l.priority_rank::text, ', ' ORDER BY l.priority_rank)
+    INTO v_conflicts
+    FROM agent_bootstrap_context_local l
+    JOIN shared_bootstrap_context s
+      ON s.priority_rank = l.priority_rank
+    WHERE l.priority_rank IS NOT NULL;
+
+    IF v_conflicts IS NOT NULL THEN
+        RAISE EXCEPTION 'bootstrap rank conflict: local and federated rows share rank(s) % — renumber the local rows with bootstrap_set_rank', v_conflicts;
+    END IF;
+END;
+$$;
+
+--
+-- Name: bootstrap_assert_no_rank_conflicts(); Type: FUNCTION; Schema: -; Owner: -
+--
+
+COMMENT ON FUNCTION bootstrap_assert_no_rank_conflicts() IS 'Raises when any local row shares a rank with a federated (shared) row — the per-table unique indexes cannot enforce the assembled set. Peers run this after seeding/moving ranks. See nova-mind#850 RANK-06.';
+
+--
+-- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
+--
+
+CREATE OR REPLACE FUNCTION bootstrap_set_rank(
+    p_id integer,
+    p_rank integer
+)
+RETURNS void
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_table text;
+    v_count integer;
+    r integer;
+    i integer;
+BEGIN
+    IF p_rank IS NULL OR p_rank < 0 THEN
+        RAISE EXCEPTION 'bootstrap_set_rank: rank must be a non-negative integer, got %', p_rank;
+    END IF;
+
+    -- Locate the row: prefer the local table, then the shared/federated one.
+    SELECT count(*) INTO v_count FROM agent_bootstrap_context_local WHERE id = p_id;
+    IF v_count > 0 THEN
+        v_table := 'local';
+    ELSE
+        SELECT count(*) INTO v_count FROM shared_bootstrap_context WHERE id = p_id;
+        IF v_count > 0 THEN
+            v_table := 'shared';
+        ELSE
+            RAISE EXCEPTION 'bootstrap_set_rank: no bootstrap record with id % in either backing table', p_id;
+        END IF;
+    END IF;
+
+    IF v_table = 'local' THEN
+        -- Free target (ignoring the row itself): plain set, zero renumber.
+        IF NOT EXISTS (
+            SELECT 1 FROM agent_bootstrap_context_local
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        -- Find the first free rank at/after the target: the contiguous
+        -- occupied run is [p_rank .. r-1].
+        r := p_rank;
+        LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM agent_bootstrap_context_local
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        -- Shift only that run up by one, highest first (unique-index safe).
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
+            UPDATE agent_bootstrap_context_local
+            SET priority_rank = priority_rank + 1
+            WHERE priority_rank = i AND id <> p_id;
+        END LOOP;
+        UPDATE agent_bootstrap_context_local SET priority_rank = p_rank WHERE id = p_id;
+    ELSE
+        IF NOT EXISTS (
+            SELECT 1 FROM shared_bootstrap_context
+            WHERE priority_rank = p_rank AND id <> p_id
+        ) THEN
+            UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
+            RETURN;
+        END IF;
+        r := p_rank;
+        LOOP
+            EXIT WHEN NOT EXISTS (
+                SELECT 1 FROM shared_bootstrap_context
+                WHERE priority_rank = r AND id <> p_id
+            );
+            r := r + 1;
+            IF r > p_rank + 100000 THEN
+                RAISE EXCEPTION 'bootstrap_set_rank: no free rank within 100000 above %', p_rank;
+            END IF;
+        END LOOP;
+        FOR i IN REVERSE r - 1 .. p_rank LOOP
+            UPDATE shared_bootstrap_context
+            SET priority_rank = priority_rank + 1
+            WHERE priority_rank = i AND id <> p_id;
+        END LOOP;
+        UPDATE shared_bootstrap_context SET priority_rank = p_rank WHERE id = p_id;
+    END IF;
+END;
+$$;
+
+--
+-- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
+--
+
+COMMENT ON FUNCTION bootstrap_set_rank(integer, integer) IS 'Set one bootstrap record''s load/drop rank, renumbering same-table rows ranked >= the target (ascending shifts in reverse order) so ranks stay unique. NULL/negative ranks are rejected. The row must exist in agent_bootstrap_context_local or shared_bootstrap_context. See nova-mind#850 drop-order rework.';
+
+--
 -- Name: bootstrap_touch_updated_at(); Type: FUNCTION; Schema: -; Owner: -
 --
 
@@ -3963,25 +4100,27 @@ $$;
 CREATE OR REPLACE FUNCTION get_agent_bootstrap(
     p_agent_name text
 )
-RETURNS TABLE(filename text, content text, source text)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
 LANGUAGE plpgsql
 VOLATILE
 AS $$
 DECLARE
     v_agent_id INTEGER;
-    v_stripped TEXT;
 BEGIN
-    SELECT id INTO v_agent_id FROM agents WHERE name = p_agent_name LIMIT 1;
+    SELECT ag.id INTO v_agent_id FROM agents ag WHERE ag.name = p_agent_name LIMIT 1;
 
     RETURN QUERY
     SELECT DISTINCT ON (subq.filename)
         subq.filename,
         subq.content,
-        subq.source
+        subq.source,
+        subq.priority_rank,
+        subq.id,
+        subq.side
     FROM (
         -- 1. UNIVERSAL (exclude SYSTEM records)
         SELECT abc.file_key || '.md' AS filename, abc.content,
-            'UNIVERSAL'::TEXT AS source, 1 AS priority
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'UNIVERSAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -3989,8 +4128,8 @@ BEGIN
         UNION ALL
 
         -- 2. GLOBAL (exclude SYSTEM records)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'GLOBAL'::TEXT AS source, 2 AS priority
+        SELECT abc.file_key || '.md', abc.content,
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'GLOBAL'
           AND abc.file_key != 'SYSTEM_PROMPT'
@@ -3999,31 +4138,29 @@ BEGIN
 
         -- 3. DOMAIN — match if ANY domain_names entry overlaps agent's domains
         SELECT
-            abc.file_key || '.md' AS filename,
-            abc.content,
+            abc.file_key || '.md', abc.content,
             'DOMAIN:' || (
                 SELECT string_agg(dn, ', ' ORDER BY dn)
                 FROM unnest(abc.domain_names) AS dn
-            ) AS source,
-            3 AS priority
+            ),
+            3, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'DOMAIN'
           AND abc.file_key != 'SYSTEM_PROMPT'
           AND EXISTS (
-              SELECT 1 FROM agent_domains ad
+              SELECT 1
+              FROM agent_domains ad
+              JOIN unnest(abc.domain_names) AS dn ON true
               WHERE ad.agent_id = v_agent_id
-                AND ad.domain_topic = ANY(abc.domain_names)
+                AND ad.domain_topic = dn
           )
 
         UNION ALL
 
-        -- 4. WORKFLOW — compact summary only (name, purpose, id, your steps)
-        --    Full workflow descriptions are read on-demand when executing a workflow.
+        -- 4. WORKFLOW — compact summary only (name, description, agent
+        --    role, query pointer — NO full step descriptions). See #171/#795.
         SELECT
-            'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md' AS filename,
-            w.name || ' (workflow_id=' || w.id || '): ' ||
-            -- Extract first meaningful sentence: strip boilerplate header, then
-            -- strip markdown headings and blank lines, take first real line
+            'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md', w.name || ' (workflow_id=' || w.id || '): ' ||
             (SELECT COALESCE(
                 (SELECT line FROM unnest(string_to_array(
                     regexp_replace(
@@ -4047,17 +4184,16 @@ BEGIN
             E'\n' ||
             CASE WHEN EXISTS (
                 SELECT 1 FROM agent_domains ad
-                WHERE ad.agent_id = v_agent_id
-                  AND ad.domain_topic = w.orchestrator_domain
+                WHERE ad.agent_id = v_agent_id AND ad.domain_topic = w.orchestrator_domain
             )
             THEN 'Managed by ' || p_agent_name || ' (' || w.orchestrator_domain || '). '
             ELSE ''
             END ||
             'Your steps: ' || COALESCE(agent_steps.step_list, 'none directly assigned') ||
             '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
-            AS content,
-            'WORKFLOW:' || w.name AS source,
-            4 AS priority
+            ,
+            'WORKFLOW:' || w.name,
+            4, NULL::integer, NULL::integer, NULL::text
         FROM workflows w
         LEFT JOIN LATERAL (
             SELECT string_agg(
@@ -4080,8 +4216,8 @@ BEGIN
         UNION ALL
 
         -- 5. AGENT (never SYSTEM)
-        SELECT abc.file_key || '.md' AS filename, abc.content,
-            'AGENT'::TEXT AS source, 5 AS priority
+        SELECT abc.file_key || '.md', abc.content,
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
         FROM agent_bootstrap_context abc
         WHERE abc.context_type = 'AGENT'
           AND abc.agent_name = p_agent_name
@@ -4095,7 +4231,7 @@ $$;
 -- Name: get_agent_bootstrap(text); Type: FUNCTION; Schema: -; Owner: -
 --
 
-COMMENT ON FUNCTION get_agent_bootstrap(text) IS 'Bootstrap context: UNIVERSAL + GLOBAL + DOMAIN + WORKFLOW summaries (name, description, agent role, query pointer — NO full step descriptions) + AGENT. Domain-based matching only. See nova-mind#171.';
+COMMENT ON FUNCTION get_agent_bootstrap(text) IS 'Bootstrap context: UNIVERSAL + GLOBAL + DOMAIN + WORKFLOW summaries (name, description, agent role, query pointer — NO full step descriptions) + AGENT, now also returning priority_rank (the load/drop rank) and id (NULL-rank load ordering). Workflows carry NULL rank — the hook anchors them at the GENERATED_WORKFLOWS placeholder. Domain-based matching only. See nova-mind#171, #850 drop-order rework.';
 
 --
 -- Name: get_agent_export_rows(); Type: FUNCTION; Schema: -; Owner: -
@@ -4146,6 +4282,209 @@ AS $$
 
   ORDER BY 6 DESC, 1;
 $$;
+
+--
+-- Name: get_agent_focus_bootstrap(text, text[]); Type: FUNCTION; Schema: -; Owner: -
+--
+
+CREATE OR REPLACE FUNCTION get_agent_focus_bootstrap(
+    p_agent_name text,
+    p_focus_domains text[] DEFAULT NULL
+)
+RETURNS TABLE(filename text, content text, source text, priority_rank integer, id integer, side text)
+LANGUAGE plpgsql
+VOLATILE
+AS $$
+DECLARE
+    v_agent_id INTEGER;
+    v_use_focus boolean;
+    v_effective_domains text[];
+    v_unknown_domains text;
+    v_scope_rank integer;
+BEGIN
+    SELECT ag.id INTO v_agent_id FROM agents ag WHERE ag.name = p_agent_name LIMIT 1;
+
+    v_use_focus := p_focus_domains IS NOT NULL AND array_length(p_focus_domains, 1) > 0;
+
+    IF v_use_focus THEN
+        v_effective_domains := p_focus_domains;
+    ELSE
+        SELECT array_agg(ad.domain_topic) INTO v_effective_domains
+        FROM agent_domains ad WHERE ad.agent_id = v_agent_id;
+    END IF;
+
+    -- The scope clause's rank anchor (placeholder row; content is generated).
+    SELECT abc.priority_rank INTO v_scope_rank
+    FROM agent_bootstrap_context abc
+    WHERE abc.file_key = 'GENERATED_SCOPE' LIMIT 1;
+
+    RETURN QUERY
+    SELECT DISTINCT ON (subq.filename)
+        subq.filename,
+        subq.content,
+        subq.source,
+        subq.priority_rank,
+        subq.id,
+        subq.side
+    FROM (
+        -- 1. UNIVERSAL (exclude SYSTEM records)
+        SELECT abc.file_key || '.md' AS filename, abc.content,
+            'UNIVERSAL'::TEXT AS source, 1 AS priority, abc.priority_rank, abc.id, abc.side
+        FROM agent_bootstrap_context abc
+        WHERE abc.context_type = 'UNIVERSAL'
+          AND abc.file_key != 'SYSTEM_PROMPT'
+
+        UNION ALL
+
+        -- 2. GLOBAL (exclude SYSTEM records)
+        SELECT abc.file_key || '.md', abc.content,
+            'GLOBAL'::TEXT, 2, abc.priority_rank, abc.id, abc.side
+        FROM agent_bootstrap_context abc
+        WHERE abc.context_type = 'GLOBAL'
+          AND abc.file_key != 'SYSTEM_PROMPT'
+
+        UNION ALL
+
+        -- 3. DOMAIN — match against the effective domain set
+        SELECT
+            abc.file_key || '.md', abc.content,
+            'DOMAIN:' || (
+                SELECT string_agg(dn, ', ' ORDER BY dn)
+                FROM unnest(abc.domain_names) AS dn
+            ),
+            3, abc.priority_rank, abc.id, abc.side
+        FROM agent_bootstrap_context abc
+        WHERE abc.context_type = 'DOMAIN'
+          AND abc.file_key != 'SYSTEM_PROMPT'
+          AND EXISTS (
+              SELECT 1 FROM unnest(abc.domain_names) AS dn
+              WHERE dn = ANY(v_effective_domains)
+          )
+
+        UNION ALL
+
+        -- 4. WORKFLOW — compact summary only (same shape as
+        --    get_agent_bootstrap), matched against the effective domain set.
+        SELECT
+            'WORKFLOW_' || upper(replace(w.name, '-', '_')) || '.md' AS filename,
+            w.name || ' (workflow_id=' || w.id || '): ' ||
+            (SELECT COALESCE(
+                (SELECT line FROM unnest(string_to_array(
+                    regexp_replace(
+                        CASE
+                            WHEN w.description ~ E'^>.*?\\n+---\\n+'
+                            THEN regexp_replace(w.description, E'^>.*?\\n+---\\n+', '', 's')
+                            ELSE w.description
+                        END,
+                        E'^[\\s>⚙️📋*#-]+', '', 'g'
+                    ),
+                    E'\n'
+                )) AS line
+                WHERE trim(line) != ''
+                  AND line !~ E'^\\s*[>#*=-]+\\s*$'
+                  AND line !~ E'^\\s*$'
+                  AND line !~ E'^\\s*---\\s*$'
+                  AND length(trim(line)) > 20
+                LIMIT 1),
+                w.name
+            )) ||
+            E'\n' ||
+            CASE WHEN EXISTS (
+                SELECT 1 FROM unnest(v_effective_domains) AS ed
+                WHERE ed = w.orchestrator_domain
+            )
+            THEN 'Managed by ' || p_agent_name || ' (' || w.orchestrator_domain || '). '
+            ELSE ''
+            END ||
+            'Your steps: ' || COALESCE(agent_steps.step_list, 'none directly assigned') ||
+            '. Query: SELECT step_order, domain, description FROM workflow_steps WHERE workflow_id = ' || w.id || ' ORDER BY step_order;'
+            AS content,
+            'WORKFLOW:' || w.name AS source,
+            4, NULL::integer, NULL::integer, NULL::text
+        FROM workflows w
+        LEFT JOIN LATERAL (
+            SELECT string_agg(
+                'Step ' || ws.step_order || ' (' || ws.domain || ')',
+                ', ' ORDER BY ws.step_order
+            ) AS step_list
+            FROM workflow_steps ws
+            WHERE ws.workflow_id = w.id
+              AND EXISTS (
+                  SELECT 1 FROM unnest(v_effective_domains) AS ed
+                  WHERE ed = ws.domain OR ed = ANY(ws.domains)
+              )
+        ) agent_steps ON TRUE
+        WHERE EXISTS (
+            SELECT 1
+            FROM workflow_steps ws
+            WHERE ws.workflow_id = w.id
+              AND EXISTS (
+                  SELECT 1 FROM unnest(v_effective_domains) AS ed
+                  WHERE ed = ws.domain OR ed = ANY(ws.domains)
+              )
+        )
+
+        UNION ALL
+
+        -- 5. AGENT (never SYSTEM, never HEARTBEAT — the parent already
+        --    heartbeats)
+        SELECT abc.file_key || '.md', abc.content,
+            'AGENT'::TEXT, 5, abc.priority_rank, abc.id, abc.side
+        FROM agent_bootstrap_context abc
+        WHERE abc.context_type = 'AGENT'
+          AND abc.agent_name = p_agent_name
+          AND abc.file_key != 'SYSTEM_PROMPT'
+          AND abc.file_key != 'HEARTBEAT'
+
+        UNION ALL
+
+        -- 6. SCOPE clause — focus mode only (#718 decision 5); rank from the
+        --    GENERATED_SCOPE placeholder row.
+        SELECT 'FOCUS_SCOPE.md' AS filename,
+            'You are ' || p_agent_name || ' working one brief in '
+            || (SELECT string_agg(d, ', ') FROM unnest(p_focus_domains) AS d)
+            || '; the orchestrator owns the plan; stay inside the brief and report back. '
+            || 'For mutating repo/build work, use a separate git worktree or scratch directory.'
+            AS content,
+            'SCOPE'::TEXT AS source,
+            6, v_scope_rank, NULL::integer, 'shared'::text
+        WHERE v_use_focus
+    ) subq
+    ORDER BY subq.filename, subq.priority;
+
+    -- Unknown-domain warning (never an error, never a fallback): a labeled
+    -- domain that produced no DOMAIN rows and no WORKFLOW rows and matches
+    -- no agent_domains row is a typo or a stale label. The result for it
+    -- stays empty — never a fallback to the agent's own domains.
+    IF v_use_focus THEN
+        SELECT string_agg(d, ', ') INTO v_unknown_domains
+        FROM unnest(p_focus_domains) AS d
+        WHERE NOT EXISTS (
+                  SELECT 1 FROM agent_bootstrap_context abc
+                  WHERE abc.context_type = 'DOMAIN'
+                    AND d = ANY(abc.domain_names)
+              )
+          AND NOT EXISTS (
+                  SELECT 1 FROM workflow_steps ws
+                  WHERE ws.domain = d OR d = ANY(ws.domains)
+              )
+          AND NOT EXISTS (
+                  SELECT 1 FROM agent_domains ad
+                  WHERE ad.domain_topic = d
+              );
+        IF v_unknown_domains IS NOT NULL THEN
+            RAISE NOTICE 'focus bootstrap for %: unknown domain(s) "%" — no DOMAIN/WORKFLOW rows were included for them; staying empty rather than falling back to own domains',
+                p_agent_name, v_unknown_domains;
+        END IF;
+    END IF;
+END;
+$$;
+
+--
+-- Name: get_agent_focus_bootstrap(text, text[]); Type: FUNCTION; Schema: -; Owner: -
+--
+
+COMMENT ON FUNCTION get_agent_focus_bootstrap(text, text[]) IS 'Focus (subagent) bootstrap: UNIVERSAL + GLOBAL + agent AGENT rows minus HEARTBEAT + labeled focus domains'' DOMAIN/WORKFLOW rows (or the agent''s own domains when no domains are supplied) + FOCUS_SCOPE clause in focus mode, now also returning priority_rank (the load/drop rank; the scope clause carries the GENERATED_SCOPE placeholder rank) and id (NULL-rank load ordering). Workflows carry NULL rank — the hook anchors them. Sibling of get_agent_bootstrap, same row selection. See nova-mind#850.';
 
 --
 -- Name: get_agent_skills(text); Type: FUNCTION; Schema: -; Owner: -
@@ -7015,9 +7354,11 @@ CREATE OR REPLACE VIEW agent_bootstrap_context AS
     s.description,
     s.updated_at,
     s.updated_by,
-    s.agent_name
+    s.agent_name,
+    s.priority_rank,
+    'shared'::text AS side
    FROM shared_bootstrap_context s
-  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text])
+  WHERE s.context_type = ANY (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text, 'DOMAIN'::text, 'GENERATED'::text])
 UNION ALL
  SELECT l.id,
     l.context_type,
@@ -7027,7 +7368,9 @@ UNION ALL
     l.description,
     l.updated_at,
     l.updated_by,
-    l.agent_name
+    l.agent_name,
+    l.priority_rank,
+    'local'::text AS side
    FROM agent_bootstrap_context_local l
   WHERE (l.context_type <> ALL (ARRAY['UNIVERSAL'::text, 'GLOBAL'::text])) AND NOT (l.context_type = 'DOMAIN'::text AND (l.file_key IN ( SELECT shared_bootstrap_context.file_key
            FROM shared_bootstrap_context
@@ -7684,19 +8027,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_jobs FROM nova;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM argus;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
+REVOKE SELECT ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7708,13 +8045,19 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM athena
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
+REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM coder;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7732,13 +8075,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM conductor;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM erato;
+REVOKE SELECT ON TABLE agent_model_denylists FROM erato;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM erato;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM erato;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7756,13 +8099,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM flint;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM gem;
+REVOKE SELECT ON TABLE agent_model_denylists FROM gem;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM gem;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM gem;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7798,13 +8141,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM hermes;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
+REVOKE SELECT ON TABLE agent_model_denylists FROM iris;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7850,19 +8193,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scout;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE agent_model_denylists FROM scout;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scribe;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scout;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7874,13 +8211,19 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM scribe;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM ticker;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scribe;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE SELECT ON TABLE agent_model_denylists FROM ticker;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM ticker;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8138,13 +8481,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models_local FROM ticker;
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE artwork FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM iris;
 
 --
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM iris;
+REVOKE SELECT ON TABLE artwork FROM iris;
 
 --
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8296,13 +8639,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM iris;
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE bootstrap_context_config FROM newhart;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE bootstrap_context_config FROM newhart;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE bootstrap_context_config FROM newhart;
+REVOKE SELECT ON TABLE bootstrap_context_config FROM newhart;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9040,25 +9383,25 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM conductor;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
-
---
--- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE entity_credibility FROM flint;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM flint;
+
+--
+-- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE entity_credibility FROM flint;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9756,13 +10099,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE lessons_archive FROM nova;
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_authors FROM athena;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_authors FROM athena;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_authors FROM athena;
+REVOKE SELECT ON TABLE library_authors FROM athena;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9826,13 +10169,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM ticker;
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_tags FROM athena;
+REVOKE SELECT ON TABLE library_tags FROM athena;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_tags FROM athena;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_tags FROM athena;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9896,13 +10239,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM ticker;
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_authors FROM athena;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_authors FROM athena;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_authors FROM athena;
+REVOKE SELECT ON TABLE library_work_authors FROM athena;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9966,13 +10309,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM ticker;
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_relationships FROM athena;
+REVOKE SELECT ON TABLE library_work_relationships FROM athena;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_relationships FROM athena;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_relationships FROM athena;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10036,13 +10379,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM ticker;
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_tags FROM athena;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_tags FROM athena;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_tags FROM athena;
+REVOKE SELECT ON TABLE library_work_tags FROM athena;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10262,13 +10605,13 @@ REVOKE SELECT ON TABLE music_analysis FROM iris;
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_library FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM iris;
 
 --
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM iris;
+REVOKE SELECT ON TABLE music_library FROM iris;
 
 --
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10290,19 +10633,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM argus;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM athena;
-
---
--- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE music_works FROM athena;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM coder;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM athena;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10314,7 +10651,7 @@ REVOKE SELECT ON TABLE music_works FROM coder;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM conductor;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM coder;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10326,7 +10663,7 @@ REVOKE SELECT ON TABLE music_works FROM conductor;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM conductor;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10338,7 +10675,7 @@ REVOKE SELECT ON TABLE music_works FROM erato;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM flint;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10350,13 +10687,19 @@ REVOKE SELECT ON TABLE music_works FROM flint;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM gem;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM flint;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
+
+--
+-- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10392,13 +10735,13 @@ REVOKE SELECT ON TABLE music_works FROM hermes;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
+REVOKE SELECT ON TABLE music_works FROM iris;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10432,13 +10775,13 @@ REVOKE SELECT ON TABLE music_works FROM openproject_user;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM quill;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM quill;
+REVOKE SELECT ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10456,13 +10799,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scout;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM scribe;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scribe;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scribe;
+REVOKE SELECT ON TABLE music_works FROM scribe;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11034,13 +11377,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM nova;
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_projects FROM scout;
+REVOKE SELECT ON TABLE research_projects FROM scout;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_projects FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_projects FROM scout;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11174,13 +11517,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM nova;
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_taggings FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_taggings FROM scout;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_taggings FROM scout;
+REVOKE SELECT ON TABLE research_taggings FROM scout;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -

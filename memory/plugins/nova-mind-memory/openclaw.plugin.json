@@ -146,7 +146,7 @@
         "properties": {
           "reviewModel": {
             "type": "string",
-            "description": "Model ref for the review completion (e.g. 'anthropic/claude-sonnet-4-6'). Omit to use the agent's primary model."
+            "description": "Model ref for the review completion (e.g. 'google/gemini-4-carbon'). Omit to use the agent's primary model. (Anthropic slugs removed ecosystem-wide per I)ruid directive #1043989, 2026-12-13.)"
           },
           "reviewCapPerCycle": {
             "type": "number",

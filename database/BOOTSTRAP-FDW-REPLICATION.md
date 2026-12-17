@@ -1,44 +1,47 @@
 # Bootstrap Context FDW Replication
 
-Architecture for sharing `agent_bootstrap_context` records across peer agent databases using PostgreSQL's Foreign Data Wrapper (FDW), replacing manual copy and write-time sync approaches for `UNIVERSAL` and `GLOBAL` records.
+Architecture for sharing `agent_bootstrap_context` records across peer agent databases using PostgreSQL's Foreign Data Wrapper (FDW), replacing manual copy and write-time sync approaches for `UNIVERSAL`, `GLOBAL`, and (as of the topology correction below) `DOMAIN` records.
+
+> **Topology correction (2026-12-05, nova-mind#850, SE #1572):** the canonical source moved out of `nova_memory` into a dedicated `shared_memory` database, `DOMAIN` rows are now federated too (previously only `UNIVERSAL`/`GLOBAL`), and `nova_memory` itself became a peer of this architecture rather than its source. This section describes the **current** topology; see "Known Drift Resolved During Rollout" and "Migration Gotchas" below for the original 2026-07-25 rollout, which predates this correction and is kept as a historical record. The priority-rank/drop-order mechanics layered on top of this topology (migrations 068/069) are documented in `cognition/focus/bootstrap-context/hook/HOOK.md` and `cognition/focus/bootstrap-context/README.md`; this file covers the FDW/replication shape only.
 
 ## Problem
 
-Peer agents (Graybeard, Victoria, Newhart) each have their own database (`graybeard_memory`, `victoria_memory`, `newhart_memory`), but they need to share identical `UNIVERSAL` and `GLOBAL` bootstrap context records. Previously these were manually copied between databases, and drift accumulated over time — missing records, stale content, and misclassified entries all crept in undetected.
+Peer agents (Graybeard, Victoria, Newhart) **and `nova_memory` itself** each need identical `UNIVERSAL`, `GLOBAL`, and `DOMAIN` bootstrap context records. Previously these were manually copied between databases, and drift accumulated over time — missing records, stale content, and misclassified entries all crept in undetected.
 
 ## Solution: `postgres_fdw`
 
-All peer databases live in the same PostgreSQL instance as `nova_memory`. `postgres_fdw` (Foreign Data Wrapper) gives each peer database zero-lag, live read access to `nova_memory` — the canonical source for `UNIVERSAL` and `GLOBAL` records — without copying data or running a sync job.
+All peer databases, including `nova_memory`, live in the same PostgreSQL instance as the dedicated `shared_memory` database. `postgres_fdw` (Foreign Data Wrapper) gives every peer database — `nova_memory` included — zero-lag, live read access to `shared_memory`, the canonical source for `UNIVERSAL`, `GLOBAL`, and `DOMAIN` records, without copying data or running a sync job.
 
 ## Architecture
 
-`nova_memory` is canonical for `UNIVERSAL` and `GLOBAL` bootstrap context records. Each peer database is configured with:
+`shared_memory` is canonical for `UNIVERSAL`, `GLOBAL`, and `DOMAIN` bootstrap context records. Each peer database — `nova_memory`, `graybeard_memory`, `victoria_memory`, `newhart_memory` — is configured with:
 
 1. **`postgres_fdw` extension** installed.
-2. **Foreign server** `nova_memory_server`, pointing to `nova_memory` on `localhost:5432`.
-3. **Foreign table** `nova_bootstrap_context`, mapping to `nova_memory.agent_bootstrap_context`.
-4. **Read-only role** `bootstrap_reader`, with `SELECT`-only privilege on `nova_memory.agent_bootstrap_context`. No other privileges are granted, and no credentials are documented here — see your peer's `.pgpass` for connection details.
-5. **User mapping** connecting each peer database's own user to `bootstrap_reader`.
+2. **Foreign server** `shared_memory_server`, pointing to `shared_memory` on `localhost:5432`.
+3. **Foreign table** `shared_bootstrap_context`, mapping to `shared_memory.agent_bootstrap_context` (imported via `IMPORT FOREIGN SCHEMA`, then renamed to the production name).
+4. **Read-only access** for the mapped connection — `nova_memory`'s own schema grants `SELECT` on its local bootstrap objects to a `bootstrap_reader` role for this purpose; no other privileges are granted, and no credentials are documented here — see your peer's `.pgpass` for connection details.
+5. **User mapping** connecting each peer database's own user to the read-only connection on `shared_memory_server`.
 
-The peer database's original local table is renamed to `agent_bootstrap_context_local`. A **view** named `agent_bootstrap_context` replaces it at that name, so application code and queries continue to reference `agent_bootstrap_context` unchanged:
+Each peer database's original local table is `agent_bootstrap_context_local`. A **view** named `agent_bootstrap_context` sits on top of both the local table and the foreign table, so application code and queries continue to reference `agent_bootstrap_context` unchanged:
 
-- `UNIVERSAL` and `GLOBAL` rows → read from `nova_bootstrap_context` (the FDW foreign table, live from `nova_memory`)
-- `AGENT`, `DOMAIN`, and `SYSTEM` rows → read from `agent_bootstrap_context_local`
+- `UNIVERSAL`, `GLOBAL`, `DOMAIN`, and the shared `GENERATED` rank-placeholder anchors → read from `shared_bootstrap_context` (the FDW foreign table, live from `shared_memory`), tagged `side = 'shared'`
+- `AGENT` and `SYSTEM` rows, plus any local `DOMAIN` row whose `file_key` is **not** already present in the shared `DOMAIN` set → read from `agent_bootstrap_context_local`, tagged `side = 'local'` (the exclusion avoids a peer's stale pre-federation local `DOMAIN` copy duplicating or shadowing the now-canonical shared row of the same `file_key`)
+
+Both branches also expose `priority_rank` (added by migrations 069 on the shared base and 068 on each peer's local base) so the bootstrap hook can load every record — across both sides — in a single global rank order and drop whole records from the highest-rank end when over budget. See `HOOK.md`'s "Priority-rank order and model-aware budget" section for the hook's ordering, tie-breaking (rank, then shared-before-local, then id), and budget mechanics; this file stays scoped to how the rows get from `shared_memory` into each peer's assembled view.
 
 ### `INSTEAD OF` Triggers
 
 Because `agent_bootstrap_context` is now a view, writes are routed with `INSTEAD OF` triggers:
 
-- `INSERT` / `UPDATE` / `DELETE` targeting `AGENT`, `DOMAIN`, or `SYSTEM` rows → routed to `agent_bootstrap_context_local`.
-- `INSERT` / `UPDATE` / `DELETE` targeting `UNIVERSAL` or `GLOBAL` rows → **raises an error** directing the caller to make the change in `nova_memory` instead. This is by design — peer databases no longer hold writable copies of `UNIVERSAL`/`GLOBAL` records.
+- `INSERT` / `UPDATE` / `DELETE` targeting `AGENT` or `SYSTEM` rows (or a local-only `DOMAIN` row not shadowed by a shared one) → routed to `agent_bootstrap_context_local`.
+- `INSERT` / `UPDATE` / `DELETE` targeting `UNIVERSAL`, `GLOBAL`, or a federated `DOMAIN` row → **raises an error** directing the caller to make the change in `shared_memory` instead. This is by design — peer databases no longer hold writable copies of federated records.
 
 ## Schema Differences Across Peers
 
 Peer databases were built at different times and have diverged slightly in schema shape:
 
-- `nova_memory` and `graybeard_memory` use a `domain_name` column (`text`) — the older schema.
-- `victoria_memory` and `newhart_memory` use `domain_names` (`text[]`) — the newer schema.
-- `UNIVERSAL`/`GLOBAL` records always have `NULL` in the domain column regardless of schema version, so the view casts `NULL::text[]` for the newer-schema databases when reading from the FDW foreign table. This is a cosmetic cast, not a data problem — no domain information is lost because `UNIVERSAL`/`GLOBAL` records never carry domain data.
+- As of the 2026-12-05 topology correction, `nova_memory`'s local table (`agent_bootstrap_context_local`) uses `domain_names` (`text[]`); check a given peer's actual column before assuming the older singular `domain_name` (`text`) shape still applies anywhere — this doc previously claimed `nova_memory`/`graybeard_memory` still used the older singular column, which no longer matches `nova_memory`'s schema.
+- `UNIVERSAL`/`GLOBAL` records always have `NULL` in the domain column regardless of schema version. `DOMAIN` records now carry their domain(s) through the shared `shared_bootstrap_context` foreign table instead of each peer's local column, so this cross-peer column-shape difference now only matters for local-only `AGENT`/`SYSTEM`/unfederated-`DOMAIN` rows, not for the federated set.
 - `graybeard_memory`'s local table does not support the `SYSTEM` context type and has no heartbeat trigger. Victoria and Newhart's local tables support both.
 
 ## Context Type Hierarchy
@@ -51,17 +54,17 @@ Peer databases were built at different times and have diverged slightly in schem
 | `AGENT` | Agent-specific context. |
 | `SYSTEM` | System prompts. |
 
-Only `UNIVERSAL` and `GLOBAL` are replicated via FDW. `DOMAIN`, `AGENT`, and `SYSTEM` remain local to each peer database, stored in `agent_bootstrap_context_local`.
+`UNIVERSAL`, `GLOBAL`, and `DOMAIN` are replicated via FDW from `shared_memory` (as of the 2026-12-05 topology correction). `AGENT` and `SYSTEM` remain local to each peer database, stored in `agent_bootstrap_context_local`; a peer may also still hold a local `DOMAIN` row for a `file_key` not present in the shared set.
 
 ## Maintenance
 
-- **Adding or updating a `UNIVERSAL` or `GLOBAL` record:** Edit it in `nova_memory` only. All peer databases see the change immediately — there is no propagation delay and no sync step to run.
+- **Adding or updating a `UNIVERSAL`, `GLOBAL`, or federated `DOMAIN` record:** Edit it in `shared_memory` only. All peer databases, including `nova_memory`, see the change immediately — there is no propagation delay and no sync step to run.
 - **Adding a new peer database to this architecture:**
   1. Install the `postgres_fdw` extension.
-  2. Create the foreign server, user mapping, and foreign table pointing at `nova_memory.agent_bootstrap_context`.
-  3. Rename the peer's existing local table to `agent_bootstrap_context_local`.
+  2. Create the foreign server, user mapping, and foreign table pointing at `shared_memory.agent_bootstrap_context` (import via `IMPORT FOREIGN SCHEMA`, then rename the imported table to `shared_bootstrap_context`).
+  3. Ensure the peer's existing local table is named `agent_bootstrap_context_local`.
   4. Create the `agent_bootstrap_context` view and its `INSTEAD OF` triggers as described above.
-  5. Delete any old local `UNIVERSAL`/`GLOBAL` rows from the (now-renamed) local table — they are dead weight since the view no longer reads `UNIVERSAL`/`GLOBAL` from it.
+  5. Delete any old local `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` rows from the local table — they are dead weight since the view no longer reads those from it.
 
   #### Migration Gotchas (from the 2026-07-25 Newhart split)
 
@@ -72,7 +75,7 @@ Only `UNIVERSAL` and `GLOBAL` are replicated via FDW. `DOMAIN`, `AGENT`, and `SY
   5. **Consumer predicate ≠ ownership** — migrate workflows by domain routing (what `get_agent_bootstrap()` selects), not by `created_by` provenance; the two sets overlap but are not identical.
 
   A sixth, process-level lesson from the same split: when a directive supersedes an already-approved plan, the scope change must be explicitly propagated to everyone holding the old plan before execution — stale approvals otherwise cause conflicting enforcement.
-- **`bootstrap_reader` role:** Read-only. Grants `SELECT` on `agent_bootstrap_context` in `nova_memory` only — no other tables, no write privileges. Credential values are not documented here; retrieve them through the standard peer credential path.
+- **`bootstrap_reader` role:** Read-only. Grants `SELECT` on `nova_memory`'s own local bootstrap objects for this purpose — no other tables, no write privileges. Credential values are not documented here; retrieve them through the standard peer credential path.
 
 ## Relationship to Per-Peer Sync Mechanisms
 

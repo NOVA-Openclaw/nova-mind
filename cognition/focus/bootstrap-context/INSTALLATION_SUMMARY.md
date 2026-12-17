@@ -158,6 +158,8 @@ You should see:
 
 ### Add Universal Context
 
+> **As of the 2026-12-05 topology correction (nova-mind#850):** run these against `shared_memory`, not `nova_memory` — `UNIVERSAL` is canonical there now and `nova_memory`'s view rejects direct `UNIVERSAL`/`GLOBAL` writes. Separately, `update_universal_context()` itself is not defined anywhere in the current `database/schema.sql` or `cognition/migrations/` despite still being referenced by `copy_file_to_bootstrap()`'s body and by this doc — that mismatch predates this PR and is flagged here rather than fixed, since the actual current write path (direct `INSERT`/`UPDATE` against `agent_bootstrap_context`, or a renamed function) needs confirming with whoever owns this file before the example below can be trusted verbatim.
+
 ```sql
 -- AGENTS.md
 SELECT update_universal_context('AGENTS', $content$
@@ -261,7 +263,7 @@ Return DB Context           Load Fallback Files
 
 ## File Locations
 
-- **Database:** `nova_memory` (table: `agent_bootstrap_context`, managed by pgschema)
+- **Database:** `nova_memory` (table: `agent_bootstrap_context`, managed by pgschema). **As of the 2026-12-05 topology correction (nova-mind#850):** `nova_memory` is one peer among several, not the canonical source — `UNIVERSAL`, `GLOBAL`, and `DOMAIN` rows are canonical in a separate `shared_memory` database and reach `nova_memory` live via `postgres_fdw`. Writing a `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` row against `nova_memory` directly now errors (by design) — do it against `shared_memory` instead. Only local `AGENT`/`SYSTEM` rows (and any not-yet-federated local `DOMAIN` row) are still written in `nova_memory` itself. See `database/BOOTSTRAP-FDW-REPLICATION.md` for the full picture.
 - **Hook:** `~/.openclaw/hooks/db-bootstrap-context/`
 - **Fallback:** `~/.openclaw/bootstrap-fallback/`
 - **Logs:** `~/.openclaw/gateway.log`
@@ -269,9 +271,9 @@ Return DB Context           Load Fallback Files
 
 ## Documentation
 
-- [Main README](./README.md) - Overview and architecture
+- [Main README](./README.md) - Overview and architecture, including the `Focus[<domain>, ...]`-labeled same-agent subagent bootstrap (`get_agent_focus_bootstrap()`, nova-mind#850)
 - [Management Guide](./docs/MANAGEMENT.md) - Daily usage and SQL reference
-- [Hook Reference](./hook/HOOK.md) - Hook implementation details
+- [Hook Reference](./hook/HOOK.md) - Hook implementation details, including focus-bootstrap tiering, `priority_rank` drop order, and model-aware budget sizing
 
 ## Owner
 

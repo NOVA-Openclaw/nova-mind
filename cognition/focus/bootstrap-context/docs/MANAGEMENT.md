@@ -12,13 +12,18 @@ SELECT update_universal_context('FILE_KEY', 'content...', 'description', 'your_n
 SELECT update_agent_context('agent_name', 'FILE_KEY', 'content...', 'description', 'your_name');
 
 -- List everything
-SELECT context_type, domain_name, file_key, length(content) as size, updated_at
+SELECT context_type, domain_names, file_key, length(content) as size, updated_at
 FROM agent_bootstrap_context
 ORDER BY context_type, file_key;
 
 -- Get agent's context
 SELECT * FROM get_agent_bootstrap('agent_name');
+
+-- Get a same-agent "focus" subagent's scoped context (nova-mind#850)
+SELECT * FROM get_agent_focus_bootstrap('agent_name', ARRAY['domain_a', 'domain_b']);
 ```
+
+> The `domain_name` (singular `text`) column shown in older examples in this file no longer exists on `agent_bootstrap_context` — the table (and its federated view, per the 2026-12-05 topology correction) uses `domain_names` (`text[]`).
 
 ## Universal Context Files
 
@@ -102,14 +107,14 @@ $content$, 'Coder domain knowledge', 'newhart');
 ### List All Context
 
 ```sql
-SELECT context_type, domain_name, file_key, length(content) as content_length, updated_at, updated_by
+SELECT context_type, domain_names, file_key, length(content) as content_length, updated_at, updated_by
 FROM agent_bootstrap_context
-ORDER BY context_type, domain_name, file_key;
+ORDER BY context_type, domain_names, file_key;
 ```
 
 Shows:
-- context_type (UNIVERSAL/GLOBAL/DOMAIN/AGENT)
-- domain_name (NULL for non-DOMAIN types)
+- context_type (UNIVERSAL/GLOBAL/DOMAIN/AGENT/SYSTEM)
+- domain_names (`text[]`, empty/NULL for non-DOMAIN types)
 - file_key
 - content_length
 - updated_at
@@ -188,6 +193,8 @@ the offending key. Whitespace-only values are treated as absent.
 > **Note:** `get_bootstrap_config()`, `bootstrap_context_config` table, and the enable/disable toggle were removed in #110. To disable the bootstrap hook, remove the hook directory from `~/.openclaw/hooks/db-bootstrap-context/`.
 
 ## Migrating Existing Files
+
+> **As of the 2026-12-05 topology correction (nova-mind#850):** `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` rows are canonical in `shared_memory`, not `nova_memory` — run the `update_universal_context` call below against `shared_memory` (agent-specific `update_agent_context` calls still target the agent's own database, e.g. `nova_memory` for `coder`). Separately, flagging rather than fixing: `update_universal_context()`/`update_agent_context()` are not defined as functions anywhere in the current `database/schema.sql` or `cognition/migrations/`, despite being referenced here and in `copy_file_to_bootstrap()`'s body — that mismatch predates this PR.
 
 ```sql
 -- Read file content first

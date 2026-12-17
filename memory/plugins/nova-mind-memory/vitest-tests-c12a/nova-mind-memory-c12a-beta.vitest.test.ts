@@ -93,14 +93,19 @@ describe("C12a-beta: /dreaming owner route (real host function)", () => {
 describe("C12a-beta: tool-surface fallback catalog (TC-430-021)", () => {
   it("the ollama tools-mode directToolNames include memory_search/memory_get", async () => {
     const mod = await hostImport("src/agents/tool-surface-plan.ts");
-    // The literal catalog at tool-surface-plan.ts:150 (string search, no
-    // fragile regex): ["message","web_search","web_fetch","memory_search","memory_get"].
+    // 12.13 restructured the catalog (the 12.2 single literal
+    // ["message","web_search","web_fetch","memory_search","memory_get"] is
+    // gone): web_search is now a conditional push, and the ollama-tools leg
+    // pushes the memory pair at tool-surface-plan.ts:152-153 under the SAME
+    // condition as before (model?.api === "ollama" && model.toolSearchMode ===
+    // "tools").  String search (no fragile regex), contract intact.
     const source = fs.readFileSync(
       path.join(HOST_SRC, "src", "agents", "tool-surface-plan.ts"),
       "utf8"
     );
+    expect(source).toContain('model?.api === "ollama" && model.toolSearchMode === "tools"');
     expect(source).toContain(
-      '"message", "web_search", "web_fetch", "memory_search", "memory_get"'
+      'directToolNames.push("web_fetch", "memory_search", "memory_get")'
     );
     void mod; // module loads cleanly under the harness resolver
   });

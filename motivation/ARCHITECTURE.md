@@ -8,9 +8,8 @@ Architecture reference for NOVA's proactive task management system.
 
 ### 1. OpenClaw Heartbeat
 
-**Type:** OpenClaw native scheduler
-**Config:** `agents.defaults.heartbeat` in `openclaw.json`
-**Trigger:** Every 30 minutes
+**Type:** OpenClaw native automations scheduler (`openclaw cron` on OpenClaw >= 2026.11.5; legacy `agents.defaults.heartbeat` in `openclaw.json` retired in `#824` and removed from `agent-install.sh` in `#841`)
+**Trigger:** Every 30 minutes (isolated session targeting Discord `#proactive-mode`, `channel:1504054635231445112`)
 **Role:** Fires a heartbeat session for NOVA. The heartbeat session reads `HEARTBEAT.md`
 (from `agent_bootstrap_context`, file_key=`HEARTBEAT`) as its first bootstrap context
 record, which instructs NOVA to run the gate check script immediately.
@@ -114,11 +113,11 @@ OpenClaw heartbeat fires
   → NOVA heartbeat session starts
   → Bootstrap context loads HEARTBEAT.md
   → NOVA runs proactive-gate-check.py    ← deterministic, no LLM
-      → reads sessions.json              ← idle check
+      → runs openclaw sessions --json    ← idle check (#710/#714; fail-closed exit 3 on CLI error)
       → queries nova_memory + agent_chat DBs ← agent_chat (own DB, #320), tasks, entities, unsolved_problems
+      → queries channel_transcripts      ← unanswered user turns (bilateral user + #748 assistant rows) + transcript bytes
       → reads state files                ← heartbeat-state.json, memory-maintenance-last-run.json
       → calls gh CLI                     ← open GitHub issues
-      → reads sessions.json + JSONL      ← unanswered user messages
       → emits JSON manifest
   → idle=false: HEARTBEAT_OK (zero LLM work on gate checks)
   → idle=true: NOVA works only actionable_steps from manifest
@@ -131,7 +130,8 @@ owns that role entirely — the LLM only sees the output, never the gate logic.
 
 | Source | What It Checks |
 |--------|----------------|
-| `~/.openclaw/agents/nova/sessions/sessions.json` | Idle detection (last interaction timestamp across user-facing sessions) |
+| `openclaw sessions --json` (`#710`, `#714`) | Idle detection (`lastInteractionAt` across user-facing channels + configurable `session.mainKey`, without touching OpenClaw's private session store directly) |
+| PostgreSQL `channel_sessions` / `channel_transcripts` (`#710`, `#748`) | Unanswered-thread tail checks (`_session_tail_flags`, comparing user vs outbound `message_sent` assistant transcripts) and introspection transcript-byte totals |
 | PostgreSQL `nova_memory` | `tasks` (pending/unblocked), `entities` dedup candidates, `unsolved_problems` |
 | PostgreSQL `agent_chat` (dedicated DB, #320) | `agent_chat` unacknowledged messages — `proactive-gate-check.py` resolves this connection via `load_pg_env(section="agent_chat")` (see `memory/docs/database-config.md`), separately from the `nova_memory` connection above |
 | `~/.openclaw/workspace/memory/heartbeat-state.json` | Introspection state (last run timestamp, daily log line count, session transcript bytes) |
@@ -182,8 +182,8 @@ When idle, the full manifest is emitted:
 ```
 
 Each step entry may also include a `data` field with counts, timestamps, or lists for
-additional context. Error conditions are embedded as `{ "actionable": false, "error": "..." }`
-and never abort the run — the script always exits 0.
+additional context. Per-step non-gate errors are embedded as `{ "actionable": false, "error": "..." }`
+and exit `0`, whereas a broken idle/transcript-byte gate data source fails **closed and loud** with exit code `3` and a secret-redacted top-level `"error"` string (`#714`; see `motivation/README.md#gate-check-output-and-failure-semantics`).
 
 ### Key Design Decisions
 
@@ -204,9 +204,7 @@ most-escalated channel among its selected blockers. See
 [Blocker Outreach](#blocker-outreach-step-8) for the full cascade/channel/reassignment
 rules.
 
-**Exit code is always 0.** Per-step errors (DB unavailable, CLI timeout, missing file) are
-embedded in the JSON output rather than surfaced as failures. This prevents a partial outage
-from silently suppressing the cascade.
+**Fail-closed exit code `3` on gate failure, `0` on valid runs (`#714`).** When `openclaw sessions --json` or the `channel_transcripts` byte query fails, times out, or returns an unexpected envelope, the script exits `3` with `"idle": false` and a scrubbed `"error"` message so callers investigate rather than treating a blind gate as healthy. Per-step errors after a valid idle gate are embedded in the JSON manifest and exit `0`.
 
 **No LLM in the gate path.** The script uses only deterministic logic: timestamp arithmetic,
 row counts, and file existence checks. Gate outcomes are reproducible and auditable without

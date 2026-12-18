@@ -10,7 +10,7 @@ The Motivation System enables NOVA to self-start on pending work during idle per
 
 The motivation system is **entirely configuration-driven** — there is no custom application code. It consists of:
 
-1. **OpenClaw heartbeat** — Triggers every 30 minutes, configured in `openclaw.json` (`agents.defaults.heartbeat`)
+1. **OpenClaw heartbeat / scheduler** — Triggers every 30 minutes via OpenClaw automations (`openclaw cron` jobs on OpenClaw >= 2026.11.5; the legacy `agents.defaults.heartbeat` key in `openclaw.json` was retired in 2026.11.5 `#824` and removed from `agent-install.sh` in `#841`)
 2. **HEARTBEAT bootstrap context** — Database record (`agent_bootstrap_context`, file_key='HEARTBEAT') that defines idle detection logic and gates proactive mode on 1+ hour of channel inactivity
 3. **Proactive Mode workflow** (id=27) — 11-step priority cascade defining what NOVA does when idle, evaluated deterministically by `motivation/scripts/proactive-gate-check.py`
 4. **`blockers` registry table** — Curated registry of items blocked on another entity's action, populated by Steps 6/7, consumed by the dedicated Step 8 Blocker Outreach step (issue #356)
@@ -132,27 +132,13 @@ Conjecture, and Navier-Stokes Existence and Smoothness):
 
 ## Configuration
 
-### OpenClaw Config (`openclaw.json`)
+### OpenClaw Heartbeat Scheduling (`#824`, `#841`)
 
-```json
-{
-  "agents": {
-    "defaults": {
-      "heartbeat": {
-        "every": "30m",
-        "target": "discord",
-        "to": "channel:1504054635231445112",
-        "isolatedSession": true
-      }
-    }
-  }
-}
-```
+On **OpenClaw >= 2026.11.5** (including 2026.12.13), `agents.defaults.heartbeat` in `openclaw.json` is **retired and rejected at gateway boot** (`status=78/CONFIG: agents.defaults: Unrecognized key: heartbeat`).
 
-> **Cadence (#714):** `every` defaults to `30m`. The 20m cadence requested in
-> #714 is intentionally parametrized but left pending per the Rev 2 test-case
-> decision; changing it requires an explicit scope choice between a nova-only
-> override and an `agents.defaults`-wide change.
+- Heartbeat scheduling now runs as an OpenClaw automations job (`openclaw cron list --all`, migrated from legacy config by `openclaw doctor`), executing every 30 minutes in an isolated session routed to Discord `#proactive-mode` (`channel:1504054635231445112`).
+- `agent-install.sh` no longer writes `agents.defaults.heartbeat` (`#841`, `#860` D1) and prints a warning if a stale `openclaw.json` still carries the retired key.
+- `agent-config-sync` likewise suppresses heartbeat keys in `retired` mode (`>= 2026.11.5`) while continuing to sync `HEARTBEAT.md` workspace files from `agent_bootstrap_context`.
 
 ### Bootstrap Context
 

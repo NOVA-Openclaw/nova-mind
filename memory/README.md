@@ -34,7 +34,7 @@ A PostgreSQL-based long-term memory system for AI assistants, with natural langu
 
 This is the human-facing wrapper. It:
 - Prompts for database connection details → writes `~/.openclaw/postgres.json`
-- Prompts for API keys (Anthropic, optional OpenAI for other features) → writes `~/.openclaw/openclaw.json`
+- Verifies `~/.openclaw/postgres.json` ownership/reachability (OpenRouter API keys for extraction are configured via exec `SecretRef` / `nova-op` item map rather than plaintext prompts; Anthropic removed ecosystem-wide per `#1043989`)
 - Loads all config into environment
 - Automatically execs `agent-install.sh` to complete installation
 
@@ -47,7 +47,7 @@ This is the actual installer. It:
 - Installs shared library files to `~/.openclaw/lib/` (pg-env.sh, pg_env.py, env-loader.sh, etc.)
 - Creates and initializes the database (named `{username}_memory` by default)
 - Applies schema declaratively via `pgschema` (plan → dependency-aware reorder [`database/plan_reorder.py`, nova-mind#597] → hazard-check → apply)
-- Installs hooks to OpenClaw hooks directory
+- Installs hooks (`session-init`) to `~/.openclaw/hooks/` and builds/installs Plugin SDK plugins (`memory-extract` and `nova-mind-memory` to `~/.openclaw/extensions/`, `turn-context` to `~/.openclaw/plugins/`)
 - Copies scripts to `~/.openclaw/scripts/` and workspace `scripts/`
 - Installs skills to `~/.openclaw/skills/`
 - Sets up a Python virtual environment with required dependencies
@@ -62,11 +62,11 @@ This is the actual installer. It:
 
 > **Upgrading?** Re-running `agent-install.sh` on an existing installation is safe. It uses `pgschema` to declaratively diff and apply only the changes needed — no manual `ALTER TABLE` commands required. Destructive changes (DROP TABLE, DROP COLUMN) are blocked automatically. (#127, #155) The plan is topologically reordered by dependency before apply (nova-mind#597) so `GRANT`/`COMMENT`/view statements never run before the object they depend on; a schema-apply failure at any stage now aborts the install with a nonzero exit code instead of warning and continuing.
 
-**After installation, enable the hooks** (the installer auto-enables these if `enable-hooks.sh` succeeds; run manually if needed):
+**After installation, plugins and hooks are auto-configured** (`agent-install.sh` registers and validates `memory-extract`, `nova-mind-memory`, and `turn-context` in `openclaw.json`; run manually only if needed):
 ```bash
 openclaw plugins enable memory-extract
+openclaw plugins enable nova-mind-memory
 openclaw hooks enable session-init
-# The turn-context plugin replaces old semantic-recall and agent-turn-context hooks
 ```
 
 📖 **Full documentation:** See [INSTALLATION.md](./INSTALLATION.md)
@@ -95,17 +95,16 @@ createdb "$DB_NAME"
 #    extract_memories.py) to ~/.openclaw/scripts/nova-op-item-map.json, resolved
 #    via nova-op — see memory/scripts/nova-op-item-map.example.json and
 #    memory/INSTALLATION.md's "Exec Secret Provider Requirements" section.
-#    (ANTHROPIC_API_KEY, if set, is only checked for presence by the
-#    memory-catchup.sh/extraction-replay.sh wrapper scripts — see "Environment
-#    Variables" below; it is not read by extract_memories.py itself.)
+#    (Anthropic was removed ecosystem-wide per #1043989; extract_memories.py
+#    reads OPENROUTER_API_KEY exclusively.)
 
 # 4. Test extraction (send a real message through a channel with memory-extract
 #    enabled and check entity_facts — there is no standalone CLI test script)
 
-# 5. Install OpenClaw hooks/plugins
+# 5. Enable OpenClaw plugins/hooks (auto-wired by agent-install.sh)
 openclaw plugins enable memory-extract
+openclaw plugins enable nova-mind-memory
 openclaw hooks enable session-init
-# The turn-context plugin replaces old semantic-recall and agent-turn-context hooks
 ```
 
 </details>
@@ -166,12 +165,12 @@ The Bash and Python loaders set the standard `PG*` environment variables, which 
 
 This system allows an AI to:
 - Store structured memories about entities, places, facts, opinions, and relationships
-- Extract memories from natural language using Claude
+- Extract memories from inbound natural language via OpenRouter (`extract_memories.py`) while capturing bilateral user + assistant transcripts (`memory-extract`)
 - Maintain context across sessions
 
 ## Database Schema
 
-The schema (`schema/schema.sql`) includes tables for:
+The authoritative declarative schema (`database/schema.sql` at the repo root) includes tables for:
 
 - **entities** - People, AIs, organizations, pets, stuffed animals. Now includes `alternate_spellings` column for enhanced matching.
 - **entity_facts** - Key-value facts about entities. Includes FK source pointers (`source_channel_transcript_id`, `source_channel_session_id`) linking facts back to their source chat transcript (#170). Also supports `deviceId` for entity resolution.
@@ -183,8 +182,11 @@ The schema (`schema/schema.sql`) includes tables for:
 - **preferences** - User/system preferences
 - **agents** - Registry of AI agent instances for delegation
 - **agent_turn_context** - Per-turn context records injected into every agent message (UNIVERSAL, GLOBAL, DOMAIN, AGENT scopes; 500-char per record / 2000-char total budget)
-- **channel_sessions** - Structured chat session records (one per provider+chat+thread), replaces legacy `conversations` table and JSONL file storage
-- **channel_transcripts** - Individual message transcripts linked to `channel_sessions`, FK source for `entity_facts`
+- **channel_sessions** - Structured chat session records (one per provider+chat+thread, post-dedupe `message_count`), replaces legacy `conversations` table and JSONL file storage
+- **channel_transcripts** - Bilateral (`user` + `assistant`, `#748`) message transcripts linked to `channel_sessions`, FK source for `entity_facts`
+- **extraction_failures** - Dead-letter store for failed inbound extractions (`pending`) and failed outbound deliveries (`outbound_send_failed` / `unreplayable`, migration `098`)
+- **memory_embeddings** - 1024-dim `snowflake-arctic-embed2` vector + GIN FTS corpus (`embedding_model` provenance column, migration `090`)
+- **nova_intents**, **nova_maintenance_state**, **nova_reflections**, **nova_sweep_extraction_queue**, **nova_flush_notes** - Standing intents, durable maintenance state, reviewed theme reflections, Pass-1 missed-message extraction queue, and pre-compaction flush notes for `nova-mind-memory` (`#430`, migrations `091–097`)
 
 ### Access Control Architecture
 
@@ -323,8 +325,8 @@ The `agents` table tracks AI agent instances you can delegate tasks to:
 | `name` | varchar(100) | Unique identifier (e.g., 'nova-main', 'gemini-cli') |
 | `description` | text | What this agent does |
 | `role` | varchar(100) | Primary function: general, coding, research, quick-qa, monitoring |
-| `provider` | varchar(50) | anthropic, google, openai, local |
-| `model` | varchar(100) | Specific model (e.g., 'claude-opus-4', 'gemini-2.0-flash') |
+| `provider` | varchar(50) | google, openai, xai, deepseek, moonshot, local (Anthropic removed `#1043989`) |
+| `model` | varchar(100) | Specific registry model ID (e.g., `'google/gemini-4-carbon'`, `'openai/gpt-6.2-sol'`) |
 | `access_method` | varchar(50) | How to reach it: openclaw_session, cli, api, browser |
 | `access_details` | jsonb | Connection info: session_key, cli command, endpoint, flags |
 | `skills` | text[] | Array of capabilities this agent has |
@@ -371,12 +373,12 @@ VALUES (
   'research-bot',
   'Dedicated research agent',
   'research',
-  'anthropic',
-  'claude-sonnet-4',
+  'google',
+  'google/gemini-3.8-flash',
   'openclaw_session',
   '{"session_key": "agent:research:main"}',
   ARRAY['web-search', 'summarization', 'fact-checking'],
-  'Anthropic API'
+  'Google Gemini API'
 );
 ```
 
@@ -644,7 +646,7 @@ FROM artwork ORDER BY created_at DESC LIMIT 5;
 
 ### extract_memories.py (current)
 
-Uses Claude API to parse natural language into structured JSON in a single pass — replaces the old extract-memories.sh + store-memories.sh + process-input.sh three-script chain. Runs via the `memory-extract` plugin (migrated from a legacy internal hook under #726), driven by sender metadata passed as environment variables (`SENDER_NAME`, `SENDER_ID`, etc.) rather than a CLI argument.
+Calls the configured OpenRouter LLM (`memory-extraction-config.json`, default `deepseek/deepseek-v4-flash`) to parse inbound natural language into structured JSON in a single pass — replaces the old extract-memories.sh + store-memories.sh + process-input.sh three-script chain. Runs via the `memory-extract` plugin (migrated from a legacy internal hook under #726) on `message_received` events only; outbound assistant replies (`message_sent`, `#748`) are recorded directly in `channel_transcripts` without invoking `extract_memories.py`.
 
 Output shape (current extraction template — see the script for the authoritative version):
 ```json
@@ -672,7 +674,7 @@ Full mechanism, schema, and state machine: `memory/docs/memory-extraction-pipeli
 
 ## Environment Variables
 
-- `ANTHROPIC_API_KEY` - Checked for presence by the wrapper scripts `memory-catchup.sh` and `extraction-replay.sh` (warn-and-continue if unset); `extract_memories.py` itself calls OpenRouter and reads `OPENROUTER_API_KEY` instead (nova-mind#497) — the two are not interchangeable, and an unset `ANTHROPIC_API_KEY` does not actually block extraction since `extract_memories.py` never reads it. Both variables, when needed, are resolved via `nova-op` from the per-agent item map (`~/.openclaw/scripts/nova-op-item-map.json`, see `memory/lib/env-loader.sh`) rather than a plaintext `.env`/`~/.bashrc` export (nova-workspace#309); an already-set environment variable still wins without calling `nova-op`.
+- `OPENROUTER_API_KEY` - Required by `extract_memories.py` (nova-mind#497). Resolved via an OpenClaw exec `SecretRef` (`op_openrouter`) for the live `memory-extract` plugin or via `nova-op` from `~/.openclaw/scripts/nova-op-item-map.json` for standalone scripts (`nova-workspace#309`); an already-set environment variable wins without calling `nova-op`. (Legacy wrapper checks for `ANTHROPIC_API_KEY` in `memory-catchup.sh`/`extraction-replay.sh` only warn-and-continue — `extract_memories.py` never reads it, and Anthropic was removed ecosystem-wide per `#1043989`.)
 - `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD` - PostgreSQL connection (see [Database Configuration](#database-configuration) above)
 
 > **Note:** All scripts use the centralized database configuration loaders installed at `~/.openclaw/lib/` (`pg-env.sh` for Bash, `pg_env.py` for Python). No script contains hardcoded connection logic — see #94 for the config system, #95 for the full migration, and #102 for the lib install mechanism.
@@ -684,17 +686,17 @@ Full mechanism, schema, and state machine: `memory/docs/memory-extraction-pipeli
 Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema). The schema is the source of truth; the installer diffs it against the live database and applies only what's needed.
 
 ```bash
-# 1. Edit schema/schema.sql to reflect the desired state
+# 1. Edit root database/schema.sql to reflect the desired state
 
 # 2. Preview what the installer will do (dry-run)
 pgschema plan --host localhost --db nova_memory --user nova \
-  --schema public --file schema/schema.sql \
+  --schema public --file database/schema.sql \
   --plan-db nova_memory
 
-# 3. Re-run the installer to apply changes
+# 3. Re-run the installer from repo root to apply changes
 ./agent-install.sh
 
-git add schema/schema.sql && git commit -m "schema: [description]"
+git add database/schema.sql && git commit -m "schema: [description]"
 git push
 ```
 
@@ -718,8 +720,9 @@ The `hooks/` directory contains OpenClaw hooks that automatically extract and ma
 
 ### Available Plugins
 
-- **memory-extract** (Plugin SDK) - Extracts structured memories from incoming messages. Migrated from a legacy internal hook under #726. [Source](plugins/memory-extract/)
-- **turn-context** (Plugin SDK) - Consolidates the old semantic-recall and agent-turn-context hooks into a single plugin running `before_prompt_build`. Performs entity resolution, semantic recall, and turn reminder injection in parallel. [Source](plugins/turn-context/)
+- **nova-mind-memory** (Plugin SDK, `kind: "memory"`) - OpenClaw memory-slot plugin (`plugins.slots.memory = "nova-mind-memory"`, `dreaming.enabled = false`, `hooks.allowConversationAccess = true`). Provides KNN-split hybrid `memory_search`, `memory_get` (`<source_type>:<source_id>`, `flush_note:<flush_id>`, `channel_transcripts:<id>`), `intent`, `memory_flush_save`, `openclaw memory status|search|index`, `/dreaming status|on|off`, audience-isolated conversation public facts (F1), and a five-pass maintenance scheduler (`#430`, `#860`). [Source](plugins/nova-mind-memory/)
+- **memory-extract** (Plugin SDK) - Captures inbound (`message_received`) and outbound (`message_sent`, `#748`) transcripts into `channel_sessions`/`channel_transcripts` with retry-safe post-dedupe `message_count`, spawns `extract_memories.py` for inbound extraction only, and dead-letters failures into `extraction_failures`. [Source](plugins/memory-extract/)
+- **turn-context** (Plugin SDK) - Consolidates the old semantic-recall and agent-turn-context hooks into a single plugin running `before_prompt_build`. Performs entity resolution, semantic recall, domain hints, turn reminder injection, and honorific guard in parallel. [Source](plugins/turn-context/)
 
 > *Two thousand letters*
 > *carry all the laws that bind—*
@@ -745,7 +748,7 @@ openclaw hooks enable session-init
 
 ### ✅ Active Components
 
-The session-init hook listens for `message:received` events and triggers on every incoming message. The memory-extract plugin subscribes to the `message_received` plugin hook. The turn-context plugin registers `before_prompt_build` and runs at prompt construction time.
+The `session-init` hook listens for `message:received` events. The `memory-extract` plugin subscribes to both `message_received` (inbound extraction + transcript upsert) and `message_sent` (`#748` outbound assistant transcript capture). The `nova-mind-memory` plugin owns `plugins.slots.memory` (`memory_search`, `memory_get`, `intent`, `memory_flush_save`, `before_prompt_build` intent firing, `before_agent_reply` maintenance turn claiming). The `turn-context` plugin registers `message_received` and `before_prompt_build`.
 
 Memories are automatically extracted and stored from conversations.
 
@@ -994,7 +997,7 @@ For AI agents using this system with OpenClaw (or similar frameworks), **include
 ### Maintenance
 
 When you modify the schema:
-1. Update `schema/schema.sql` in this repo
+1. Update `database/schema.sql` at the repo root
 2. Update your local `MEMORY.md` schema section
 3. Both should stay in sync
 

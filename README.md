@@ -19,7 +19,7 @@ This repo consolidates the previously separate repos:
 
 nova-mind is the complete agent mind stack for NOVA. It provides:
 
-- **Memory** — Persistent PostgreSQL memory with semantic recall, extraction hooks, and a structured schema for entities, facts, relationships, events, and lessons
+- **Memory** — Persistent PostgreSQL memory with the `nova-mind-memory` OpenClaw memory-slot plugin (`memory_search`, `memory_get`, `intent`, `memory_flush_save`, five-pass maintenance scheduler), the `memory-extract` plugin (`message_received` inbound extraction + `message_sent` outbound transcript capture), the `turn-context` per-turn recall/entity plugin, and a structured schema for entities, facts, relationships, events, and lessons
 - **Cognition** — Agent orchestration, inter-agent messaging, bootstrap context seeding, the agent-config-sync system that keeps model configuration in sync with the database, and metacognition plugins (confidence-check, self-awareness)
 - **Relationships** — Entity resolution across platforms (Discord, Telegram, Slack, Signal, IRC), session-aware caching, certificate-based agent identity (Web of Trust), and the social graph
 - **Psyche** — Agent self-awareness design: core values, agent-chat architecture, entity/user identity models, and identification protocols
@@ -50,6 +50,8 @@ Memory maintenance is handled by a **unified** script `memory/templates/memory-m
 **New DB functions:** `merge_entities(survivor_id, absorbed_id)` dynamically discovers FK references, handles entity_facts same-key merging, transfers nicknames, and manages memory_embeddings.
 
 Closes issues: #216 (entity dedup), #202 (cross-key consolidation), #200 (ghost entity cleanup), #203 (confidence decay with archiving).
+
+**Plugin-Managed Gateway Maintenance (`nova-mind-memory`, #430):** Complementing the batch `memory-maintenance.py` pipeline above, the `nova-mind-memory` memory-slot plugin runs its own nightly five-pass scheduler (`sweep` missed SQLite channel transcripts + dead-letter replay → case-sensitive `dedupe` via `merge_facts()` → keyword candidate + reasoning-model `reflect` review → confirmed-only contradiction-neutral `promote` → standing-`intents` expiry/re-arm) inside the gateway with zero on-disk markdown writes. See [`memory/plugins/nova-mind-memory/README.md`](memory/plugins/nova-mind-memory/README.md).
 
 ---
 
@@ -90,8 +92,9 @@ Schema changes go through `pgschema plan` → dependency-aware reorder (`databas
 - Python 3 with `python3-venv`
 - `pgschema` — `go install github.com/pgplex/pgschema@latest`
 - `jq`
-- Ollama with snowflake-arctic-embed2 model (local, for semantic recall embeddings)
-- Anthropic API key (for memory extraction)
+- Ollama with `snowflake-arctic-embed2` model (local 1024-dim embeddings for `nova-mind-memory` and `turn-context`)
+- OpenRouter API key (for inbound memory extraction via `extract_memories.py` / `memory-extract` SecretRef; Anthropic removed ecosystem-wide per `#1043989`)
+- Optional `NOVA_MIND_MEMORY_SLOT` env override during install (`nova-mind-memory` default on fresh configs; preserves existing non-empty `plugins.slots.memory` for canary/rollback safety)
 
 ### Flags
 

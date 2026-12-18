@@ -1,0 +1,174 @@
+{
+  "id": "nova-mind-memory",
+  "name": "nova-mind Memory",
+  "description": "PostgreSQL/pgvector memory plugin for the OpenClaw memory slot: hybrid memory_search/memory_get, intent, maintenance, and pre-compaction flush against the per-agent nova-mind database",
+  "version": "0.1.0-430",
+  "main": "./src/index.ts",
+  "kind": "memory",
+  "categories": [
+    "memory"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "cliCommands": [
+    {
+      "name": "memory",
+      "description": "Inspect and search the nova-mind memory database",
+      "hasSubcommands": true
+    }
+  ],
+  "contracts": {
+    "tools": [
+      "memory_search",
+      "memory_get",
+      "intent",
+      "memory_flush_save"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "agentDatabases": {
+        "type": "object",
+        "description": "Per-agent database override map. Each entry names the <agent>_memory database (and optional connection overrides) that agent resolves to. Agents omitted here resolve by convention to <agent>_memory.",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "database": {
+              "type": "string",
+              "description": "PostgreSQL database name for this agent, e.g. nova_memory."
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "type": "number"
+            },
+            "user": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "database"
+          ]
+        }
+      },
+      "databaseDefaults": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Connection defaults shared by every agent database unless overridden per agent. Credentials normally come from ~/.openclaw/postgres.json; this section exists for explicit deployments only.",
+        "properties": {
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "number"
+          },
+          "user": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "memory_type_priorities": {
+        "type": "object",
+        "description": "Per-memory-type ranking weights multiplied into hybrid relevance (AC1). Types omitted here get the documented default weight 1.0 (TC-430-043); they are never silently excluded from search.",
+        "additionalProperties": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "dreaming": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Maintenance/dreaming settings for this plugin. Deployed config MUST set enabled=false: with the slot on nova-mind-memory this is what keeps memory-core from loading as the dreaming sidecar (Judge ruling A; loader-shared.ts resolveAuthorizedDreamingSidecar).",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "frequency": {
+            "type": "string",
+            "description": "Cron cadence for the plugin's own maintenance job (Area 7/C8). The managed schedule itself lands with C8."
+          }
+        }
+      },
+      "embedding": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Embedding configuration. Only snowflake-arctic-embed2 is accepted (AC1: single model, no mixed-model fallback).",
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "snowflake-arctic-embed2"
+            ],
+            "default": "snowflake-arctic-embed2"
+          },
+          "apiKey": {
+            "type": "string"
+          }
+        }
+      },
+      "maintenance": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Maintenance pass-4 settings. promoteLessons defaults false: lesson creation from pass-3 reflection themes is opt-in (I)ruid ruling 2026-11-12 - merge, weight by count, fewer and better). Fact metadata promotion (durability, last_confirmed_at - never confidence, never content) runs regardless of this flag.",
+        "properties": {
+          "promoteLessons": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, pass 4 also creates/merges rows in the lessons table from recurring reflection themes. Default false: no lesson content is ever written by maintenance."
+          }
+        }
+      },
+      "conversation": {
+        "type": "object",
+        "description": "Conversation-audience fact visibility (I)ruid ruling 2026-12-05: conversation audiences get privacy-filtered PUBLIC entity_facts, never the unmarked memory corpus. Only entity_facts.visibility='public' is admitted by default; 'private' is never admitted to conversations in v1; 'trusted' is excluded by default (a shared channel can contain non-trusted people) and opt-in here.",
+        "additionalProperties": false,
+        "properties": {
+          "admitTrustedFacts": {
+            "type": "boolean",
+            "description": "Admit entity_facts.visibility='trusted' to conversation audiences too. Default false; I)ruid may rule differently.",
+            "default": false
+          }
+        }
+      },
+      "reflection": {
+        "type": "object",
+        "description": "F3 (I)ruid ruling 2026-12-05: pass 3's keyword detector produces CANDIDATES; a reasoning model reviews each before it is accepted as a reflection. LLM errors/timeouts/malformed output leave the candidate pending (retried next cycle, bounded); zero candidates means zero model calls.",
+        "additionalProperties": false,
+        "properties": {
+          "reviewModel": {
+            "type": "string",
+            "description": "Model ref for the review completion (e.g. 'google/gemini-4-carbon'). Omit to use the agent's primary model. (Anthropic slugs removed ecosystem-wide per I)ruid directive #1043989, 2026-12-13.)"
+          },
+          "reviewCapPerCycle": {
+            "type": "number",
+            "description": "Max review completions one maintenance cycle may make (default 5, minimum 1).",
+            "default": 5
+          }
+        }
+      }
+    }
+  },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "databaseDefaults.password",
+          "expected": "string"
+        },
+        {
+          "path": "embedding.apiKey",
+          "expected": "string"
+        }
+      ]
+    }
+  }
+}

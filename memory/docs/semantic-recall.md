@@ -6,7 +6,9 @@ Automatic context injection based on semantic similarity search.
 
 The semantic recall system searches embedded memories when messages arrive and injects relevant context before the agent processes the message. This enables meaning-based recall ("what did we discuss about X") rather than keyword matching.
 
-> **⚠️ Note:** The old `semantic-recall` hook was **removed** in #182 and replaced by the `turn-context` plugin (`memory/plugins/turn-context/`), which uses the OpenClaw Plugin SDK. The `proactive-recall.py` script is still used by the plugin for the actual vector search. This document describes the underlying recall architecture; the installation and hook-specific details have moved to [the turn-context plugin](../plugins/turn-context/).
+> **⚠️ Two Complementary Recall Surfaces (`turn-context` + `nova-mind-memory`):**
+> 1. **Automatic per-turn injection (`turn-context` plugin, `#182`):** Runs on `before_prompt_build` and calls `proactive-recall.py` to inject entity context, domain hints, turn reminders, and top semantic recall hits within a ~1,000-token budget. See [`../plugins/turn-context/README.md`](../plugins/turn-context/README.md).
+> 2. **Agent tool & memory-slot recall (`nova-mind-memory` plugin, `#430`):** Replaces `memory-core` behind `plugins.slots.memory = "nova-mind-memory"` to serve `memory_search`, `memory_get`, `intent`, `memory_flush_save`, and `openclaw memory status|search|index` directly from PostgreSQL (`memory_embeddings`, `nova_flush_notes`, F1 `visibility='public'` `entity_facts` for conversation audiences, and `channel_transcripts` for `corpus="sessions"`). See [`../plugins/nova-mind-memory/README.md`](../plugins/nova-mind-memory/README.md).
 
 ## Architecture
 
@@ -127,11 +129,10 @@ CREATE TABLE memory_embeddings (
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
--- IVFFlat index (optional, only for > 1000 embeddings)
--- Do NOT create this on new installs - it breaks queries with < 1000 rows
--- See INSTALLATION.md for details on when to add this
--- CREATE INDEX idx_memory_embeddings_vector 
--- ON memory_embeddings USING ivfflat (embedding vector_cosine_ops) WITH (lists='100');
+    embedding_model TEXT -- 'snowflake-arctic-embed2' provenance (migration 090)
+-- Declarative indexes in database/schema.sql:
+-- idx_memory_embeddings_vector (ivfflat cosine; guarded by nova-mind-memory TC-430-137 empty-table canary)
+-- idx_memory_embeddings_content_fts (GIN to_tsvector('english', content), migration 096)
 ```
 
 ## Integration
@@ -145,84 +146,17 @@ To use in an OpenClaw installation:
 
 > **Note:** The old `semantic-recall` hook has been removed. Use the `turn-context` plugin instead (see #182).
 
-## OpenClaw Session Memory Indexing (2026.2.6+)
+## OpenClaw Memory-Slot Unification (`nova-mind-memory`, #430)
 
-OpenClaw 2026.2.6 includes native session memory indexing that complements the semantic recall system. This feature indexes session transcripts for semantic search, enabling recall of conversations across compactions.
+As of `nova-mind#430` (SE `#1509`), OpenClaw's `memory_search` and `memory_get` tools are no longer backed by `memory-core`'s separate SQLite file index. Instead, `agent-install.sh` installs **`nova-mind-memory`** (`memory/plugins/nova-mind-memory/`) as the `plugins.slots.memory` owner (with `dreaming.enabled: false` and `hooks.allowConversationAccess: true`), unifying tool-driven recall and session-transcript search onto the per-agent `<agent>_memory` PostgreSQL database:
 
-### Configuration
+| Surface | Plugin | Backend Tables & Scope |
+|---------|--------|------------------------|
+| Automatic per-turn recall | `turn-context` (`before_prompt_build`) | `proactive-recall.py` over `memory_embeddings` (`memory_type_priorities` weighted; group channels restricted to `entity_facts.visibility = 'public'`, `#168`) |
+| `memory_search` / `memory_get` (`corpus="memory"`) | `nova-mind-memory` (`plugins.slots.memory`) | Owner-private/operator: KNN-split `ivfflat` + GIN FTS over `memory_embeddings` + `nova_flush_notes`. Conversation audiences (F1): `entity_facts` with `visibility = 'public'` (plus opt-in `conversation.admitTrustedFacts`), `memory_get` denied on unmarked corpora |
+| `memory_search` / `memory_get` (`corpus="sessions"`) | `nova-mind-memory` + `memory-extract` (`#748`) | Bilateral `channel_transcripts` (`role='user'` + `role='assistant'`) joined to `channel_sessions` (agent-wide for owner/operator; own-session only for conversation audiences) |
 
-Add to `~/.openclaw/openclaw.json`:
-
-```json
-{
-  "agents": {
-    "defaults": {
-      "memorySearch": {
-        "experimental": {
-          "sessionMemory": true
-        },
-        "sources": ["memory", "sessions"]
-      }
-    }
-  }
-}
-```
-
-### What It Does
-
-- **Session JSONL indexing**: Transcripts in `~/.openclaw/agents/<id>/sessions/*.jsonl` are indexed with embeddings
-- **Unified search**: `memory_search` queries both `memory/*.md` AND session transcripts
-- **Background sync**: Delta-based updates (~100KB or ~50 messages triggers re-index)
-- **Cross-compaction recall**: Ask "what did we discuss last week?" and get results
-
-### How It Works
-
-```
-Session Transcript (JSONL)
-    ↓
-Delta threshold reached (~100KB / ~50 msgs)
-    ↓
-Background indexing (embeddings generated)
-    ↓
-Stored in per-agent SQLite index
-    ↓
-memory_search queries both memory + sessions
-```
-
-**Note:** In addition to OpenClaw's native JSONL indexing, the NOVA Memory pipeline also ingests JSONL transcripts into the database (`channel_sessions` / `channel_transcripts` tables) via `memory-catchup.sh`, where they serve as structured source references for extracted entity facts. See [memory-extraction-pipeline.md](memory-extraction-pipeline.md) for details.
-
-### Relationship to NOVA Memory
-
-This OpenClaw feature is **complementary** to the NOVA Memory database:
-
-| Feature | NOVA Memory DB | OpenClaw Session Index |
-|---------|---------------|----------------------|
-| Storage | PostgreSQL + pgvector (including `channel_sessions`/`channel_transcripts` for structured transcripts) | SQLite + embeddings |
-| Content | Curated facts, entities, events, structured transcripts | Raw session transcripts |
-| Extraction | Explicit (memory-extract hook, batch ingest via memory-catchup.sh) | Automatic (all turns) |
-| Query | `proactive-recall.py`, direct SQL | `memory_search` tool |
-
-**Best practice**: Use both. NOVA Memory for structured, curated knowledge. OpenClaw session indexing for conversational context and recall.
-
-### Enabling (NOVA Installation)
-
-Enabled 2026-02-08. Config applied via:
-
-```bash
-# Using gateway config.patch
-gateway config.patch '{
-  "agents": {
-    "defaults": {
-      "memorySearch": {
-        "experimental": { "sessionMemory": true },
-        "sources": ["memory", "sessions"]
-      }
-    }
-  }
-}'
-```
-
-Gateway restarts automatically after config patch.
+**Rollback:** Setting `plugins.slots.memory` back to `"memory-core"` in `openclaw.json` restores the legacy SQLite `memory-core` backend without uninstalling `nova-mind-memory` (`TC-430-074/075`). See [`../plugins/nova-mind-memory/README.md`](../plugins/nova-mind-memory/README.md) for full configuration and CLI (`openclaw memory status|search|index`) documentation.
 
 ---
 

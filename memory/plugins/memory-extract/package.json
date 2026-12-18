@@ -1,6 +1,6 @@
 {
   "name": "@nova/memory-extract",
-  "version": "1.0.0-726",
+  "version": "1.0.0-748",
   "description": "Memory extraction plugin: extracts entities, facts, opinions, and relationships from incoming messages and stores them in PostgreSQL",
   "type": "module",
   "openclaw": {

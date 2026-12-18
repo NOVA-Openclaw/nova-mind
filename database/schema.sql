@@ -1425,7 +1425,7 @@ CREATE TABLE IF NOT EXISTS extraction_failures (
     resolved_at timestamptz,
     CONSTRAINT extraction_failures_pkey PRIMARY KEY (id),
     CONSTRAINT extraction_failures_channel_transcript_id_fkey FOREIGN KEY (channel_transcript_id) REFERENCES channel_transcripts (id) ON DELETE SET NULL,
-    CONSTRAINT extraction_failures_failure_reason_check CHECK (failure_reason IS NULL OR (failure_reason::text IN ('nonzero_exit'::character varying, 'timeout'::character varying, 'spawn_error'::character varying, 'unreplayable'::character varying, 'json_parse_failure'::character varying))),
+    CONSTRAINT extraction_failures_failure_reason_check CHECK (failure_reason IS NULL OR (failure_reason::text IN ('nonzero_exit'::character varying, 'timeout'::character varying, 'spawn_error'::character varying, 'unreplayable'::character varying, 'json_parse_failure'::character varying, 'outbound_send_failed'::character varying))),
     CONSTRAINT extraction_failures_retry_count_nonnegative CHECK (retry_count >= 0),
     CONSTRAINT extraction_failures_status_check CHECK (status::text IN ('pending'::character varying, 'resolved'::character varying, 'retry_exhausted'::character varying, 'unreplayable'::character varying))
 );
@@ -2014,10 +2014,162 @@ CREATE TABLE IF NOT EXISTS memory_embeddings (
     confidence real DEFAULT 1.0,
     last_confirmed_at timestamptz DEFAULT now(),
     embedding vector(1024),
+    embedding_model text,
     CONSTRAINT memory_embeddings_pkey PRIMARY KEY (id)
 );
 
 COMMENT ON TABLE memory_embeddings IS 'Vector embeddings for semantic memory search. Used by proactive-recall.py.';
+
+COMMENT ON COLUMN memory_embeddings.embedding_model IS 'Embedding model that produced this vector (AC1: single model, no fallback). NULL = unattributed or foreign-dimension; the nova-mind-memory search skips such rows rather than blending models (issue #430, TC-430-035). Seeded by migration 090 (memory/plugins/nova-mind-memory/database/migrations) with a dimension-verified backfill.';
+
+--
+-- Name: nova_intents; Type: TABLE; Schema: -; Owner: -
+-- Standing-intent store for the nova-mind-memory plugin (issue #430,
+-- migration 091). Imported rows key on memory-core's source intent id.
+--
+
+CREATE TABLE IF NOT EXISTS nova_intents (
+    id TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT 'native',
+    description TEXT NOT NULL,
+    trigger_keywords TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'channel',
+    channel_scope TEXT,
+    sender_scope TEXT,
+    creator_sender TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'armed', 'fired', 'done', 'cancelled', 'expired')),
+    expires_at BIGINT NOT NULL,
+    max_fires INTEGER NOT NULL DEFAULT 3 CHECK (max_fires > 0),
+    fire_count INTEGER NOT NULL DEFAULT 0 CHECK (fire_count >= 0),
+    cooldown_seconds INTEGER NOT NULL DEFAULT 86400 CHECK (cooldown_seconds >= 0),
+    last_fired_at BIGINT,
+    created_at BIGINT NOT NULL,
+    source_session_id TEXT,
+    imported_at BIGINT
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_intents_lifecycle
+    ON nova_intents (status, expires_at, last_fired_at);
+
+CREATE INDEX IF NOT EXISTS idx_nova_intents_scope
+    ON nova_intents (status, channel_scope, sender_scope);
+
+COMMENT ON TABLE nova_intents IS 'Standing-intent store for the nova-mind-memory plugin (issue #430). Imported rows key on memory-core''s source intent id for idempotent every-boot import (TC-430-046); native rows use the nmm- prefix.';
+
+--
+-- Name: nova_maintenance_state; Type: TABLE; Schema: -; Owner: -
+-- Durable maintenance-scheduler state for the nova-mind-memory plugin
+-- (issue #430, migration 092).
+--
+
+CREATE TABLE IF NOT EXISTS nova_maintenance_state (
+    agent_id TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_cycle_at BIGINT,
+    last_cycle_result JSONB,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE nova_maintenance_state IS 'Durable maintenance-scheduler state for the nova-mind-memory plugin (issue #430, migration 092): last cycle time, per-pass markers/results (JSONB), and the enabled flag — one row per agent so /dreaming status survives gateway restarts.';
+
+--
+-- Name: nova_reflections; Type: TABLE; Schema: -; Owner: -
+-- Theme-reflection artifacts from the nova-mind-memory maintenance
+-- pass 3 (issue #430, migration 093).
+--
+
+CREATE TABLE IF NOT EXISTS nova_reflections (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    audience_scope TEXT NOT NULL DEFAULT 'agent-wide',
+    theme TEXT NOT NULL,
+    keywords JSONB NOT NULL DEFAULT '[]',
+    reflection TEXT NOT NULL,
+    source_fact_ids JSONB NOT NULL DEFAULT '[]',
+    recurrence_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    cycle_id TEXT,
+    CONSTRAINT idx_nova_reflections_agent_theme UNIQUE (agent_id, audience_scope, theme, cycle_id)
+);
+
+-- Migration 097 (SE #1509 F3, I)ruid ruling 2026-12-05): the reasoning-
+-- model REVIEW lifecycle on reflections.  review_status: 'pending' (LLM
+-- error/timeout/malformed — retried next cycle, never auto-accepted;
+-- bounded retries then 'rejected'), 'confirmed' (the model confirmed;
+-- the reflection text is its pattern statement — pre-F3 rows default
+-- 'confirmed'), 'rejected' (persisted with the rationale so the keyword
+-- detector's false-positive rate can be measured).  See
+-- database/migrations/097_reflection_review.sql.
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_status varchar(20) NOT NULL DEFAULT 'confirmed';
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_model text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_pattern text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_rationale text;
+ALTER TABLE nova_reflections ADD COLUMN IF NOT EXISTS review_attempts integer NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_nova_reflections_agent
+    ON nova_reflections (agent_id, created_at DESC);
+
+COMMENT ON TABLE nova_reflections IS 'Theme-reflection artifacts from the nova-mind-memory maintenance pass 3 (issue #430, migration 093). Deterministic v1: keyword co-occurrence clustering over entity_facts, scoped by agent and audience. The cycle_id unique constraint makes double-runs verified no-ops (TC-430-108).';
+
+--
+-- Name: nova_sweep_extraction_queue; Type: TABLE; Schema: -; Owner: -
+-- Dedicated queue for sweep-found missed inbound messages (issue #430,
+-- migration 094).
+--
+
+CREATE TABLE IF NOT EXISTS nova_sweep_extraction_queue (
+    id BIGSERIAL PRIMARY KEY,
+    channel_transcript_id BIGINT NOT NULL,
+    session_key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved', 'failed', 'unreplayable')),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_attempt_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_sweep_queue_pending
+    ON nova_sweep_extraction_queue (status, created_at);
+
+COMMENT ON TABLE nova_sweep_extraction_queue IS 'Dedicated queue for sweep-found missed inbound messages awaiting extraction (issue #430, migration 094). The pass-1 sweep enqueues here, NOT into extraction_failures (whose CHECK constraint forbids new reasons). The dead-letter replay drains this queue with the same extraction-replay semantics.';
+
+--
+-- Name: nova_flush_notes; Type: TABLE; Schema: -; Owner: -
+-- Pre-compaction flush notes (issue #430, migration 095, SE #1509 C10).
+--
+
+CREATE TABLE IF NOT EXISTS nova_flush_notes (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    session_key TEXT NOT NULL,
+    flush_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    embedding vector(1024),
+    embedding_model text,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_nova_flush_notes_flush_id UNIQUE (flush_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_agent
+    ON nova_flush_notes (agent_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_vector
+    ON nova_flush_notes USING ivfflat (embedding vector_cosine_ops);
+
+-- Migration 096 (SE #1509 C14): GIN full-text expression indexes for the
+-- hybrid search keyword half.  Built CONCURRENTLY in live deployments (see
+-- database/migrations/096_content_fts_gin.sql); declared here so fresh
+-- schema.sql builds and the fixture extractor see the same shape.  The
+-- to_tsvector('english', ...) expression MUST match buildHybridSql's
+-- keyword-limb expression verbatim for the planner to use the index.
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_content_fts
+    ON memory_embeddings USING gin (to_tsvector('english', content));
+
+CREATE INDEX IF NOT EXISTS idx_nova_flush_notes_content_fts
+    ON nova_flush_notes USING gin (to_tsvector('english', content));
+
+COMMENT ON TABLE nova_flush_notes IS 'Pre-compaction flush notes (issue #430, migration 095, SE #1509 C10). Written only by the memory_flush_save tool during a tools-arm flush run; deduped on the host-derived flush_id so retried flushes insert nothing; searchable through memory_search (memory corpus: owner-private/operator scopes).';
 
 --
 -- Name: idx_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -
@@ -2030,6 +2182,12 @@ CREATE INDEX IF NOT EXISTS idx_memory_embeddings_source ON memory_embeddings (so
 --
 
 CREATE INDEX IF NOT EXISTS idx_memory_embeddings_vector ON memory_embeddings USING ivfflat (embedding vector_cosine_ops);
+
+-- Partial index mirroring the nova-mind-memory search engine's eligibility
+-- filter (issue #430): only embedded rows attributed to a model are scanned.
+CREATE INDEX IF NOT EXISTS idx_memory_embeddings_model
+    ON memory_embeddings (embedding_model)
+    WHERE embedding IS NOT NULL;
 
 --
 -- Name: uq_memory_embeddings_source; Type: INDEX; Schema: -; Owner: -

@@ -37,6 +37,7 @@ if [ ! -f "$PG_ENV" ]; then
     echo -e "  ${RED}❌${NC} $PG_ENV not found"
     exit 1
 fi
+# shellcheck disable=SC1090  # PG_ENV path is runtime-resolved by design
 source "$PG_ENV"
 
 # Ensure postgres.json belongs to this peer: user must be $(whoami) and
@@ -45,7 +46,7 @@ _validate_pg_ownership() {
     local expected_user expected_db
     expected_user=$(whoami)
     # Canonical DB for this peer, ignoring any inherited PGDATABASE (#774).
-    expected_db=$(PGDATABASE= resolve_agent_db)
+    expected_db=$(PGDATABASE="" resolve_agent_db)
     if [ -n "${NOVA_MIND_ALLOW_FOREIGN_POSTGRES_JSON:-}" ]; then
         return 0
     fi
@@ -117,6 +118,7 @@ if _pg_config_complete; then
     # Reachability check — PGPASSWORD is now exported by load_pg_env
     if psql -c "SELECT 1" &>/dev/null; then
         echo -e "  ${GREEN}✅${NC} $PG_CONFIG exists and is complete"
+        # shellcheck disable=SC2034  # informational flag; read by humans in output
         PG_COMPLETE=true
     else
         echo -e "  ${YELLOW}⚠️  $PG_CONFIG exists but database '$PGDATABASE' is not reachable${NC}"
@@ -177,7 +179,7 @@ EOF
         DEFAULT_HOST="localhost"
         DEFAULT_PORT="5432"
         DEFAULT_USER="$(whoami)"
-        DEFAULT_DB="$(PGDATABASE= resolve_agent_db)"
+        DEFAULT_DB="$(PGDATABASE="" resolve_agent_db)"
 
         echo ""
         echo "  Enter PostgreSQL connection details (press Enter for defaults):"

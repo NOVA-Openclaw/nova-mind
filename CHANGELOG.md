@@ -1,5 +1,1143 @@
 # Changelog
 
+### nova-mind-memory: R4-1 — c8b unit hermeticity + `stop()` teardown-always-finally (nova-mind#860, nova-mind#430)
+
+- **c8b unit hermeticity (`10e9e0f`):** Fixed the `c8b` `register()`/`before_agent_reply` test that ran without `vi.mock('pg')`, opening real `pg.Pool` connections to `nova_memory` and spawning `extract_memories.py` once D5 enabled ESM `child_process.spawn`. `c8b` now uses `vi.mock('pg')` `FakePool` with an in-test module-graph proof, scratch overrides for `NMM_SESSION_STORE_PATH_OVERRIDE` / `NMM_INTENTS_STORE_PATH_OVERRIDE`, and `/bin/false` extractor overrides. Verified across all 34 test files with live `pg_stat_activity` sampling showing zero suite-caused `nova_memory` connections.
+- **`stop()` teardown resilience (`src/index.ts`):** Wrapped `await schedulerHandle.stop()` / legacy `cancel()` inside `try { ... } finally { schedulerHandle = undefined; await registry.closeAll(); }` so connection pools always close even when scheduler teardown rejects.
+
+### Batch S1 & S2: OpenClaw v2026.12.13 live staging fixes across nova-mind-memory, memory-extract & installer (nova-mind#860, closes nova-mind#841)
+
+Fixes all 13 defects surfaced during Workflow 34 live OpenClaw v2026.12.13 staging verification on `nova-staging`:
+
+- **D1 — Retired `agents.defaults.heartbeat` installer writes removed (`agent-install.sh`, closes `nova-mind#841`, TC-430-INST-002):** Removed the `.agents.defaults.heartbeat` config injection block (retired in OpenClaw 2026.11.5 under `#824`/`#1538` when heartbeats moved to automations; rejected at boot on OpenClaw 2026.12.13 with `status=78/CONFIG: Unrecognized key: heartbeat`). Replaced with a read-only warning when an existing `openclaw.json` still carries the stale key. Also resolved 4 pre-existing `shellcheck` warnings in `shell-install.sh`.
+- **D2 — Plugin retirement shutdown (`nova-mind-memory/src/index.ts`, TC-430-124/125):** `stop()` awaits `schedulerHandle.stop()` (the OpenClaw 2026.12.13 SDK scope handle, keeping `cancel?.()` as a legacy mock fallback) and `registry.closeAll()`, eliminating 90s `TimeoutStopSec` shutdown hangs.
+- **D3 — Non-bundled hook access seed (`agent-install.sh`, `config.example.json`, `README.md`):** `_nova_mind_memory_config_edit` seeds `plugins.entries["nova-mind-memory"].hooks.allowConversationAccess = true` (preserving explicit operator values) so OpenClaw 2026.12.13 admits `before_prompt_build` and `before_agent_reply` for the non-bundled plugin.
+- **D4 — `CronService.add` & owner-required handling (`src/maintenance.ts`, TC-430-049/050):** `reconcileMaintenanceCron` calls `cron.add(desired)` (the real `CronService` method, not `create`) and treats `AGENT_SELECTION_REQUIRED` as a clean owner-required outcome.
+- **D5 — ESM `child_process.spawn` in Pass 1 replay (`src/sweep.ts`, TC-430-051/052):** Replaced in-function CJS `require("node:child_process")` (which threw `require is not defined` under `"type": "module"`) with a top-level ESM `spawn` import.
+- **D6 — Canonical SQLite store path & `OPENCLAW_STATE_DIR` parity (`src/intents.ts`, `src/sweep.ts`, TC-430-046):** Dropped the bogus `state/` segment from `resolveMemoryCoreStorePath` so both intent import and Pass 1 sweep resolve `<stateDir>/agents/<agentId>/agent/openclaw-agent.sqlite` identically.
+- **D7 — Outbound dead-letter CHECK & `unreplayable` status (`memory-extract/src/extraction.ts`, `database/schema.sql`, migration `098`, TC-430-068):** Widened `extraction_failures_failure_reason_check` with `'outbound_send_failed'` (migration `098_extraction_failures_outbound_send_failed.sql`) and set `status = 'unreplayable'` on failed outbound sends so outbound assistant replies are never replayed into the inbound Python extractor (`#748` item 3).
+- **D8 — Validated staged config commit (`agent-install.sh`, TC-430-INST-003):** Added `_commit_staged_config` (mode-`0600` backup, atomic `mv`, `OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate`, restore on failure, immediate backup deletion on pass) and called it across all three `_wire_memory_extract_secretref` return paths so fresh hosts without `op_openrouter` no longer drop the `memory-extract` plugin registration; conditionally appends `"memory-extract"` to `plugins.allow` when already an array.
+- **D9 — `flush_note:<flush_id>` round-trip in `memory_get` (`src/get.ts`, TC-430-062/096):** `memory_get` parses and renders `flush_note:<flush_id>` from `nova_flush_notes` under `owner-private`/`operator` scope (denied with `not_found` to conversation audiences), completing `memory_search` → `memory_get` round-trips for pre-compaction flush notes.
+- **D10 — Retry-safe post-dedupe `channel_sessions.message_count` (`memory-extract/src/extraction.ts`, TC-430-070/071):** Moved `message_count + 1` out of the `channel_sessions` upsert (which starts fresh sessions at `0`) into a gated `UPDATE` executed **only** when `INSERT INTO channel_transcripts ... ON CONFLICT DO NOTHING RETURNING id` inserts a new row, preventing retried deliveries from inflating counts on both inbound and outbound paths.
+- **D11 — Confirmed `review_pattern` wording in Pass 4 lessons (`src/passes.ts`, TC-430-055):** `runPromotePass` prefers F3's confirmed reasoning-model statement (`review_pattern || reflection || lessonTextForTheme`) when `maintenance.promoteLessons` is enabled.
+- **D12 — `/dreaming` target agent resolution & post-toggle status (`src/index.ts`, TC-430-057/058):** Resolves `ctx.agentId ?? first agentDatabases key ?? OS user ?? "main"` and formats status after applying `on`/`off` toggles.
+- **D13a & D13b — CLI stdout/pool teardown, default `agentDatabases` seed & standalone pre-migration `010` (`src/cli.ts`, `agent-install.sh`, `database/pre-migrations/010-ensure-bootstrap-priority-rank.sql`, TC-430-017/018):** `openclaw memory status|search|index` writes to `process.stdout` (supporting `--json | jq`) and runs `registry.closeAll()` in `finally`; `_nova_mind_memory_config_edit` seeds `config.agentDatabases[$AGENT_NAME]` and validates with `OPENCLAW_CONFIG_PATH`; pre-migration `010` idempotently adds `priority_rank` on regular (`relkind = 'r'`) bootstrap tables in standalone non-FDW staging DBs before `pgschema` builds Focus v3 unique indexes (refusing `shared_memory`, where migration `069` owns the column).
+
+### nova-mind-memory: H1 — installer wiring, `verify_config` & BATS suite (nova-mind#430)
+
+- **`_install_nova_mind_memory_plugin` (`agent-install.sh`, `33d7d55`):** Builds TypeScript in `memory/plugins/nova-mind-memory`, deploys clean `dist/` + runtime-only dependencies to `~/.openclaw/extensions/nova-mind-memory`, runs plugin migrations in autocommit `psql -f` mode, updates `openclaw.json` via `_nova_mind_memory_config_edit` with canary/rollback-safe `plugins.slots.memory` precedence (`NOVA_MIND_MEMORY_SLOT` override → preserve existing non-empty slot → default `"nova-mind-memory"` on fresh installs) and conditional `plugins.allow` append, and checks artifacts/config/active-slot in `verify_config()`.
+- **Installer BATS coverage (`tests/install/test_nova_mind_memory_install_430.bats`):** Hermetic runtime-only build verification, fresh vs rollback/prod slot precedence, `NOVA_MIND_MEMORY_SLOT` override, and live throwaway-DB autocommit migration idempotency.
+
+### nova-mind-memory: OpenClaw 2026.12.13 harness sync & Zero-Anthropic schema purge (#1043989, nova-mind#430)
+
+- **Zero-Anthropic policy (`9e5119f`, `#1043989`):** Replaced the `anthropic/*` example model slug in `openclaw.plugin.json`'s `reflection.reviewModel` description with `'google/gemini-4-carbon'` following the 2026-12-13 ecosystem-wide Anthropic removal.
+- **OpenClaw 2026.12.13 `tool-surface-plan.ts` sync (`4334b80`):** Updated `TC-430-021` to support both 2026.12.13's `directToolNames.push("web_fetch", "memory_search", "memory_get")` and pre-12.13 literal array shapes; documented upstream `nova-openclaw#281` (`agentprofiles` ESM-only exports under `tsx` in `memory-core` source child boots).
+
+### nova-mind-memory: F1, F3, G1 & G2 — conversation-audience public facts & reviewed theme reflections (nova-mind#430)
+
+- **F1 — Privacy-filtered `PUBLIC` facts for conversation audiences (`6c23c11`, I)ruid ruling 2026-12-05):** Closed an unscoped `searchMemory` conversation leak and implemented fail-closed conversation fact search across both `memory_search` and `providerRuntime`: conversation audiences read `entity_facts` with `visibility = 'public'` (keyword-ranked, zero Ollama calls) plus own-session `channel_transcripts`. `visibility = 'trusted'` is excluded by default behind `conversation.admitTrustedFacts` (default `false`); `'private'` (even with `privacy_scope`), `NULL` visibility, and unmarked `memory_embeddings`/`nova_flush_notes` remain excluded.
+- **F3 — Keyword candidate detector + reasoning-model strict-JSON review (`61d1a9c`, `31b98b3`, migration `097`, I)ruid ruling 2026-12-05):** Pass 3 keyword co-occurrence clusters now emit candidates reviewed via `api.runtime.llm.complete()` (`reflection.reviewModel` defaulting to agent primary model, `reviewCapPerCycle` default `5`; zero candidates = zero LLM calls). Migration `097_reflection_review.sql` adds `review_status` (`pending` | `confirmed` | `rejected`), `review_model`, `review_pattern`, `review_rationale`, and `review_attempts` (bounded at 3 retries before `rejected`, never auto-accepted).
+- **G1 & G2 — Confirmed-only promotion live proof & `reflectionStall` health detail (`9e02858`, `b592eae`):** Live throwaway-DB test proving Pass 4 promotes **only** `review_status = 'confirmed'` reflections; when `api.runtime.llm` is absent, `health()` surfaces `details.agents.<id>.reflectionStall` as an auto-clearing non-fatal detail without degrading core search status.
+
+### nova-mind-memory: QA Step-6 loop-backs D1–D9 & E1–E2 (nova-mind#430)
+
+- **D1 & E1 — IVFFlat empty-table canary (`587c2a5`, `a791014`, TC-430-137):** One-time read-only per-process/per-DB rolled-back probe at pool open (`NMM_IVFFLAT_CANARY=off` opt-out) detecting degenerate centroids on IVFFlat indexes built over empty tables, marking `health()` `degraded` with `REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector` remediation, fixing all-degraded aggregate `health()` reporting (`degraded` rather than `unavailable`), and proving exact single-probe caching.
+- **D2, D3, D7 & E2 — Regression guards & hermetic unit mocks (`ba94f16`, `012410e`, `b3b1194`, `1742529`):** Synchronous `resolveFlushPlan()` non-Promise guard; `registerCli` `{ commands: ["memory"] }` metadata guard; byte-identical SHA-256 `memory_get` full-field rendering parity; hermetic `vi.mock('pg')` replacement in `c11a`.
+- **D9 (QA step 6) — `memory-extract` signal-listener registry (`0df9021`):** Process-global `__nmeLifecycleHandlers` registry removes `SIGTERM`/`SIGINT`/`beforeExit` listeners across module reloads and `stopLifecycleTimers()`, eliminating `MaxListenersExceededWarning`.
+- **D4–D6 & D8 (QA step 6) — Test/CI documentation alignment (`fe09278`, `06f2093`, `4745801`, `e463120`):** Documented `TC-430-089/090` capability-surface substitution (`nova-mind#851`), updated `ci/run-latency-gates.sh` post-C14 green benchmarks, and clarified `TC-430-114` `ENV -> postgres.json -> defaults` resolution.
+
+### nova-mind-memory: C13a, C13b & C14 — dual-host CI, production-scale latency gates & KNN-split hybrid search (nova-mind#430)
+
+- **C13a & PID-liveness passfile sweep (`94ef951`, `88378f6`, TC-430-091):** Added `ci/run-dual-host.sh` running `tsc`, unit/live suites, and both host-worktree harnesses under `MemoryMax=2G`, plus PID-tagged mode-`0600` passfiles (`.pgpass.<pid>.<token>`) with dead-PID / `>15m`-mtime pre-sweeps and guaranteed signal-trap cleanup.
+- **C13b & C14 — Production-scale latency gates & KNN-split `ivfflat` + GIN FTS (`ecbee59`, `c274cf9`, migration `096`, TC-430-119..123):** Added `ci/run-latency-gates.sh` against production row counts (119,845 `memory_embeddings`, 22,044 `entity_facts`, 45,770 `channel_transcripts`). Replaced full-table hybrid scans with index-assisted KNN vector limbs (`ORDER BY embedding <=> $2 LIMIT $4`, `ivfflat.probes = 10`) + GIN full-text keyword limbs (`096_content_fts_gin.sql`, built `CONCURRENTLY`) merged in JS (`mergeHybridLimbs`), reducing `TC-430-119` search p95 from **1,330 ms to 178 ms** (p50 131 ms; `TC-430-120` `memory_get` p95 1 ms; `TC-430-122` 3-agent concurrent p95 191–231 ms) with all five gates passing and 10/10 clustered `recall@10`.
+
+### nova-mind-memory: C12b-2 — in-worker parity, CLI reason codes, live fs-watch & load-shape proofs (nova-mind#430)
+
+- **Lockfile hygiene (`66e49ce`):** Standardized on `package-lock.json` (`npm ci`) with `pnpm-workspace.yaml` `allowBuilds`/`onlyBuiltDependencies` for `pnpm >= 11`.
+- **In-worker `memory-core` parity (`8c0a483`):** Un-skipped `TC-430-076b/089/090` via `memoryCoreRuntimeSearch()` in-worker capability-surface execution.
+- **Secret-safe CLI error codes (`de2b874`):** Added `classifyCliError()` so `openclaw memory status|index` emit stable reason codes (`db_unreachable`, `db_auth_failed`, etc.) rather than raw `pg` driver error text containing host/port or usernames.
+- **Live extractor parity, `fs.watch`, load-shape & TCP collision tests (`e0f870b`..`9abd12f`):** Matched `resolveExtractorCommand()` to `memory-extract`'s venv/config Python resolution (`ca1d551`); validated `stopReason='stop'` outbound sweep filter against 663 archived messages (291/291 delivered turns preserved, `e9d31c1`) and `session_nodes` archive-on-rotation join invariant (`bd4edc5`); proved zero on-disk markdown writes via live `fs.watch` across 4 maintenance cycles (`TC-430-056`, `593eb2d`); proved concurrent maintenance holds ingestion p95 at 3 ms vs 3 ms baseline (`TC-430-112`, `5d11b72`); and added `NMM_TEST_TCP_DSN`-gated Unix-socket vs TCP physical-DB collision coverage (`TC-430-086`, `9abd12f`).
+
+### nova-mind-memory: C12b-1 (post-restart) — harness infra + lifecycle 3/3 + rollback 3/4 legs (nova-mind#430)
+
+Restart recovery: the 10:00Z gateway restart killed the C12b run
+mid-work; the uncommitted state was salvaged and continued from.
+
+- Harness infra (f462650): the host's hermetic test env strips
+  credential env vars and redirects HOME — the runner now bridges the
+  postgres.json password via a mode-0600 passfile under se-runs
+  (trap-deleted); applyRealDdl threads psql passwords deterministically;
+  the runner passes file filters through to vitest.
+- Lifecycle TC-430-124/126/127 (297a2c3): 3/3 on host-1110 —
+  graceful-closeAll releases every connection (pg_stat_activity
+  before/after), an ungraceful SIGKILL of a child holding the advisory
+  lock leaves nothing behind (backend reaped; session-scoped lock dies
+  with it — pg_locks bigint split classid/objid/objsubid verified live),
+  and a 10-cycle boot/close soak holds the same baseline after every
+  cycle.
+- Rollback TC-430-074..078 (9d425d5): 074/075 (config-only slot flip
+  restores memory-core's own tools + prompt builder, same package
+  rootDir, no reinstall), 077 (flip-flop re-suppression), 078
+  (dreaming:true alone is NOT a rollback — sidecar attaches, our tools
+  keep resolving) all GREEN through the real loader.  Boots run in
+  disposable CHILD processes (memory-core's registration leaves open
+  handles; in-worker boots hang worker teardown).  BLOCKED: the
+  tool-execution halves of 076(b)/089/090 — the loader's inspected tool
+  factory returns null outside an admitted host run context; fix needs
+  the host's admission machinery or a capability-surface rescoping
+  ruling.
+
+### nova-mind-memory: C12a — real-loader host harness & registrar contract fixes (nova-mind#430)
+
+- **Real-registrar contract fixes (`8e82b77`, `42064c8`, `479f6f9`, `1b5f1d0`):** Declared `contracts.tools` (`memory_search`, `memory_get`, `intent`, `memory_flush_save`) in `openclaw.plugin.json`; passed explicit `{ commands: ["memory"] }` metadata to `api.registerCli`; added `requiredScopes: ["operator.write"]` on `/dreaming` so non-bundled command handlers receive `ctx.senderIsOwner`; and made `providerFlushPlanResolver` synchronous to match `memory-state.ts`'s non-awaited `source.resolve()` call.
+- **Portable host harness (`harness/run-host-harness.sh`, `harness/vitest.host.config.ts`, `7953037`..`5bffe61`):** Isolated `mkdtemp` state, zero channels/credentials, `activate: false`, `systemd-run --user --scope -p MemoryMax=2G`, verifying real loader boot, 8-key capability merge, `memory-core` sidecar exclusion (`dreaming.enabled: false`), slot-off disablement, doctor health findings (`TC-430-019`), flush-plan carry-through, active-memory recall detection (`TC-430-007/008`), status reactions (`TC-430-011`), and native provider detection (`TC-430-021`) across pinned OpenClaw host worktrees.
+
+### nova-mind-memory: C11a — CLI `openclaw memory status|search|index` (nova-mind#430)
+
+api.registerCli wiring (register → registrar(ctx) with the host's
+Commander program; routing per src/cli/command-catalog.ts:661-679 — the
+`["memory"]` path carries pluginRegistry scope memory, so the SLOT
+OWNER serves it; registrar ctx per
+plugin-registration.types.ts:142-156):
+- status: per-agent DB health + counts (parity with memory-core
+  cli-status.runtime.ts:182-191's provider labelling; `--agent`,
+  `--json`; bounded by CLI_AGENT_CAP).
+- search: positional query or --query, --agent, --max-results (capped),
+  --json; hit lines mirror cli-search-output.ts:46-47
+  (`score path:startLine-endLine` + muted snippet); missing query throws
+  memory-core cli.ts:197's message shape.
+- index (DB-backed semantics, stated): re-embeds PENDING nova_flush_notes
+  rows (NULL embedding from an embedding outage) in a bounded batch —
+  tsvector + ivfflat are live Postgres indices; clean report when none
+  pending; embedding outage reported cleanly.
+- NO secrets in ANY output incl. error paths: no DSN/host/password, and
+  per the C3 convention no database NAMES either — agents by id, counts
+  by number.  Intent list output aligned with memory-core's StandingIntent
+  (standing-intents-model.ts:11-27): channelScope/senderScope/
+  creatorSender/sourceSessionId added (triggerEmbedding always null — 091
+  has no embedding column); `origin` stays our extension.
+
+TCs: 017/018 (unit: wiring + output discipline; live on real DDL:
+plugin identity + per-agent health, pgvector-sourced search with
+<type>:<id> paths, never file paths).
+
+### nova-mind-memory: C11b — promptBuilder fidelity + /learn regression (nova-mind#430)
+
+TC-430-128/129/130: the "## Memory Recall" section (capability.ts
+buildPromptSection; host consumer memory-state.ts:271-289
+buildSynchronousMemoryPromptSection) is conditioned on availableTools —
+present with memory_search/memory_get, early-exit [] without them
+(memory-core's buildMemoryPromptSection parity); guidance names exactly
+our two tools (no memory_recall/memory_store/memory_forget), genuinely
+parameterized (toggling a tool changes the text); ZERO memory-core
+file phrasing (no MEMORY.md/USER.md/"Markdown files"/"under memory/"),
+and memory_get guidance describes OUR path-based addressing
+(<source_type>:<id>, TC-430-095), not a markdown line-range excerpt.
+
+TC-430-131 (Q8 ruling): register() registers NO LearnContribution —
+/learn medium=memory degrades to the host's generic remedy text
+(registry-contribution-types.ts:346 LearnMedium, :369-412
+LearnContribution), never an error.
+
+### nova-mind-memory: C10a — the pre-compaction flush, tools arm (nova-mind#430)
+
+The C2 null stub is replaced by the real MemoryFlushToolsPlan
+(src/plugins/registry-contribution-types.ts:207-218):
+prompt + systemPrompt + persistenceToolNames [memory_flush_save] +
+lookupToolNames [memory_search, memory_get]; timing omitted (the host
+fills it, memory-flush-plan.ts:96-102) and relativePath absent by
+contract (:213) — memory-core's file flush is structurally impossible
+from our plan, and with memory-core unloaded
+(config.example.json: slots.memory = nova-mind-memory, entries without
+memory-core) ours is the honoured plan (memory-flush-plan.ts:83-86).
+
+- Storage: NEW table nova_flush_notes (migration 095, declared in
+  schema.sql, additive only) — memory_embeddings has no session lineage
+  and no usable unique constraint (a retrofitted UNIQUE risks colliding
+  with existing rows: not additive in spirit).  flush_id UNIQUE is the
+  retry dedupe (the host derives it per sourceSessionId +
+  lifecycleRevision + compactionCount,
+  agent-tools.memory-flush.types.ts:2-8).
+- Search: buildHybridSql UNION ALLs nova_flush_notes into the memory
+  corpus (both halves computed per row, TC-430-040/041's nuance kept),
+  included ONLY when the table exists (to_regclass probe —
+  pre-migration DBs keep the legacy query).  Embedded via the
+  snowflake-arctic-embed2 client; a flush-time embedding outage
+  degrades to keyword-only (NULL embedding), stated, never a blocked
+  flush.
+- Audience: the write carries agent_id + session_key of the compacting
+  session (per-agent DB isolation on top); reads serve flush notes
+  through the memory corpus (owner-private/operator scopes, the C4/C5
+  rule).
+- Failure: persistFlushNote never throws — DB unreachable resolves to a
+  clean unavailable result the tool surfaces as an error result; the
+  single-row INSERT is atomic (no partial rows on rollback).
+- Tool: memory_flush_save registered via the host factory ctx; reads
+  ctx.memoryFlush.flushId (tool-types.ts:138); params bounded
+  (notes maxLength 60000, additionalProperties:false); outside a flush
+  run it refuses with zero writes.
+
+TCs: 020/060 (plan + slot ownership), 061 (flushId dedupe, live retried
+flush = 1 row), 062 (searchable via memory_search, embedded AND
+keyword-only live), 063 (guard simulation + deployed-config proof), 064
+(clean failure, unit + live).  Disclosed assertion edits: c2
+TC-430-004 (null -> tools plan), c9b-live TC-430-106 negative (3 -> 4
+registered surfaces, flush tool driven and refused without flush ctx).
+
+### nova-mind-memory: C9c — pass 5 intent sweep / terminalization (memory-core semantics, nova-mind#430)
+
+The maintenance cycle is FIVE passes: sweep, dedupe, reflect, promote,
+intents. `runIntentSweepPass` (src/intent-sweep.ts) applies memory-core's
+lifecycle semantics against the per-agent `nova_intents` store
+(migration 091), cited from
+extensions/memory-core/src/standing-intents-kernel.ts:
+
+- EXPIRE (kernel:66-72): `status IN ('pending','armed','fired') AND
+  expires_at <= now` -> `expired`, bounded batch.
+- RE-ARM (kernel:74-102): `fired` + `expires_at > now` +
+  `fire_count < max_fires` + cooldown elapsed
+  (`last_fired_at + cooldown_seconds*1000 <= now`, kernel:100-101,
+  arithmetic in JS) -> `armed`.
+- The sweep NEVER fires (kernel:294-320 owns fire_count+1,
+  last_fired_at, and the `done` transition at kernel:305-310), never
+  touches done/cancelled/expired (terminal), and is idempotent —
+  expired is terminal, re-armed rows leave the fired pool.
+- The list afterwards matches kernel:143-160: lifecycle settles, then
+  statuses read back; the active window (intents.ts:477
+  `status IN ('pending','armed','fired')`) drops expired intents.
+
+Placement: LAST, after promote — the lifecycle janitor is cheap,
+self-contained and independent of passes 2-4's outputs; closing the
+cycle with it means the log line reflects the settled lifecycle state.
+The four-pass order assertions (c8a/c8c-live TC-430-050/051) re-pinned to
+five passes (disclosed).
+
+Tests: c9c unit (3) — expire/re-arm/terminal matrix against the fake
+store, second-run idempotency, batch bounding; c9c live (3) — real 091
+DDL via psql on a throwaway DB with the deterministic injected clock,
+the post-sweep list + active window, and the five-pass cycle order with
+the real intents body.
+
+### nova-mind-memory: pass-4 contradiction neutrality — confidence never changes; contradicted facts stay byte-identical (review adjustment 2, nova-mind#430)
+
+The fact-judgement directive: both sides of a contradiction persist and
+"both degrade equally; no mechanism to artificially suppress one side".
+Pass 4 previously bumped confidence (+0.05) and durability on recurring
+facts — tilting testimony toward whichever side happened to recur.
+
+- Rule 1: pass 4 NEVER changes confidence — on entity_facts (SET list is
+  now durability CASE + last_confirmed_at only) and on lessons merges
+  (weight = reinforced_at only).
+- Rule 2: durability/last_confirmed_at promotions apply ONLY to facts
+  with NO contradicting sibling (same entity + key, different value,
+  pass 2's strict JS normalization).  A fact WITH a contradicting
+  sibling is left byte-identical, and so is the sibling — both ids go
+  into the neutral set before any UPDATE.
+- Detail line now reports `neutral N contradicted`.
+- Live test: blue recurs, green is its sibling — both rows byte-identical
+  across every metadata column after a promote run; a clean recurring
+  fact still promotes (durability -> long_term, last_confirmed_at), with
+  confidence unchanged at the seeded value.
+
+### nova-mind-memory: pass-4 lesson creation is OPT-IN — maintenance.promoteLessons, default false (review adjustment 1, nova-mind#430)
+
+Pass 3 is a deterministic keyword-co-occurrence v1; its themes
+auto-creating lessons rows was exactly the "lessons filed too fast and
+too many" failure I)ruid ruled against (2026-11-12: merge, weight by
+count, fewer and better). Lesson creation/merging now sits behind
+`maintenance.promoteLessons` (default false) — with the flag off, pass 4
+touches the lessons table not at all, not even a read; fact METADATA
+promotion (durability, last_confirmed_at — never confidence, never
+content) runs regardless. Config schema (openclaw.plugin.json),
+config.example.json, README keys table and the config normalizer in the
+same commit. Tests cover both flag states (unit: default emits zero
+lessons SQL incl. the fetch; live: flag-off run leaves count AND
+reinforced state byte-identical).
+
+### nova-mind-memory: SQLite fixtures build from the host's canonical schema (C8 re-verify follow-up, nova-mind#430)
+
+Every remaining hand-written SQLite DDL block in the suites is replaced by
+programmatic extraction from the HOST's canonical
+`src/state/openclaw-agent-schema.sql` (resolved through
+`OPENCLAW_HOST_SRC_OVERRIDE`, the TC-430-012 pattern, so the 12.2 CI leg
+uses the mirror's copy):
+
+- `helpers/real-ddl.ts`: `splitSqliteStatements` (comment/quote/trigger
+  BEGIN..END aware) + `extractSqliteDdl` (tables, indexes ON them,
+  triggers ON them, and the `<table>_fts` virtual table + its sync
+  triggers; loud failure on a missing host tree or object).
+- c8b + c8c-live: `transcript_events`/`session_nodes` fixtures build
+  from the canonical statements; `session_windows` + `conversations`
+  ride along as the FK closure — node:sqlite enforces `foreign_keys` by
+  default, so parents are inserted before the transcripts that reference
+  them; `created_at` is epoch millis (canonical INTEGER; sweep.ts:97
+  compares a millis window).
+- c7a (3 sites) + c7b-live: `standing_intents` fixtures exec the
+  canonical slice (table + lifecycle/scope indexes + fts5 virtual table +
+  insert/delete/update sync triggers — inserts stay fts-synced);
+  readOnly/locked-store probes insert with the column lists the real
+  NOT NULLs demand.
+- c9a-live: the `entities` FK stub was already replaced by the real
+  database/schema.sql statements in the C9b fixture conversion
+  (5c1ee6b) — verified, no stub remains.
+- README: test-fixture section documents both extraction sources and
+  why database/schema.sql cannot be applied whole (the
+  shared_bootstrap_context views, nova-mind#834/#608) — recorded for C12.
+
+### nova-mind-memory: C9b — pass 4 (promotion) + the fact-judgement boundary (nova-mind#430, SE #1509)
+
+#### Pass 2 normalization re-check (review directive)
+- The lowercase fold is REMOVED from `normalizeFactValue`: case-only
+  pairs like 'US'/'us' or 'May'/'may' could wrongly merge (acronym vs
+  pronoun, month vs modal — a semantic distinction no deterministic
+  rule can make, and the boundary must never be).  Whitespace collapse
+  and trailing-punctuation strip stay (provably content-free).  Safe
+  direction: the merge set only shrinks; a skipped merge leaves a
+  redundant row (nightly re-run catches it), a wrong merge destroys
+  testimony.  Disclosed assertion updates in the c9a unit + live suites.
+
+#### Pass 3 (TC-430-108 reflection dedupe)
+- `REFLECT_DEDUPE_WINDOW_HOURS = 24`: a theme already reflected for the
+  agent inside the window is skipped, so back-to-back full cycles
+  stack no duplicate reflections (cycle_id uniqueness alone only
+  covered same-cycle re-runs).
+
+#### Pass 4 — promotion (TC-430-055/106/107/108)
+- `runPromotePass`: corpus = recent reflections with
+  `recurrence_count >= PROMOTION_MIN_RECURRENCE` (2 — the same bar pass 3
+  already requires; enforced in SQL AND in code, defense in depth).
+- MAY (107a): metadata-only promotion on EXISTING source facts —
+  durability -> 'long_term' (never downgrading 'permanent'), confidence
+  +0.05 bounded <= 1.0 (chk_confidence), last_confirmed_at = now().
+  extraction_count untouched (it counts real extraction events).
+- MAY (107b): create one `lessons` row per qualifying theme (the ONLY
+  content creation in pass 4) — deterministic text, keywords context,
+  source='nova-mind-memory', recurrence-scaled confidence.
+- NEVER (106/107c/d/e): no INSERT INTO entity_facts anywhere in pass 4;
+  SET list is exactly durability/confidence/last_confirmed_at — never
+  value/key/visibility/privacy_scope.  Unit tests assert the negative
+  over every emitted SQL text; the live TC-106 drives every registered
+  tool surface (memory_search, memory_get, intent create/list) and
+  proves the key/value snapshot byte-identical, with the intent tool's
+  adjacent write landing in nova_intents (the distinguishing clause).
+- TC-430-108: lessons dedupe by normalized text (fetch-and-compare) —
+  merge by weight (reinforced_at + bounded confidence) instead of
+  near-duplicate inserts; second back-to-back full cycle verified:
+  zero new lessons, zero fact-value changes, zero new reflections.
+
+### nova-mind-memory: C8 fix loop — sweep dead-letter constraint (HIGH) + /dreaming wiring (LOW) (nova-mind#430, SE #1509)
+
+Independent verification of 700712f returned FAIL; two fixes, one named
+commit each.
+
+#### Fix 1 (HIGH): sweep enqueue violated extraction_failures CHECK
+- The sweep's dead-letter insert used failure_reason='sweep-enqueued',
+  which the extraction_failures_failure_reason_check CHECK constraint
+  (database/schema.sql:1419) forbids — every true-miss enqueue would
+  fail in production.  Chosen option (a): a dedicated additive queue
+  table nova_sweep_extraction_queue (migration 094, declared in
+  database/schema.sql); the pass-1 replay drains it with the same
+  extraction-replay semantics; extraction_failures untouched, no CHECK
+  redefinition, no DROPs (additive-only ruling 2026-08-17).
+- Test-gap fix (dc8d81d lesson, third time): the c8c live fixture now
+  builds extraction_failures from the REAL database/schema.sql DDL
+  slice and applies migration 094 via psql; a new live assertion
+  proves the old 'sweep-enqueued' insert REJECTS against the real
+  constraint, so a hand-written fixture DDL can never hide it again.
+- Single-flight dependency documented in sweep.ts: the within-loop
+  dedupe is not transaction-isolated; the advisory lock is the guard
+  (flint finding, information-only).
+
+#### Fix 2 (LOW): /dreaming was never actually registered
+- register() now calls api.registerCommand for /dreaming
+  (status|on|off, owner-gated toggles, durable-state persist
+  best-effort).  New register-level test drives the REAL register()
+  and invokes the captured command handler end-to-end (status → off →
+  non-owner rejection → on).
+
+### nova-mind-memory: maintenance passes 2-3 — dedupe/consolidate + theme reflection (nova-mind#430, SE #1509 C9a)
+
+C9 split at the announced seam: C9a = passes 2-3 + citation fix; C9b =
+pass 4 + fact-judgement boundary; C9c = intent sweep/terminalization.
+
+#### Citation drift fix (own commit d3be57a)
+- StandingIntentSchema citations corrected: index.ts:36-73 →
+  index.ts:86-109 (verified: the const is at line 86).
+
+#### Pass 2 (dedupe/consolidate) — TC-430-053/103/104
+- `runDedupePass` in `src/passes.ts`: finds same-entity/same-key
+  entity_facts pairs, then merges ONLY value-equivalent duplicates
+  through the `merge_facts()` primitive (migration 072: sums
+  extraction_count, MAX confidence, merges entity_fact_sources rows —
+  every source pointer preserved).  Contradicting facts are NEVER merged
+  or deleted (I)ruid's directive: "facts are testimony" — TC-430-103).
+- The near-identical boundary (TC-430-104) is deterministic:
+  `normalizeFactValue` strips trailing punctuation, collapses
+  whitespace, lowercases — exact match after normalization, never
+  fuzzy.  "works at Acme Corp" vs "Works at Acme Corp." merge;
+  "works at Acme Corp" vs "used to work at Acme Corp" do NOT.
+- WHY strict, not fuzzy: a fuzzy boundary is nondeterministic and the
+  directive requires contradictions to BOTH persist.  A strict
+  normalization is the only boundary that can never merge a
+  contradiction.
+- Bounded batches (MAINTENANCE_BATCH_LIMIT); reuses the C8
+  single-flight and statement_timeout.
+
+#### Pass 3 (theme reflection) — TC-430-054
+- `runReflectPass` in `src/passes.ts`: deterministic v1 — keyword
+  co-occurrence clustering over recent entity_facts (7d window).
+  Produces reflection artifacts in `nova_reflections` (migration 093),
+  scoped by agent and audience, with source_fact_ids for lineage
+  (TC-430-105).
+- Deterministic only in v1 — NO LLM.  The design allows an optional
+  LLM enhancement later behind a config flag; a reflection pass must
+  never fire an uncontrolled model call.
+- The cycle_id unique constraint (agent_id, audience_scope, theme,
+  cycle_id) makes double-runs verified no-ops (TC-430-108).
+
+#### Migration 093
+- `nova_reflections` table (agent_id, audience_scope, theme, keywords,
+  reflection, source_fact_ids, recurrence_count, cycle_id) — additive,
+  idempotent, auto-applied, declared in schema.sql (087/090-092
+  convention).
+
+#### Test coverage (unit + live)
+- Unit (5 tests): normalizeFactValue, isValueEquivalent boundary pairs,
+  pass-2 merge-only-equivalent (contradictions skipped), theme
+  extraction clustering, pass-3 cycle-id no-op.
+- Live (2 tests, real DDL on throwaway nova_mind_430_c9_* DBs):
+  merge_facts with lineage verification (both source pointers on the
+  survivor), contradictions surviving with values unchanged, reflection
+  artifacts with source lineage recorded, double-run idempotency via
+  the real unique constraint.
+
+139 plugin tests green (132 + 5 unit + 2 live), tsc + build clean,
+memory-extract sanity green, c9 leftover DBs = 0.
+
+### nova-mind-memory: live maintenance verification + advisory lock + JSONB fix (nova-mind#430, SE #1509 C8c)
+
+Live tests on throwaway nova_mind_430_c8_* DBs: migrations 091/092 applied
+via psql, migration 067 channel tables, real Postgres advisory locks, a
+fixture SQLite session store, and the stub extractor only.
+
+#### Defects fixed during bring-up (each disclosed, in this commit)
+- pg_try_advisory_lock name: the source used pg_advisory_try_lock —
+  word-order reversed; the function does not exist.  Discovered live.
+- MAINTENANCE_LOCK_KEY export gap: defined in maintenance.ts but not
+  re-exported from index.ts (the live test imported undefined).
+- MAINTENANCE_LOCK_KEY BigInt -> Number: the value 6213373700760694 is
+  under Number.MAX_SAFE_INTEGER; JS BigInt confused pg's parameter
+  serialization (42883 on every attempt).  Changed to a plain Number
+  with the ::bigint SQL cast on the literal.
+- JSONB deserialization: pg AUTO-PARSES jsonb columns into JS objects,
+  so JSON.parse(String(obj)) on the already-parsed object threw
+  silently in a catch block and the state always reloaded as null.
+  Fixed to use the object directly when not a string.
+
+#### Live coverage (6 tests, real Postgres + real DDL)
+- TC-430-109: two overlapping cycles on real Postgres — exactly one
+  runs (the other's pg_try_advisory_lock returns false on its own
+  dedicated client), zero pass execution for the loser.
+- TC-430-109: crash-release — a dedicated client takes the lock and is
+  destroyed without unlock; a second client on the SAME database
+  verifies the lock is held (advisory locks are per-database — the
+  first test's check from the postgres database was checking a
+  different lock space); the crash releases it; a fresh cycle acquires
+  immediately.
+- TC-430-050/051: four passes in order, persisted to the real
+  nova_maintenance_state table, reloaded via a fresh registry (the
+  JSONB fix above was required for this).
+- TC-430-052: the sweep against real channel tables + a fixture store —
+  content-hash dedupe (a C1 row for the same message blocks the
+  insert), both directions, true-miss-only dead-letter, re-sweep zero.
+- TC-430-111: statement_timeout (10s) on maintenance connections.
+- TC-430-125: cron reconcile idempotency (added/noop/noop across boots,
+  memory-core's job untouched).
+
+Guardrails as C3b; afterEach releases any lingering advisory lock;
+post-run leftover DBs = 0.
+
+### nova-mind-memory: sweep correctness — content dedupe, true-miss-only enqueue, strict filtering (nova-mind#430, SE #1509 C8c)
+
+Three review-item fixes BEFORE the live tests, in one named commit:
+
+#### Fix 1: content-hash dedupe, not id-prefix isolation (review item 1)
+- The gw: prefix guaranteed C1 rows and sweep rows never collided — by
+  id, which meant every C1-captured message was inserted twice on the
+  first sweep.  Fixed: dedupe by (session, role, NORMALIZED CONTENT,
+  timestamp window).  The SQL narrows candidates by session+role within
+  the window; the source compares whitespace-collapsed, lowercased
+  content in JS.  DEDUPE_TIMESTAMP_WINDOW_MS = 300_000 (±5 min,
+  derivation: C1 captures at hook-fire (arrival) with wall-clock ISO;
+  the store records the platform's own timestamp in epoch ms; the skew
+  is sub-second in practice, and ±5 min gives enormous headroom against
+  clock drift while staying far below the inter-message gap that would
+  cause false cross-message matches).
+- Tested: a session already holding C1 rows sweeps to ZERO inserts; a
+  genuinely missing message inserts exactly once; re-sweeps insert zero.
+
+#### Fix 2: true-miss-only enqueue (review item 2)
+- Only rows the sweep actually INSERTS (pass the content dedupe) get a
+  dead-letter row.  A row C1 already captured was already extracted by
+  the live path — re-enqueuing it would extract it twice and duplicate
+  facts.  The enqueue sits AFTER the dedupe check + insert, so a
+  matched row never reaches it.
+
+#### Fix 3: strict event filtering (review item 3)
+- Channel sessions only: `sn.session_key LIKE 'agent:%:discord:channel:%'`
+  excludes heartbeat (1145 events/7d), main (1096), daily-* (792),
+  agent_chat (857), cron, subagent, and null-key sessions.  Cited: the
+  session-key shape is the discriminator (session_nodes maps
+  current_session_id -> session_key; the shapes are
+  agent:<id>:heartbeat, agent:<id>:main, agent:<id>:cron:<uuid>,
+  agent:<id>:agent_chat:<peer>, agent:<id>:daily-<name>,
+  agent:<id>:discord:channel:<id>).
+- Inbound: excludes compaction continuations ('Continue the'),
+  subagent completions ('[Subagent'), inter-session injections
+  ('[Inter-sessi'), tool-result JSON ('[{"'), and content under 10 chars.
+- Outbound: limited to stopReason='stop' with non-empty, non-silent
+  content (NO_REPLY, HEARTBEAT_OK excluded).  Delivery is NOT marked in
+  the store (verified: stopReason carries toolUse/stop/null/error/
+  aborted but no delivered flag) — C12's harness verifies against live
+  delivery data.
+- Filter keep/drop counts (read-only from the live store, 7d window,
+  counts only, no content):
+  * user: 397 in channel sessions, 221 dropped (system/inter/subagent/
+    continue/null), 176 kept
+  * assistant: 1911 in channel sessions, 1423 dropped (toolUse 1012,
+    null stopReason 343, error 41, aborted 2, silent 25), 488 kept
+
+#### My own defect during bring-up (disclosed)
+- The content-dedupe SQL initially matched on role+timestamp alone —
+  different messages in the same window would falsely dedupe.  Fixed to
+  fetch candidate content and compare in JS (the SQL narrows, the JS
+  confirms).
+
+125 plugin tests green, tsc + build clean, memory-extract sanity green.
+
+### nova-mind-memory: pass-1 sweep, dead-letter parity, zero-model claim, durable state (nova-mind#430, SE #1509 C8b)
+
+Three review-item fixes (each in its own named commit) + the pass-1 body:
+
+#### Review item 1 — the maintenance turn never reaches the model (a423818)
+- Switched from the C8a before_prompt_build token check to the
+  before_agent_reply CLAIM mechanism memory-core uses for dreaming
+  (dreaming.ts:607-653): trigger must be cron/heartbeat, token in
+  cleanedBody, { handled: true } means the host never dispatches the
+  model — zero LLM tokens, no delivered output.  Disabled-job parity with
+  dreaming.ts:629-631 (a disabled schedule still claims).  Tested: the
+  registered handler claims cron+token turns and leaves normal turns
+  unclaimed.
+
+#### Review item 2 — durable state (3f3e722)
+- Migration 092: nova_maintenance_state (agent_id PK singleton; enabled,
+  last_cycle_at, per-pass JSONB), auto-applied + declared in schema.sql.
+  loadMaintenanceState/persistMaintenanceState; register() loads per
+  agent; the claim handler persists after every cycle; /dreaming on|off
+  persists the toggle.  Missing table / unreachable DB degrade to
+  in-memory defaults — maintenance never blocks on its own state.
+  Tested: state survives a registry restart.
+
+#### Review item 3 — verified live session store (read-only, metadata only)
+- Live transcripts are in the per-agent openclaw-agent.sqlite (the SAME
+  file C7 reads), table transcript_events (session_id, seq, event_json,
+  message_role; ~76k events, roles user/assistant/toolResult), message
+  events carrying { type:'message', id, timestamp, message:{role,
+  content, timestamp} } — NO platform messageId.  agents/<id>/sessions/
+  holds ~6.7k *.trajectory-path.json pointers (zero live JSONL; real
+  JSONL only under sessions-archive/).  No plugin-facing session-history
+  API exists in host source — the sweep reads the SQLite store directly
+  under the C7 harmlessness rules (readOnly MODE, 250ms busy timeout,
+  warn-and-skip, ONE bounded SELECT, fixtures only in tests).
+
+#### Pass-1 body (src/sweep.ts)
+- readMissedWindow: last-7-days window (derivation: 7x the nightly
+  cadence — a miss survives six consecutive failed cycles), one bounded
+  SELECT (200), session-node join deduped against fan-out.
+- insertMissingTranscripts: swept ids carry the gw: prefix (collision
+  with C1's numeric platform ids impossible); dedupe via the
+  (session_id, external_message_id) unique index; inserts counted by
+  RETURNING so re-sweeps are pure no-ops.  Outbound rows inserted, NEVER
+  extracted (#748 item 3); new inbound rows dead-letter-enqueued.
+- replayFailedExtractions: extraction-replay.sh parity — pending batches
+  ordered by retry_count (LIMIT 50), body from the transcript FK or the
+  content fallback (neither -> unreplayable), fed via stdin + env (never
+  shell args), resolved / retry_count++ / retry_exhausted at 5.  The
+  extractor is injectable; tests use stubs, never the real script.
+- runSweepPass composes both halves into the pass-1 detail line; wired as
+  the sweep pass of runMaintenanceCycle via register().
+
+#### Unit coverage
+- TC-430-052 (unit half): both directions swept, deduped across cycles;
+  window bounds; missing/junk stores warn-and-skip; the full dead-letter
+  matrix (resolved/failed/exhausted/unreplayable) with stdin+env
+  recorded; durable state across restart; the zero-model claim.
+
+Live tests (real advisory locks on throwaway nova_mind_430_c8_* DBs)
+are C8c, announced.
+
+### nova-mind-memory: maintenance scheduler framework (nova-mind#430, SE #1509 C8a)
+
+C8 split at the announced seam: C8a = scheduler framework + unit tests
+(this); C8b = pass-1 sweep body + live tests on throwaway
+nova_mind_430_c8_* DBs.
+
+#### extraction-replay parity findings (the retired cron, READ-ONLY recon)
+- extraction-replay.sh (commented crontab line: `*/15 * * * *` since the
+  2026-10-11 lock-contention retirement) was a DEAD-LETTER replay for
+  failed extractions, not a general missed-message sweep: flock single-
+  flight; batches of `extraction_failures` rows with status='pending'
+  (BATCH_LIMIT=10, retry ASC); body from the channel_transcripts FK or
+  the stored-content fallback (neither -> unreplayable); fed to
+  extract_memories.py via stdin with SENDER_*/SOURCE_* env; success ->
+  resolved, failure -> retry_count++ with retry_exhausted at 5.
+- Pass 1 covers BOTH halves: (a) the missed-message sweep the ACs
+  describe (gateway session history vs channel_transcripts, both
+  directions, deduped by external_message_id, outbound never extracted);
+  (b) extraction-replay's dead-letter semantics for inbound misses that
+  failed live extraction (bounded batch, retry counting).  The C8b brief
+  carries the sweep body.
+
+#### Added (C8a)
+- **src/maintenance.ts** — the scheduler framework:
+  - `runMaintenanceCycle`: four ordered passes (sweep -> dedupe ->
+    reflect -> promote) with per-pass timing/detail markers; passes 2-4
+    are registered no-op stubs for C9; pass 1 is a marker stub whose
+    body lands with C8b.  Ordering machinery is real now (TC-430-051).
+  - **Single-flight (TC-430-109)**: a Postgres SESSION-level advisory
+    lock held on ONE DEDICATED client (pool.connect() — a pooled query
+    would return the connection and drop the lock); pg_advisory_try_lock
+    for overlap -> clean "already-running" exit; unlock + release on
+    every path in a finally; crash safety from session-level semantics
+    (lock dies with the connection).  MAINTENANCE_BATCH_LIMIT=50 and the
+    createPool statement_timeout bound every step (the 2026-10-11
+    lesson); no long transactions.
+  - `reconcileMaintenanceCron`: the dreaming-cron.ts:189-269 pattern
+    restricted to OUR declaration key (nova-mind-memory:memory-
+    maintenance) — create/patch/prune idempotent by key; memory-core's
+    job is never listed, patched or removed (TC-430-049/050).
+  - `buildMaintenanceCronJob`: the dreaming-cron.ts:105-127 shape
+    (isolated session, wake now, agentTurn token, no delivery); default
+    cadence 0 3 * * * (memory-core's dreaming default).
+- **registerService wiring** (dreaming.ts:550-570 pattern): startup +
+  hourly reconcile; `stop()` cancels the scheduler (TC-430-125).  The
+  cron payload's event token is recognized by a before_prompt_build
+  handler that runs one cycle.
+- **/dreaming status|on|off** (index.ts:419-431 + dreaming-command.ts:
+  50-100 surface): reports last cycle + toggles THIS plugin's
+  maintenance; owner gating on mutations.
+- **On-disk guard (TC-430-056)**: no pass writes MEMORY.md, DREAMS.md or
+  memory/*.md — asserted by a full-cycle mtime+content snapshot.
+
+#### Unit coverage (hermetic)
+- Pass order + markers; overlap single-flight (second client sees
+  try_lock=false, zero pass execution); unlock-on-failure; disabled
+  state never connects a lock client; /dreaming state + toggle; cron
+  reconcile idempotency (added/noop/noop across three boots, drift
+  patched, duplicates pruned, memory-core's job untouched); scheduler
+  cancel on stop; on-disk byte-identity.
+
+#### Fixture plumbing (disclosed; no assertions edited)
+- c2/c3b FakeApi objects gained registerService/registerCommand members
+  (register() now registers them; captured, never invoked in those
+  suites).
+
+### nova-mind-memory: live intent verification + provably-harmless import (nova-mind#430, SE #1509 C7b)
+
+#### Harmlessness hardening (own commit 3e23035)
+- The import's read of memory-core's LIVE gateway SQLite store is now
+  provably harmless: readOnly OPEN MODE (cannot create a missing file —
+  the open itself throws; cannot write — "attempt to write a readonly
+  database"), 250ms busy timeout (a locked store warns and skips until
+  the next boot; no retry loops; startup never blocked), exactly one
+  SELECT with no explicit transaction, handle closed in a finally block.
+  Verified by three new tests on FIXTURE stores only: write-through
+  fails, a BEGIN EXCLUSIVE-locked store (derivation note: rollback-journal
+  RESERVED still admits readers — only EXCLUSIVE blocks them) leads to
+  prompt warn-and-skip, and a missing store never creates a file.
+
+#### Live coverage (migration 091 via psql exactly as the installer does,
+throwaway nova_mind_430_c7_* DBs, guardrails as C3b)
+- TC-430-044/047: create persists into the REAL nova_intents table with
+  memory-core defaults; separate-connection readback confirms the row.
+- TC-430-048: per-agent isolation live — newhart's intent never appears
+  in nova's table (registry listing AND direct SQL cross-check).
+- cancel: terminal transitions persist in the real table.
+- TC-430-046 (live): fixture store in the canonical format — boot 1
+  imports mc-1 and skips the source-cancelled mc-2; boot 2 is a verified
+  no-op; staggered mc-3 imports on boot 3 with zero duplicates; the
+  source store is verified UNTOUCHED afterward (read-only mode proof at
+  the data level).
+- TC-430-132/136 (live): imported intents fire on eligible turns in the
+  exact injection format, the fire lands in the real table, and the
+  AAA-scoped intent never fires for the BBB turn.
+- TC-430-133/134 (live): cron turns never fire; cooldown + maxFires=1
+  exhaustion persists (fire_count, status='fired') in the real table.
+
+### nova-mind-memory: intent tool, firing, every-boot import (nova-mind#430, SE #1509 C7a)
+
+#### Preceding named commit
+- **C5-verify LOW finding** (`b0e7e8f`): maxLength bounds on every string
+  tool parameter — memory_search query 2000, memory_get path 200, with
+  derivation comments and a zero-I/O rejection test; C7's intent strings
+  bounded in the same pass (description 2000, id 200, keywords 200 each,
+  at most 20).
+
+#### Added (C7a)
+- **`src/intents.ts`** — the intent tool re-provided with memory-core's
+  EXACT schema (index.ts:36-73) and semantics, persisted per-agent:
+  - create/list/cancel with memory-core defaults (24h cooldown, 3 fires,
+    90-day expiry — model.ts:1-3); native ids `nmm-<uuid>` (collision-free
+    with imports); scope encodings in memory-core's exact wire format
+    (model.ts:74-105).
+  - **Firing (approved Q3)**: before_prompt_build hook with the exact
+    eligibility gate (model.ts:303-315), scope + word-boundary keyword
+    matching, cooldown/maxFires/expiry gating in SQL, and memory-core's
+    exact injection format with the 3/1200 caps (model.ts:284-300).
+    Without this the tool would be inert on cutover.
+  - **Every-boot idempotent import (TC-430-046)**: memory-core's
+    per-agent SQLite store (openclaw-agent-db.paths.ts:35,
+    standing_intents DDL openclaw-agent-schema.sql:768-785) opened
+    READ-ONLY via node:sqlite, keyed on the source intent id with
+    ON CONFLICT DO NOTHING + RETURNING counting; staggered-cutover rows
+    import on later boots with zero duplicates; in-flight job dedupe as
+    the C8 job-ownership precursor.  Store path override for tests; the
+    live store is never touched by tests (policy + fixture rule).
+- **Migration 091** (plugin database/migrations — the installer's
+  auto-apply path): nova_intents table mirroring memory-core's row,
+  additive + idempotent; declared in database/schema.sql (087/090
+  precedent).
+- **node-sqlite.types.d.ts**: minimal ambient declaration (the pinned
+  @types/node 20 lacks node:sqlite typings; Node 24 has the runtime).
+- **TC-430-132..136** added to tests/TEST-CASES-ISSUE-430.md (own commit,
+  marked "added in step 5, pending QA review").
+
+#### Unit coverage (hermetic; C7b live tests follow)
+- TC-430-044/047: create persists armed with memory-core defaults.
+- TC-430-045: schema field/enum/default parity with index.ts:36-73.
+- TC-430-048: per-agent isolation across registries; cancel scoped.
+- TC-430-132..136: exact injection format, eligibility, cooldown/
+  maxFires/expiry, 3/1200 caps, channel/sender scoping.
+- TC-430-046: REAL fixture SQLite (canonical DDL) — boot 1 imports,
+  boot 2 verified no-op, staggered row imports on boot 3, terminal
+  source rows skipped, missing/junk stores warn-and-skip, imported
+  intents fire with their legacy scope encodings.
+- Bounds: oversized description/keywords/keyword-count rejected.
+
+#### Fixture plumbing (disclosed; no assertions edited)
+- c2/c3b FakeApi objects gained the `on(hook, handler)` member that
+  register() now requires (C7's hook subscription) — the fakes predate
+  hooks; no existing assertion changed.
+
+### nova-mind-memory: memory_get — addressing, deterministic rendering, round-trips (nova-mind#430, SE #1509 C6)
+
+C6 split at the announced seam: C6a engine + hermetic unit tests; C6b live
+round-trips against the real DDL on throwaway nova_mind_430_c6_* DBs.
+
+#### Added
+- **`src/record-render.ts`** — deterministic rendering (approved Q2):
+  fixed 4-line headers (memory: type/id/created/confidence; sessions:
+  session/timestamp/role/source) then content, so line numbers and the
+  `Source: <path#line>` citation are stable; `sliceRenderedLines` windows
+  with from/lines (default 50), truncated + nextFor continuation.
+- **`src/get.ts`** — the memory_get engine: strict two-component path
+  validation (file-like/traversal shapes die before ANY I/O — zero
+  filesystem access, zero queries); open source-type addressing
+  (production inventory covers agent_chat, entity_fact, memory_file,
+  research, vocabulary, event, lesson, ...); channel_transcripts:<id>
+  session rows; SQL identifiers are compile-time constants and every
+  path component binds ($1...) — injection tokens are data, never SQL.
+  Status semantics ok/not_found/error per the host contract; audience
+  scoping via the C4 rules (conversation scopes read no memory corpus;
+  a foreign conversation's session row is a clean not_found that does
+  not leak existence); corpus filter honoured (memory excludes session
+  paths; wiki explicit not-registered; sessions rejected at the tool
+  schema layer per TC-430-102).
+- **Tool + provider wiring**: memory_get is real everywhere (the C2 stub
+  and C4 placeholder are gone); assertCurrent discipline around every
+  await, same as search.
+
+#### Verified
+- Unit (C6a, 9 tests): path parsing across record types, traversal and
+  injection rejection with zero queries, deterministic rendering and
+  byte-stability, from/lines/nextFrom windows, unknown-path not_found,
+  corpus filters, audience rules, non-top-hit round-trips.
+- Live (C6b, 5 tests, real DDL + real Ollama): every search hit round-
+  trips including 2nd/3rd ranked (content identity); the `Source:
+  <path>#1` citation window round-trips; session hits round-trip with
+  own-conversation readable and foreign-conversation clean not_found;
+  unknown paths clean; traversal dies pre-query while the DB keeps
+  serving (no injection executed).  Disclosed assertion edit: the c2
+  stub assertion for memory_get flipped not_found → error (no-registry
+  is a wiring error, not an absence — the honest semantics of a real
+  tool).
+
+### nova-mind-memory: corpus=sessions + deploy-path hardening (nova-mind#430, SE #1509 C5c)
+
+#### Deploy-path verification (migration 090, own commit)
+- Installer findings (read-only): agent-install.sh:1027 applies
+  <plugin>/database/migrations/*.sql via `psql -v ON_ERROR_STOP=1 -f`
+  (autocommit — the DO-block COMMIT is legal); pre-migrations use the same
+  flags via _schema_ddl_psql (agent-install.sh:1390-1392/1457); the schema
+  stage is pgschema over database/schema.sql (agent-install.sh:1419) and
+  plugin stages run AFTER it; memory/migrations/ has NO installer runner
+  (operator-applied, 087 precedent).
+- Migration 090 moved to the plugin's database/migrations/ so the installer
+  applies it automatically, post-schema, in the correct order; header
+  documents the exact manual command and why -1 wrapping is forbidden.
+- database/schema.sql now declares embedding_model + the partial index +
+  the citing COMMENT (087 precedent) so pgschema converges instead of
+  fighting the migration.  Backfill stays in the migration only.
+
+#### corpus=sessions (C5c)
+- Served from channel_transcripts joined to channel_sessions (the real
+  migration-067 DDL): keyword half ALWAYS runs (ts_rank); the vector half
+  runs only when the transcripts table carries an embedding column —
+  detected live, and the result SAYS which half ran
+  (sessionsVectorHalf).  Audience scoping per the C4 rules: owner-private
+  = agent-wide sessions, conversation = its own session only; per-agent
+  databases make cross-agent access impossible.  corpus=all includes
+  sessions; wiki stays not-registered.  Session hits carry paths from the
+  shared <table>:<id> builder (channel_transcripts:<id>) for C6
+  round-trips.
+- Sessions-only searches do not touch the embedding service or the memory
+  corpus at all (a sessions-only query works with the embedder down).
+- TC-430-101 assertions flipped (disclosed): sessions now "ok"; c5b's
+  memory-only fixture trimmed to the table-free corpora with sessions/all
+  coverage moved to the c5c live suite against the migration-067 DDL.
+- 4 live tests on throwaway nova_mind_430_c5_* DBs: agent-wide sessions,
+  conversation isolation both directions, corpus=all merge ordering,
+  honest-empty on non-matching queries; guardrails as C3b.
+
+### nova-mind-memory: live engine verification + verified backfill (nova-mind#430, SE #1509 C5b)
+
+C5b closes the split, plus the four ruling items:
+
+#### Ruling items
+- **Migration 090 rewritten (own commit)**: the backfill now verifies each
+  row's dimension via vector_dims() = 1024 instead of trusting blindly;
+  any other dimensionality stays NULL (unattributed, skipped, counted).
+  Bounded 5000-row batches in a DO loop that COMMITs per batch, rows taken
+  FOR UPDATE SKIP LOCKED — no long-held lock against live ingestion (the
+  2026-10-11 lesson).  Idempotent, re-runnable.  Production distribution
+  (read-only, 2026-12-04): all 119,795 embedded rows are 1024-dim, none
+  NULL, none other — recorded in the migration header.
+- **Agent-wide concurrency restored (item 2)**: the C4b contract change
+  had left the memory_embeddings path unexercised under concurrency;
+  C5b's live suite runs 3 agents x 5 concurrent rounds through the full
+  stack (provider handle -> engine -> real Ollama -> per-agent pools)
+  with zero cross-agent rows.
+- **corpus=sessions is C5c** (announced): serving it from channel_transcripts
+  (keyword always, vector when transcript embeddings exist, audience-scoped)
+  is a separate chunk.
+- **README documents the two v1 behaviour decisions** (conversation
+  audiences read no memory corpus; conversationRecall parsed, admits
+  nothing) as open QA questions.
+
+#### Live coverage (real DDL + real Ollama, throwaway nova_mind_430_c5_*)
+- Migration 090 applied via the psql CLI exactly as deployments do; the
+  verified backfill labels a genuine pre-migration row live.
+- TC-430-034: real client, 1024 dims, single model.  TC-430-035: a
+  foreign-model row (real 1024-dim vector, foreign label) never surfaces,
+  the integrity warning names its source_id, health degrades.
+- TC-430-036: dead embedding endpoint via a temp override config —
+  keyword-only partial results + top-level warning + degraded health.
+- TC-430-040/041: keyword-only and vector-only fixtures (content vs vector
+  deliberately mismatched / no shared stems) both surface.
+- TC-430-084: null-embedding row surfaces via the keyword half.
+- TC-430-092: full hit shape live.  TC-430-042 (live): identical-content
+  rows under two source types flip order with live config weights.
+- TC-430-101 (live): corpus outcomes against the live engine.
+- Guardrails as C3b (pre-sweep + afterAll drop + count=0 + psql proof,
+  statement_timeout, no template/role changes, no production writes).
+
+### nova-mind-memory: hybrid memory_search engine (nova-mind#430, SE #1509 C5a)
+
+C5 split at the named seam.  C5a: the engine + hermetic unit tests.  C5b
+(announced, next): live tests against real migration DDL + the real local
+Ollama on throwaway nova_mind_430_c5_* databases (the dc8d81d lesson — every
+new SQL path must run against the real schema, not only fakes).
+
+#### Added
+- **`src/embedding.ts`** — the canonical TS snowflake-arctic-embed2 client
+  (none existed; turn-context shells to Python).  Follows the #781
+  embedding-config.json convention; model pinned to the single supported one
+  with NO fallback branch anywhere (TC-430-034, enforced by a code-only
+  static tripwire); wrong model or dimensions are loud errors.
+- **`src/search.ts`** — the hybrid engine: pgvector cosine half + keyword
+  half (ts_rank calibrated r/(r+0.0027) per the host's documented curve)
+  over the product's real memory_embeddings store, merged 0.5/0.5 and
+  multiplied by memory_type_priorities (TC-430-038/039 — weight ×
+  relevance, never replacement).  Mixed-model rows are excluded from BOTH
+  halves, named in an integrity warning, and degrade health (TC-430-035,
+  migration 090 adds the embedding_model provenance column, backfilled to
+  snowflake-arctic-embed2).  Embedding-service failure yields an explicit
+  keyword-only partial result with a TOP-LEVEL warning, never a silent
+  empty (TC-430-036); recovery clears the degraded state automatically.
+  All variable input is bind-parameterized; the vector literal serializer
+  rejects non-finite elements (TC-430-100).  Output carries path (shared
+  `<source_type>:<source_id>` builder for C6 round-trips), snippet, score,
+  bounds and per-corpus outcomes; every corpus value is honoured or
+  explicitly rejected (TC-430-101).
+- **Tightened tool schemas**: memory_search/memory_get now mirror the host
+  contract with additionalProperties:false and bounded fields
+  (maxResults capped at 100); unknown parameters are rejected, not ignored.
+- **conversationRecall decision (documented)**: the host-granted pass is
+  parsed by the audience module but admitted NOTHING in v1 — the scope
+  stays exactly the audience-derived one until the active-memory lane work
+  defines which hits the pass covers.  Recorded as an open question.
+
+#### Contract evolution (existing-test edits, all disclosed)
+- The provider handle's agent-wide search now runs the engine
+  (memory_embeddings) instead of the C4 transcript probe; the conversation
+  scope keeps the C4 probe.  Consequent fixture/assertion updates in the
+  c2, c4a and c4b test files are enumerated in the C5a report.
+
+### nova-mind-memory: live concurrency verification (nova-mind#430, SE #1509 C4b)
+
+C4b closes the split: TC-430-037 live, plus two C4a defect fixes it drove
+(each in its own commit).
+
+#### Defect fixes (named commits)
+- **SQL join fix**: channel_transcripts has NO session_key column (the
+  conversation key lives on channel_sessions; migration 067).  The C4a
+  probe queried a nonexistent column — invisible to hermetic fakes,
+  fatal on any real database.  Corrected to the JOIN form.
+- **In-flight open memoization**: concurrent openForAgent callers used to
+  receive a still-PENDING entry (pool not yet assigned) because entries are
+  set synchronously before the probe; an immediate search could transiently
+  fail with `no_pool`.  Concurrent callers now await the same probe promise;
+  the C4b test pins the semantics (immediate post-open searches carry zero
+  warnings) and that concurrent opens create exactly ONE pool.
+
+#### Verified live (TC-430-037, throwaway nova_mind_430_c4_* DBs)
+- Three agents searched concurrently (15 overlapping searches through
+  three per-agent pools): every response carries ONLY its own agent's
+  content markers — zero cross-agent rows, exact seed counts.
+- Ten overlapping conversation-scoped searches (AAA/BBB alternating)
+  through ONE shared pool: zero cross-attribution.
+- assertCurrent failures mid-flight under load (interleaved stale/healthy
+  handles on the same pool): stale callers get denial warnings and ZERO
+  rows; interleaved healthy callers still get their correct rows.
+- Guardrails as C3b: pre-run sweep + afterAll drop with in-suite count=0
+  (plus independent psql proof), statement_timeout on every connection,
+  real migration-067 DDL applied to throwaway DBs (sliced at the
+  entity_facts marker; the sender_entity_id FK column and its index are
+  the one documented deviation — the throwaway fixture carries no entities
+  table), template1 default only, no role changes, no production/peer DB
+  connections, peer-auth socket only.
+
+### nova-mind-memory: audience/authority isolation (nova-mind#430, SE #1509 C4a)
+
+C4 split at the named seam.  C4a: the caller-bound provider handle and the
+audience/authority mechanism — fully hermetic tests (recording fake pools;
+no database).  C4b (announced, next): the TC-430-037 live concurrency
+probe against throwaway nova_mind_430_c4_* databases.
+
+#### Added
+- **`src/audience.ts`** — host-contract types (MemoryAudience,
+  MemoryCallerAuthority) reproduced from
+  src/plugins/memory-provider-types.ts, and `resolveReadScope` following the
+  lancedb `resolveReadDenial` precedent: operator → agent-wide read for the
+  opened agent; host operations never read; a session reads only under a
+  host-minted audience belonging to the SAME agent — owner-private grants
+  agent-wide, conversation grants that conversation's session key ONLY.
+  The audience agentId must match the opened agent or the read is denied
+  (the cross-agent grant-abuse leak TC-430-025 exists to prevent).
+- **Caller-bound handle** (`buildProviderRuntime`): open() resolves the
+  read scope ONCE from the authority (single literal read site — enforced
+  by a static tripwire test) and closes over agent + scope; handle methods
+  take no agent parameter, so a crafted agentId or context swap cannot
+  reroute a bound handle.  `context.assertCurrent()` (+ abort signal) runs
+  BEFORE the first I/O and AGAIN after every await; a mid-flight staleness
+  abort surfaces as a denial, never as stale data (TC-430-026).
+- **Denial fires before any I/O**: a caller without a valid audience never
+  reaches the database at all (TC-430-023 — asserted with zero search
+  queries across 50 randomized caller/audience trials; TC-430-028's
+  private-transcript exclusion is structural, not a filter).
+- **Conversation-scoped probe**: the C4 search body executes a real
+  parameterized query over channel_transcripts (the repo's own migration-
+  067 table) — `WHERE session_key = $1` under a conversation audience,
+  agent-wide under owner-private/operator.  C5 replaces the body with the
+  hybrid ranker while keeping this scope parameterization.  Hit references
+  carry `{providerId: "nova-mind-memory", id}` (host contract).
+- **AgentPoolLike.query** now accepts parameterized values — every
+  variable input goes through bind parameters, never interpolation.
+
+### nova-mind-memory: live DB-layer verification (nova-mind#430, SE #1509 C3b)
+
+C3b closes the split: live integration tests for the per-agent registry
+against REAL throwaway databases (`nova_mind_430_c3_*`, created per run by
+role nova — the approved nova_mind_666_* precedent).  All 10 live tests
+plus the 24 hermetic tests pass; no C3a behavioural fixes were needed
+beyond the createPool merge fix committed separately (undefined override
+keys no longer clobber loader-resolved values).
+
+#### Verified live (TC-430-030/031/032/080/081/082/086/116/117)
+- **030/031**: agent → database resolution and one pool per agent; queries
+  provably hit ONLY the resolved database (`current_database()` per pool);
+  three peers open three databases, no cross-talk, all identities distinct.
+- **032**: an unprovisioned agent (database never created, 3D000) fails
+  closed with reason `unprovisioned` and never crashes.
+- **080**: an unreachable port at boot records `unreachable`; the REAL
+  register() path completes normally with the unhealthy agent configured
+  (gateway boots; capability registers; health reports it).
+- **081**: pg_terminate_backend kills the pool's live backends MID-SESSION —
+  the registry degrades the entry and the next call recovers to `ready`
+  with no gateway restart (pg.Pool reconnects internally).
+- **082**: a template0-cloned database without pgvector reports
+  `pgvector_missing` with the remediation text.
+- **086 (release gate)**: identical strings (case a) AND different config
+  tuples on one physical database (case b: port spelled explicitly vs
+  defaulted) both fail BOTH agents closed via the live
+  (system_identifier, db oid) probe; the control pair on different
+  databases stays ready. The TCP host-alias variant needs the production
+  TCP secret and is recorded as an explicit C12 gap.
+- **116/117**: health and every captured log line carry no DSN, no
+  password, no PGPASSWORD (connection failures log reason CODES only).
+
+#### Guardrails honored
+- Pre-run sweep drops crashed-run leftovers; afterAll drops everything
+  created (in-suite assertion count=0, plus independent psql proof in the
+  C3b report). template0 used read-only as a CREATE DATABASE template;
+  template1 untouched; no extensions created outside throwaway DBs; no
+  role changes. statement_timeout (10s) + query_timeout (8s) on every
+  connection via createPool. Connections use the peer-auth unix socket —
+  no secret, no PGPASSWORD, ever.
+
+### nova-mind-memory: per-agent DB layer (nova-mind#430, SE #1509 C3a)
+
+C3 split at the implementation/live-verification seam.  C3a: the
+`AgentDbRegistry` (`src/agent-db.ts`) + hermetic unit tests.  C3b (next
+chunk): the live staging-DB tests for TC-430-030/031/032/080/081/082/086
+against throwaway databases.
+
+#### Added
+- **Agent → database resolution** (TC-430-033's runtime half): override map
+  plus the `<agent>_memory` convention (`resolveAgentDatabaseName`);
+  `resolveAgentIdFromSessionKey` extracts the parent peer from session keys
+  so **subagents share their parent's database** (agent:<parent>:subagent:…
+  keys resolve to the first segment).
+- **Per-agent pools**: the C2 singleton is superseded by one pool per agent
+  created through the existing #408 `createPool` factory (explicit config,
+  zero env mutation, secrets never logged).  Pool factory is injectable —
+  C3a unit tests run fully hermetic; C3b injects nothing (real staging).
+- **Physical-identity collision detection** (TC-430-086, release gate): a
+  single probe round trip reads `(system_identifier, database oid, pgvector
+  presence)` from the live server.  Identity is keyed on the probe RESULT,
+  not config strings, so host aliases, pooling layers, and schema-only
+  separation are all caught.  On collision, BOTH agents fail closed
+  (`status: failed-closed`, reason `same_physical_database`) with typed
+  `AgentDatabaseFailedClosedError` denials — never blended data — while the
+  gateway still boots (bootstrap is fire-and-forget into status codes).
+- **Fail-closed / degrade status machine**: unreachable at boot
+  (TC-430-080) and unprovisioned agents (3D000, TC-430-032) record
+  `unavailable` with stable reason codes and never throw out of boot;
+  missing pgvector (TC-430-082) reports `pgvector_missing` with remediation
+  in the log; mid-session connection loss (TC-430-081) marks `degraded` and
+  the next successful call restores `ready` — pg.Pool reconnects
+  internally, no gateway restart.
+- **Aggregate health** (TC-430-006/029): registry-wide status over per-agent
+  entries with reason CODES only — no database names, hosts, DSNs or
+  credentials; answers every authenticated caller including host/status
+  authority, and never throws (empty registry included).
+- **providerRuntime now backed by the registry**: open() lazily probes the
+  agent; search/get surface typed failures as explicit warning results
+  (never fabricated empties); health() aggregates.
+
+### nova-mind-memory: plugin skeleton (nova-mind#430, SE #1509 C2)
+
+New `kind:"memory"` plugin at `memory/plugins/nova-mind-memory` that fills
+`plugins.slots.memory` with the nova-mind PostgreSQL/pgvector backend.
+
+#### Added
+- **Manifest** (`openclaw.plugin.json`): `kind: "memory"`, `cliCommands:
+  memory` (hasSubcommands), `configSchema` for `agentDatabases` (per-agent
+  `<agent>_memory` override map — TC-430-033), `databaseDefaults`,
+  `memory_type_priorities` (omitted types rank at the documented default 1.0 —
+  TC-430-043), `dreaming` (deployed config must set `enabled:false` to keep
+  memory-core unloaded — Judge ruling A), and `embedding` (model pinned to
+  snowflake-arctic-embed2, no fallback — AC1).  Secret inputs declared for
+  `databaseDefaults.password` and `embedding.apiKey`.
+- **`registerMemoryCapability` with ALL EIGHT keys own-enumerable**
+  (`providerRuntime`, `runtime`, `promptBuilder`, `providerFlushPlanResolver`,
+  `recallToolNames`, `deterministicRecallToolName`,
+  `supportsPrivateTranscriptRecall`, `publicArtifacts`) — defence in depth
+  against field-by-field merge fall-through (Judge ruling C).  Flush resolver
+  returns null (skip) until C10; `publicArtifacts.listArtifacts()` returns [];
+  providerRuntime is shape-conformant with honest skeleton behaviour
+  (`health(): unavailable`, `search(): {hits: []}`, `get(): not_found`).
+- **Exact-name tool stubs** `memory_search`/`memory_get` (thin, graceful,
+  delegating — bodies land with C5/C6).  The names are load-bearing: the host
+  hardcodes them in doctor, tool-surface fallback, core-tool-facts, and
+  status reactions.
+- **Credential loader** `src/shared/pg-pool.ts` following the turn-context
+  #408/SE-#375 pattern: `~/.openclaw/postgres.json` → explicit config object
+  into `pg.Pool`; zero `process.env` mutation; secrets never logged
+  (TC-430-113/114/118).
+- **`config.example.json`** — deployed-config template (slot +
+  `dreaming.enabled:false`; rollback = flip the slot back to memory-core).
+- **README** documenting the capability contract, config keys, rollback, and
+  the known capture gaps **#847** (dashboard/webchat) and **#848**
+  (agent_chat), cited by issue number.
+- **Unit tests** for TC-430-001, 004, 005 (shape smoke), 012, 015 (shape
+  half), 033, 043, 079, 113, 114, 118 — hermetic (mocked pg, temp $HOME);
+  no database is touched.
+
+### memory-extract: outbound capture (#748, SE #1509 C1)
+
+Subscribes memory-extract to the host `message_sent` hook so
+`channel_transcripts` holds **both sides** of every conversation.  Fixes the
+#748 defect where all rows were `role='user'` and answered threads were
+flagged unanswered forever.
+
+#### Added
+- **`message_sent` hook subscription** (`memory/plugins/memory-extract`):
+  successful outbound deliveries (channel-adapter replies and message-tool
+  sends alike) are stored as `role='assistant'` rows on the same
+  `channel_sessions` row the inbound path uses, keyed on the
+  `(session_id, external_message_id)` unique index with `ON CONFLICT DO
+  NOTHING` plus a fallback lookup, so retried deliveries never duplicate.
+- **Outbound-capture counters** (`sent`/`stored`/`deduped`/`sendFailed`/
+  `failed`/`skipped`) exposed via `getOutboundCounters()`; deliberately kept
+  separate from the #716 inbound summary/shutdown lines so existing log
+  consumers see no semantic change.
+- **Handler-level tests for TC-430-065..072**
+  (`vitest-tests/memory-extract-748.vitest.test.ts`), including a stateful
+  fake of the migration-067 unique indexes proving `message_count` sums
+  N inbound + M outbound and that a retried send dedupes.  Full gateway-boot
+  variants land with the C12/C13 dual-run harness.
+
+#### Fixed
+- **`channel_sessions.message_count`** previously never moved off its
+  `DEFAULT 0` (the #748-noted defect).  Both the inbound and outbound upserts
+  now set it to 1 on first insert and increment on conflict; failed sends do
+  not increment (a message the peer never received is not a message).
+- **`chat_type` self-heal**: the inbound upsert re-asserts `chat_type` on
+  conflict, so a row first created by an outbound send (which cannot know
+  group-ness and defaults to `direct`) is corrected by the next inbound
+  message.
+
+#### Security / invariants
+- **Outbound content is never fed to the extractor** (#748 item 3): the
+  storage handler touches only storage SQL — it never spawns the Python
+  pipeline and never reads the API key.  Asserted by test.
+- **Failed sends (`success:false`) never become assistant rows** — the
+  gate-check must not read a thread as answered when nothing was delivered.
+  They are captured as `extraction_failures` rows with reason
+  `outbound_send_failed` (content + error retained).
+
+#### Known limitations (tracked)
+- `agent_chat` replies (via the `agent_chat_send` tool) bypass the host
+  delivery core and fire no `message_sent`; follow-up: **#848**.
+- Dashboard/webchat replies fire no hook; follow-up: **#847** (unchanged).
+- Outbound rows attach to the channel-level session row (the sent context
+  carries no threadId); thread-scoped inbound rows are unaffected.
+- #748 backfill of past assistant turns is **not** included here; it is a
+  separate follow-up once capture has soaked.
+
+# --- merged from origin/main (Focus bootstrap v3) ---
+
 ### Batch: focus-bootstrap-850 (Issue #850, #852, #767, #795, #854 — v3 final, SE #1572 step 5 GO)
 
 SE Run #1572. Focus subagents are same-agent subagent spawns whose domain
@@ -145,6 +1283,7 @@ The first iteration of this batch shipped the SQL sibling function and the
 AGENTS.md delivery fix under the v2 design (same-agent detection,
 byte-identical SNAP framing, caps-only sizing). See git history for its
 details; everything above reflects the final v3 design.
+
 
 ### Batch: d100-weights-803 (Issue #803)
 

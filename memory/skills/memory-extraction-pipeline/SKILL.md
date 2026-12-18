@@ -18,7 +18,7 @@ description: Automated pipeline that processes chat messages to extract memories
 
 ## Trigger
 
-Runs via the `memory-extract` OpenClaw hook, which fires on `message.received` events —
+Runs via the `memory-extract` OpenClaw Plugin SDK plugin (`memory/plugins/memory-extract/`, installed to `~/.openclaw/extensions/memory-extract`), which subscribes to `message_received` (inbound extraction + transcript capture) and `message_sent` (`#748` outbound assistant transcript capture) —
 **not** via `memory-catchup.sh` and not via cron. `memory-catchup.sh` is a separate,
 cron-driven path that ingests session JSONL transcripts into `channel_sessions`/
 `channel_transcripts`; it does not perform real-time per-message extraction (its
@@ -28,13 +28,8 @@ note).
 
 ## Tools
 
-- `memory/plugins/memory-extract` — plugin entry point; spawns the extraction
-  process per message, resolves `channel_transcripts`/`channel_sessions` FK pointers,
-  captures stderr/stdout tails, enforces a timeout, and writes to `extraction_failures`
-  on failure (#485)
-- `memory/scripts/extract_memories.py` — single Python script that calls the Claude API
-  to parse a message into structured JSON (facts, entities, events, vocabulary) in one
-  pass; replaces the old three-script shell chain
+- `memory/plugins/memory-extract` — plugin entry point; upserts `channel_sessions` + `channel_transcripts` (incrementing `message_count` post-dedupe only on new rows, `#860` D10), spawns `extract_memories.py` on inbound `message_received` messages only, captures outbound `message_sent` replies as `role='assistant'` transcript rows (`#748`), and writes to `extraction_failures` on inbound failure (`status='pending'`) or failed outbound delivery (`failure_reason='outbound_send_failed'`, `status='unreplayable'`, migration `098`)
+- `memory/scripts/extract_memories.py` — single Python script that calls the configured OpenRouter LLM (`memory-extraction-config.json`, default `deepseek/deepseek-v4-flash`) to parse an inbound message into structured JSON (facts, entities, events, vocabulary) in one pass
 - `memory/scripts/dedup_helper.py` — deduplication / reinforcement logic
 - `memory/scripts/extraction-replay.sh` — replays dead-lettered failures from
   `extraction_failures` (#485)
@@ -47,13 +42,10 @@ passing — there is no separate cache file for this path. (`memory-catchup.sh`
 separately maintains its own rolling cache at `~/.openclaw/memory-message-cache.json`
 for its transcript-ingestion path; that cache is unrelated to real-time extraction.)
 
-## Bidirectional Extraction
+## Bilateral Transcript Capture vs Inbound-Only Extraction (`#748`)
 
-Both user and assistant messages are processed:
-- User message → extracted with prior context available
-- Assistant message → extracted with prior context available
-
-This captures both what the user said/decided/prefers and what the agent did/updated/created.
+- **Inbound user messages (`message_received`):** Stored in `channel_transcripts` (`role='user'`) **and** piped to `extract_memories.py` to extract testimony (`facts`, `entities`, `events`, `vocabulary`).
+- **Outbound assistant replies (`message_sent`, `#748`):** Stored in `channel_transcripts` (`role='assistant'`) so conversation threads hold both sides (preventing `proactive-gate-check.py` from flagging answered threads as unanswered), **without** ever feeding outbound assistant text to `extract_memories.py` ("the agent's own statements are not testimony"). Failed outbound deliveries (`success: false`) record `failure_reason='outbound_send_failed'` with `status='unreplayable'` in `extraction_failures`.
 
 ## Reinforcement (Vote-Based Confidence)
 
@@ -75,20 +67,11 @@ inserting a duplicate.
 
 ## Procedure (Current)
 
-1. `memory-extract` hook fires on `message.received`
-2. Hook resolves/upserts `channel_sessions` + `channel_transcripts` FK pointers if not
-   already present in the event context
-3. Hook spawns `extract_memories.py` via stdin (never as a shell argument), passing
-   sender/session metadata as environment variables (`SENDER_NAME`, `SENDER_ID`,
-   `IS_GROUP`, `SOURCE_SESSION_ID`, `SOURCE_TIMESTAMP`, `SOURCE_CHANNEL_TRANSCRIPT_ID`,
-   `SOURCE_CHANNEL_SESSION_ID`)
-4. `extract_memories.py` calls the Claude API once to extract facts, entities, events,
-   and vocabulary, and writes directly to PostgreSQL (via `dedup_helper.py` for
-   reinforcement logic)
-5. **On success:** hook logs completion. **On failure (nonzero exit, timeout, or spawn
-   error):** hook writes a dead-letter row to `extraction_failures` instead of losing the
-   message (#485) — see `memory/docs/memory-extraction-pipeline.md` for the full
-   failure-handling section and the `extraction-replay.sh` recovery path
+1. `memory-extract` plugin fires on `message_received` (inbound) or `message_sent` (outbound `#748`).
+2. Plugin upserts `channel_sessions` + `channel_transcripts`, incrementing `channel_sessions.message_count` post-dedupe only when a new transcript row is inserted (`#860` D10). For outbound `message_sent`, processing finishes here (or logs `outbound_send_failed`/`unreplayable` if `success: false`).
+3. For inbound messages, plugin spawns `extract_memories.py` via stdin (never as a shell argument), passing sender/session metadata (`SENDER_NAME`, `SENDER_ID`, `IS_GROUP`, `SOURCE_SESSION_ID`, `SOURCE_TIMESTAMP`, `SOURCE_CHANNEL_TRANSCRIPT_ID`, `SOURCE_CHANNEL_SESSION_ID`).
+4. `extract_memories.py` calls the OpenRouter LLM once to extract facts, entities, events, and vocabulary, and writes directly to PostgreSQL (via `dedup_helper.py` for reinforcement logic).
+5. **On success:** plugin increments inbound counters. **On failure (`nonzero_exit`, `timeout`, `spawn_error`, or `json_parse_failure`):** plugin writes a `status='pending'` row to `extraction_failures` (#485, #497), replayable via `extraction-replay.sh` or `nova-mind-memory` Maintenance Pass 1.
 6. If new vocabulary is added, the STT service picks it up (see the vocabulary docs for
    the current reload mechanism — verify against `extract_memories.py`'s current output
    contract before relying on this)
@@ -108,6 +91,4 @@ authoritative/up-to-date list):
 
 - Source attribution via `entity_fact_sources`, not a single `source_person` column
 - `visibility` field (`public`/`trusted`/`private`) on `entity_facts`
-- **Note:** privacy/visibility filtering is schema-ready but not yet enforced at
-  retrieval time — see `memory/ARCHITECTURE.md`'s Entity Facts Access Control section
-  for the current (as of this writing) enforcement gap
+- **Visibility enforcement:** `nova-mind-memory` (`#430` F1 ruling) enforces fail-closed visibility for conversation audiences (`visibility = 'public'` `entity_facts` only by default; opt-in `conversation.admitTrustedFacts`), and `turn-context`/`proactive-recall.py` (`#168`) filters group-channel `entity_fact` embeddings to `visibility = 'public'`. Direct `entity-resolver`/`session-init`/SQL reads remain unfiltered — see `memory/ARCHITECTURE.md`.

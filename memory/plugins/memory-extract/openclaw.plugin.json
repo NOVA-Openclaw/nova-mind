@@ -2,10 +2,11 @@
   "id": "memory-extract",
   "name": "Memory Extract",
   "description": "Extracts memories from incoming messages and stores them in the PostgreSQL memory database",
-  "version": "1.0.0-726",
+  "version": "1.0.0-748",
   "main": "./dist/index.js",
   "hooks": [
     "message_received",
+    "message_sent",
     "gateway_start",
     "gateway_stop"
   ],

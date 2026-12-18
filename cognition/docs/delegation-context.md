@@ -89,7 +89,7 @@ Table showing all active agents:
 
 | Nickname | Role | Model | Description |
 |----------|------|-------|-------------|
-| Coder | coding | claude-sonnet-4-5 | Code implementation |
+| Coder | coding | openai/gpt-6.2-sol | Code implementation |
 | Gidget | git-ops | o4-mini | Git operations |
 | ... | ... | ... | ... |
 

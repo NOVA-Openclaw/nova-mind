@@ -107,9 +107,9 @@ sudo systemctl restart postgresql
 ### 4. Apply Schema
 
 ```bash
-# Clone nova-memory repository
-git clone https://github.com/NOVA-Openclaw/nova-memory.git ~/.openclaw/workspace/nova-memory
-cd ~/.openclaw/workspace/nova-memory
+# Clone unified nova-mind repository
+git clone https://github.com/NOVA-Openclaw/nova-mind.git ~/.openclaw/workspace/nova-mind
+cd ~/.openclaw/workspace/nova-mind
 
 # Run the installer (handles schema application, hooks, and config)
 ./shell-install.sh    # Interactive: prompts for DB details and API keys, then execs agent-install.sh
@@ -134,7 +134,7 @@ The installer runs these steps in order:
 
 **Exit-code behavior (#597):** a failure at any of these stages — pre-migrations, renames, plan, reorder, apply, or post-apply grant reconciliation — now aborts the installer with a nonzero exit code. Previously a failed `pgschema apply` printed a warning and the installer still exited 0.
 
-> **Known non-blocking exception (nova-mind#667):** In headless/non-interactive environments with no user D-Bus session, `agent-install.sh` still exits **1** even when every step above succeeds — the pg-notify-listener systemd install step runs `systemctl --user daemon-reload` unguarded under `set -euo pipefail`, and that command hard-fails with no D-Bus session available. All DB-side work (schema apply, grant reconciliation) completes correctly before this point; only the installer's own exit code is wrong. Do not describe a headless/non-interactive first-install as exiting 0 until #667 is fixed.
+> **Post-schema plugin migrations (`#430`, `#860`):** After `pgschema apply` and post-apply grant reconciliation, `_install_nova_mind_memory_plugin` executes `memory/plugins/nova-mind-memory/database/migrations/090..098.sql` in autocommit `psql -f` mode. (Historical note: the `#667` headless `systemctl --user daemon-reload` failure was resolved when `_install_pg_notify_listener` was removed from `nova-mind` and relocated to `nova-workspace` in `nova-mind#612`.)
 
 **When you update the schema with renames:** Add an entry to `memory/database/renames.json` so Step 1.5 can apply the rename before pgschema sees the diff. Without this, pgschema would interpret a rename as a drop + add, which would be blocked by the hazard check or lose existing data.
 
@@ -167,9 +167,7 @@ plugin's `extraction.apiKey` is wired by `agent-install.sh` as a SecretRef
 pointing at an `exec`-type `secrets.providers` entry — see
 `memory/INSTALLATION.md`'s "Exec Secret Provider Requirements" section
 (nova-mind#830) for the required `passEnv`/`jsonOnly`/`trustedDirs` provider
-config. An already-set environment variable (e.g. `OPENAI_API_KEY` for
-semantic recall embeddings, or a pre-injected `OPENROUTER_API_KEY`/
-`ANTHROPIC_API_KEY` for testing) still wins without calling `nova-op`.
+config. An already-set environment variable (e.g. a pre-injected `OPENROUTER_API_KEY` for testing; Anthropic was removed ecosystem-wide per `#1043989`) still wins without calling `nova-op`.
 
 ### 2. Script Permissions
 
@@ -181,28 +179,29 @@ chmod +x scripts/*.sh scripts/*.py
 psql -c "SELECT 1;"
 ```
 
-> **Note:** There is no standalone `process-input.sh` CLI for testing extraction end-to-end. Extraction runs via the `memory-extract` hook (`memory/scripts/extract_memories.py`), triggered by real message traffic through a channel with the hook enabled.
+> **Note:** There is no standalone `process-input.sh` CLI for testing extraction end-to-end. Inbound extraction runs via the `memory-extract` plugin (`memory/plugins/memory-extract/` → `memory/scripts/extract_memories.py`), triggered by real message traffic through a channel with the plugin enabled.
 
 ## OpenClaw Integration
 
-### 1. Install Hooks
+### 1. Install Hooks & Plugins Automatically
 
 ```bash
-# Run the agent installer (handles hook installation automatically)
-cd ~/.openclaw/workspace/nova-memory
+# Run the unified installer from the nova-mind repo root
+cd ~/.openclaw/workspace/nova-mind
 ./agent-install.sh
 ```
 
-The installer copies hooks to the OpenClaw hooks directory and enables them automatically.
+`agent-install.sh` automatically builds, validates (`openclaw config validate`), and installs:
+- `~/.openclaw/extensions/nova-mind-memory` (`plugins.slots.memory`, migrations `090–098`, `#430`)
+- `~/.openclaw/extensions/memory-extract` (`message_received` inbound extraction + `message_sent` outbound assistant transcript capture, `#726`/`#748`/`#860`)
+- `~/.openclaw/plugins/turn-context` (`before_prompt_build` entity/domain/recall/reminders, `#182`)
+- `~/.openclaw/hooks/session-init` and `~/.openclaw/hooks/db-bootstrap-context`
 
-### 2. Memory-Extract Plugin Installation (Manual)
+### 2. Verify Active Plugins & Memory Slot
 
 ```bash
-# Copy memory-extract plugin source
-cp -r ~/.openclaw/workspace/nova-memory/memory/plugins/memory-extract ~/.openclaw/workspace/extensions/memory-extract
-
-# Enable the plugin (e.g., by adding it to openclaw.json plugins.load.paths)
-openclaw plugins enable memory-extract
+openclaw plugins list
+openclaw memory status
 ```
 
 ### 3. Agent Configuration
@@ -586,8 +585,9 @@ sudo tail -f /var/log/postgresql/postgresql-16-main.log
 # Check cron job (memory-catchup ingests JSONL session transcripts on a schedule)
 crontab -l | grep memory-catchup
 
-# Verify the memory-extract hook is enabled
-openclaw hooks list
+# Verify memory-extract and nova-mind-memory plugins are enabled
+openclaw plugins list
+openclaw memory status
 
 # Check logs
 tail -f ~/.openclaw/logs/memory-catchup.log
@@ -603,7 +603,7 @@ psql -c "SELECT id, sender_name, failure_reason, created_at FROM extraction_fail
 grep 'Resolved extraction interpreter' ~/.openclaw/logs/*.log
 ```
 
-> **Note:** There is no standalone `process-input.sh` or `extract-memories.sh` CLI — extraction runs via the `memory-extract` hook (`memory/scripts/extract_memories.py`) as part of live message handling. Failed invocations (nonzero exit, timeout, spawn error, or JSON-parse failure — nova-mind#497) are captured as dead-letter rows in `extraction_failures` and can be replayed via `memory/scripts/extraction-replay.sh` — see the "Failure Handling" section in [memory-extraction-pipeline.md](memory-extraction-pipeline.md#1a-failure-handling-extraction_failures-dead-letter-table--replay-485).
+> **Note:** There is no standalone `process-input.sh` or `extract-memories.sh` CLI — inbound extraction runs via the `memory-extract` plugin (`memory/plugins/memory-extract/` → `memory/scripts/extract_memories.py`) as part of live message handling. Failed invocations (nonzero exit, timeout, spawn error, or JSON-parse failure — nova-mind#497) are captured as dead-letter rows in `extraction_failures` and can be replayed via `memory/scripts/extraction-replay.sh` — see the "Failure Handling" section in [memory-extraction-pipeline.md](memory-extraction-pipeline.md#1a-failure-handling-extraction_failures-dead-letter-table--replay-485).
 >
 > **Interpreter resolution (nova-mind#554, #555):** Both the hook and `extraction-replay.sh` resolve the Python interpreter used to run `extract_memories.py` via `EXTRACTION_PYTHON_CMD_OVERRIDE` env var → `python_cmd` in `memory-extraction-config.json` → agent venv python (`~/.local/share/<user>/venv/bin/python3`) → bare `python3`. If gateway logs show extractions failing with `ModuleNotFoundError`, or the resolved interpreter is bare `python3` on a host where a venv exists, the resolution chain picked the wrong interpreter — grep for `Resolved extraction interpreter` (as above) to see what was actually selected, then check `python_cmd` in `memory-extraction-config.json` and confirm the venv path exists. See the "Interpreter resolution" note in [memory-extraction-pipeline.md](memory-extraction-pipeline.md#1-memory-extract-hook--extract_memoriespy--real-time-extraction) for full detail.
 
@@ -624,17 +624,13 @@ WHERE schemaname = 'public'
 ORDER BY pg_total_relation_size(schemaname||'.'||tablename) DESC;
 ```
 
-### 4. Hook Integration Issues
+### 4. Plugin & Hook Integration Issues
 
 ```bash
-# Verify hook installation
+# Verify plugin and hook status
+openclaw plugins list
+openclaw memory status
 openclaw hooks list
-
-# Check hook logs
-tail -f ~/.openclaw/logs/hook-memory-extract.log
-
-# Test hook manually
-openclaw hooks run memory-extract '{"type": "message:received", "message": "test"}'
 ```
 
 ## Backup and Recovery

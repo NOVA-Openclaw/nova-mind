@@ -1,0 +1,30 @@
+{
+  "name": "@nova/nova-mind-memory",
+  "version": "0.1.0-430",
+  "description": "nova-mind memory-slot plugin: pgvector hybrid memory_search/memory_get, intent, maintenance, and flush against the per-agent nova-mind PostgreSQL database",
+  "type": "module",
+  "openclaw": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "runtimeExtensions": [
+      "./dist/index.js"
+    ]
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "pg": "^8.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/pg": "^8.0.0",
+    "tsx": "^4.23.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.4"
+  }
+}

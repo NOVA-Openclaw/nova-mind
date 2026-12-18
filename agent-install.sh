@@ -300,6 +300,210 @@ _install_memory_extract_plugin() {
     fi
 }
 
+# Helper: enable nova-mind-memory in openclaw.json (nova-mind#430, SE #1509).
+#
+# Config rules (canary/rollback-safe, TC-430-074/075):
+#   * load.paths: append the target (unique).
+#   * plugins.allow: append the plugin name ONLY when it already exists as
+#     an array — a fresh minimal staging config omits plugins.allow and we
+#     must NOT create it.
+#   * entries."nova-mind-memory": preserve every existing operator key;
+#     ensure enabled = (existing // true) and config.dreaming.enabled =
+#     (existing dreaming.enabled when dreaming is an object that has it,
+#     else false) — the deployed default stays dreaming OFF (memory-core
+#     stays unloaded until the operator flips the slot).
+#   * slots.memory: NOVA_MIND_MEMORY_SLOT (non-empty) wins; else an existing
+#     non-empty string is PRESERVED (NOVA prod pre-cutover, an operator
+#     rollback, or an already-active deployment); else (unset/null/empty —
+#     fresh nova-staging) set "nova-mind-memory".
+#
+# Safety (UNIVERSAL/CONFIG_SAFETY): backup with mode 600 via install, stage
+# the edit in mktemp (0600 by default), validate with `openclaw config
+# validate` when the CLI is available, restore the backup on validation
+# failure, and DELETE the backup once the new config is verified — never
+# keep secret-bearing backups around.
+#
+# Never prints config values (secrets discipline): ids, paths and slot names
+# only.
+_nova_mind_memory_config_edit() {
+    local cfg="$1"
+    local target_dir="$2"
+    local plugin_name="nova-mind-memory"
+    local slot_env="${NOVA_MIND_MEMORY_SLOT:-}"
+    local existing_slot
+    existing_slot=$(jq -r '.plugins.slots.memory // ""' "$cfg" 2>/dev/null)
+    local effective_slot
+    if [ -n "$slot_env" ]; then
+        effective_slot="$slot_env"
+        echo -e "  ${INFO} plugins.slots.memory set to '$effective_slot' (NOVA_MIND_MEMORY_SLOT)"
+    elif [ -n "$existing_slot" ]; then
+        effective_slot="$existing_slot"
+        echo -e "  ${INFO} plugins.slots.memory already '$existing_slot' — preserved (set NOVA_MIND_MEMORY_SLOT=nova-mind-memory to switch it)"
+    else
+        effective_slot="$plugin_name"
+    fi
+
+    local cfg_backup cfg_proposed
+    cfg_backup="${cfg}.bak.$(date +%Y%m%d-%H%M%S)$$"
+    if ! install -m 600 "$cfg" "$cfg_backup" 2>/dev/null; then
+        echo -e "  ${CROSS_MARK} Could not back up $cfg (refusing to edit)"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+    cfg_proposed=$(mktemp "${TMPDIR:-/tmp}/nmm-config.XXXXXX")
+    TMPFILES+=("$cfg_proposed")
+
+    if ! jq --arg path "$target_dir" --arg name "$plugin_name" --arg slot "$effective_slot" '
+        . as $root
+        | ($root.plugins.entries."nova-mind-memory" // {}) as $entry
+        | ($entry.config // {}) as $cfgobj
+        | (if (($cfgobj.dreaming | type) == "object" and ($cfgobj.dreaming | has("enabled")))
+           then $cfgobj.dreaming.enabled else false end) as $dreamEnabled
+        | ($entry.enabled // true) as $enabled
+        | $root
+        | .plugins.load.paths = ((.plugins.load.paths // []) + [$path] | unique)
+        | (if ((.plugins.allow // null) | type) == "array"
+           then .plugins.allow = ((.plugins.allow) + [$name] | unique)
+           else . end)
+        | .plugins.slots.memory = $slot
+        | .plugins.entries."nova-mind-memory" = ($entry * {
+            "enabled": $enabled,
+            "config": ($cfgobj * {"dreaming": {"enabled": $dreamEnabled}})
+          })
+    ' "$cfg" >"$cfg_proposed" 2>/dev/null || ! jq -e . "$cfg_proposed" >/dev/null 2>&1; then
+        echo -e "  ${CROSS_MARK} Could not stage nova-mind-memory config edit"
+        rm -f "$cfg_proposed" "$cfg_backup"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+
+    # Apply, then validate with the OpenClaw CLI when available; restore the
+    # backup on any validation failure.
+    cp "$cfg_proposed" "$cfg"
+    if command -v openclaw &>/dev/null; then
+        if ! openclaw config validate >/dev/null 2>&1; then
+            echo -e "  ${CROSS_MARK} openclaw config validate failed — restoring config backup"
+            cp "$cfg_backup" "$cfg"
+            rm -f "$cfg_proposed" "$cfg_backup"
+            VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+            return 1
+        fi
+    fi
+    # Backup verified no longer needed — delete immediately (CONFIG_SAFETY).
+    rm -f "$cfg_proposed" "$cfg_backup"
+    echo -e "  ${CHECK_MARK} nova-mind-memory enabled in OpenClaw config (plugins.slots.memory='$effective_slot')"
+    return 0
+}
+
+# Helper: install the nova-mind-memory plugin (nova-mind#430, SE #1509).
+# Builds TypeScript in the source tree so the deployed target carries only
+# runtime dependencies (#598, #724), applies the plugin's database migrations
+# 090-097 with autocommit psql, and enables the plugin in openclaw.json via
+# _nova_mind_memory_config_edit.
+#
+# Migration execution: `psql -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1
+# -f <file>` in AUTOCOMMIT mode — the -1/--single-transaction flag is
+# FORBIDDEN here: migration 090 commits per batch inside a DO block (a
+# wrapping transaction makes the COMMIT fail with 'invalid transaction
+# termination') and 096 uses CREATE INDEX CONCURRENTLY (illegal inside a
+# transaction).  Files run in lexicographic glob order (090..097).  Any
+# failure increments VERIFICATION_ERRORS and returns 1.
+#
+# Hermetic test escape hatch: DB migration execution is skipped ONLY when
+# AGENT_INSTALL_TEST_MODE=1 AND NOVA_MIND_MEMORY_TEST_SKIP_MIGRATIONS=1 —
+# never in a real install.
+_install_nova_mind_memory_plugin() {
+    local NMM_SOURCE="${1:-$SCRIPT_DIR/memory/plugins/nova-mind-memory}"
+    local NMM_TARGET="${2:-$EXTENSIONS_DIR/nova-mind-memory}"
+    local cfg="${OPENCLAW_CONFIG:-$OPENCLAW_DIR/openclaw.json}"
+
+    if [ ! -d "$NMM_SOURCE" ]; then
+        echo -e "  ${CROSS_MARK} nova-mind-memory plugin source not found at $NMM_SOURCE"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+
+    mkdir -p "$NMM_TARGET/dist"
+
+    # Copy source and config files (config.example.json when present).
+    local f
+    for f in package.json package-lock.json openclaw.plugin.json tsconfig.json config.example.json; do
+        if [ -f "$NMM_SOURCE/$f" ]; then
+            cp "$NMM_SOURCE/$f" "$NMM_TARGET/$f"
+        fi
+    done
+    echo -e "  ${CHECK_MARK} nova-mind-memory plugin config files copied"
+
+    # Build TypeScript in the source directory so the target only receives
+    # runtime dependencies (#598, #724).
+    if [ -d "$NMM_SOURCE/src" ]; then
+        _install_plugin_build_dependencies "$NMM_SOURCE" "nova-mind-memory" || return 1
+
+        echo "  Building nova-mind-memory TypeScript..."
+        local BUILD_LOG
+        BUILD_LOG=$(mktemp /tmp/nova-mind-memory-build-XXXXXX.log)
+        TMPFILES+=("$BUILD_LOG")
+        if (cd "$NMM_SOURCE" && "$NMM_SOURCE/node_modules/.bin/tsc") >"$BUILD_LOG" 2>&1; then
+            # Fresh dist every time: never leave stale build output in the target.
+            rm -rf "${NMM_TARGET:?}/dist"
+            mkdir -p "$NMM_TARGET/dist"
+            cp -r "$NMM_SOURCE/dist/"* "$NMM_TARGET/dist/"
+            echo -e "  ${CHECK_MARK} nova-mind-memory plugin built"
+            rm -f "$BUILD_LOG"
+        else
+            echo -e "  ${CROSS_MARK} nova-mind-memory plugin build failed"
+            tail -10 "$BUILD_LOG"
+            VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+            cd "$SCRIPT_DIR"
+            return 1
+        fi
+    fi
+
+    # Install runtime dependencies in the target directory (#598)
+    _install_runtime_dependencies "$NMM_TARGET" "nova-mind-memory" || return 1
+    cd "$SCRIPT_DIR"
+
+    # Migrations 090-097 (see header comment for the autocommit rule).
+    if [ "${AGENT_INSTALL_TEST_MODE:-}" = "1" ] && [ "${NOVA_MIND_MEMORY_TEST_SKIP_MIGRATIONS:-}" = "1" ]; then
+        echo -e "  ${INFO} nova-mind-memory DB migrations skipped (hermetic test mode)"
+    else
+        local mig_failed=0
+        local sql_file
+        for sql_file in "$NMM_SOURCE/database/migrations/"*.sql; do
+            [ -f "$sql_file" ] || continue
+            if psql -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f "$sql_file" >/dev/null 2>&1; then
+                echo -e "  ${CHECK_MARK} nova-mind-memory migration: $(basename "$sql_file")"
+            else
+                echo -e "  ${CROSS_MARK} nova-mind-memory migration FAILED: $(basename "$sql_file")"
+                mig_failed=1
+            fi
+        done
+        if [ "$mig_failed" -ne 0 ]; then
+            echo -e "  ${CROSS_MARK} nova-mind-memory migrations incomplete"
+            VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+            return 1
+        fi
+    fi
+
+    # Enable the plugin in openclaw.json (canary/rollback-safe rules —
+    # see _nova_mind_memory_config_edit).
+    if [ -f "$cfg" ] && command -v jq &>/dev/null; then
+        _nova_mind_memory_config_edit "$cfg" "$NMM_TARGET" || return 1
+    else
+        echo -e "  ${WARNING} Could not enable nova-mind-memory in config (missing config or jq)"
+        VERIFICATION_WARNINGS=$((VERIFICATION_WARNINGS + 1))
+    fi
+
+    # Verify installation
+    if [ -f "$NMM_TARGET/dist/index.js" ] && [ -f "$NMM_TARGET/openclaw.plugin.json" ]; then
+        echo -e "  ${CHECK_MARK} nova-mind-memory plugin installed to $NMM_TARGET"
+    else
+        echo -e "  ${CROSS_MARK} nova-mind-memory plugin installation incomplete"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+}
+
 # Helper: install the turn-context plugin's TypeScript build dependency.
 # Captures npm output so a peer-dependency failure is visible instead of
 # swallowed by >/dev/null 2>&1.  Exits non-zero on failure (#722).
@@ -1081,6 +1285,24 @@ verify_config() {
         echo -e "  ${WARNING} Legacy memory-extract hook directory still present at $OPENCLAW_DIR/hooks/memory-extract"
         VERIFICATION_WARNINGS=$((VERIFICATION_WARNINGS + 1))
     fi
+
+    # nova-mind-memory plugin (nova-mind#430): installed artifacts + config
+    # entry + the active memory slot.  The active slot is always REPORTED
+    # (never enforced here) so `--verify-only` shows the canary state.
+    if [ -f "$EXTENSIONS_DIR/nova-mind-memory/dist/index.js" ] && \
+       [ -f "$EXTENSIONS_DIR/nova-mind-memory/openclaw.plugin.json" ]; then
+        echo -e "  ${CHECK_MARK} nova-mind-memory plugin artifacts present"
+    else
+        echo -e "  ${WARNING} nova-mind-memory plugin artifacts missing at $EXTENSIONS_DIR/nova-mind-memory"
+        VERIFICATION_WARNINGS=$((VERIFICATION_WARNINGS + 1))
+    fi
+    if jq -e '.plugins.entries["nova-mind-memory"]' "$OPENCLAW_CONFIG" &>/dev/null; then
+        echo -e "  ${CHECK_MARK} nova-mind-memory plugin configured"
+    else
+        echo -e "  ${WARNING} nova-mind-memory plugin not found in OpenClaw config"
+        VERIFICATION_WARNINGS=$((VERIFICATION_WARNINGS + 1))
+    fi
+    echo -e "  ${INFO} plugins.slots.memory active: $(jq -r '.plugins.slots.memory // "unset"' "$OPENCLAW_CONFIG" 2>/dev/null)"
 
     # session-init remains a hook.
     local HOOK_CONFIG="$HOME/.openclaw/hooks.json"
@@ -3023,6 +3245,12 @@ echo ""
 echo "Memory-extract plugin installation..."
 
 _install_memory_extract_plugin "$SCRIPT_DIR/memory/plugins/memory-extract" "$EXTENSIONS_DIR/memory-extract" || exit 1
+
+# --- nova-mind-memory plugin (nova-mind#430): the memory-slot owner ---
+echo ""
+echo "nova-mind-memory plugin installation..."
+
+_install_nova_mind_memory_plugin "$SCRIPT_DIR/memory/plugins/nova-mind-memory" "$EXTENSIONS_DIR/nova-mind-memory" || exit 1
 
 # --- Memory scripts ---
 echo ""

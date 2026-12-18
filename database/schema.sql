@@ -5812,28 +5812,6 @@ $$;
 COMMENT ON FUNCTION notify_heartbeat_content_changed() IS 'Fires heartbeat_content_changed NOTIFY when HEARTBEAT rows in agent_bootstrap_context are inserted or updated. Consumed by agent_config_sync plugin to refresh workspace HEARTBEAT.md files.';
 
 --
--- Name: notify_schema_change(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION notify_schema_change()
-RETURNS event_trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-DECLARE payload text; obj record;
-BEGIN
-  SELECT INTO obj command_tag, object_type, schema_name, object_identity
-  FROM (SELECT DISTINCT ON (object_identity) command_tag, object_type, schema_name, object_identity
-        FROM pg_event_trigger_ddl_commands()) deduped LIMIT 1;
-  IF obj IS NOT NULL THEN
-    payload := json_build_object('command_tag', obj.command_tag, 'object_type', obj.object_type,
-      'schema_name', obj.schema_name, 'object_identity', obj.object_identity)::text;
-    PERFORM pg_notify('schema_changed', payload);
-  END IF;
-END;
-$$;
-
---
 -- Name: notify_system_config_changed(); Type: FUNCTION; Schema: -; Owner: -
 --
 

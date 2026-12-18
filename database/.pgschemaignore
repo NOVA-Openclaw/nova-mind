@@ -34,3 +34,14 @@ patterns = [
   "price_cache_v2",
   "*_local"
 ]
+
+[functions]
+patterns = [
+  # #838: superuser-only event-trigger functions installed out-of-band by
+  # the DBA (audit_soul_protect_*) and the nova-local schema-dumper helper
+  # (notify_schema_change, removed from schema.sql so peers never receive
+  # it).  Declaring them here keeps pgschema from planning changes to
+  # objects a non-superuser cannot create or replace.
+  "audit_soul_protect_*",
+  "notify_schema_change"
+]

@@ -3,8 +3,12 @@
 
 Reads an existing .pgschemaignore-style TOML file and appends each detected
 name to the appropriate section:
-  * relkind 'v' -> [views]
-  * relkind 'f' -> [tables]
+  * relkind 'v' -> [views] only (a view shadowing a schema.sql TABLE)
+  * relkind 'f' -> BOTH [tables] and [views] (#838 Defect 3): a peer
+    FOREIGN TABLE can shadow either a schema.sql TABLE or a schema.sql
+    VIEW (e.g. ai_model_param_issues), and pgschema checks the section
+    matching the schema.sql declaration — so a foreign table shadowing a
+    schema.sql VIEW must be ignored as a view as well as a table.
 
 Sections are created if absent.  Duplicate entries are ignored.
 """
@@ -128,7 +132,11 @@ def main(argv: list[str] | None = None) -> int:
         if relkind == "v":
             views.add(name)
         elif relkind == "f":
+            # #838 TC-838-043/044: a foreign table is injected into BOTH
+            # sections so pgschema ignores it whichever kind schema.sql
+            # declares (TABLE -> [tables], VIEW -> [views]).
             tables.add(name)
+            views.add(name)
         else:
             print(f"ERROR: unknown relkind '{relkind}' for {name}", file=sys.stderr)
             return 2

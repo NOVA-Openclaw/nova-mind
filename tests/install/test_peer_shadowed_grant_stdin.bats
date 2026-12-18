@@ -10,6 +10,11 @@ REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 _setup() {
     FAKE_HOME="$(mktemp -d)"
     FAKE_REPO="$(mktemp -d)"
+    # agent-install.sh hard-exits when ~/.openclaw/postgres.json is missing,
+    # which would kill the test process mid-setup; every installer-sourcing
+    # harness must provide the synthetic fixture (dummy values only).
+    mkdir -p "$FAKE_HOME/.openclaw"
+    printf '%s\n' '{' '  "host": "localhost",' '  "port": 5432,' '  "database": "test_memory",' '  "user": "testuser",' '  "password": ""' '}' >"$FAKE_HOME/.openclaw/postgres.json"
     mkdir -p "$FAKE_REPO/database" "$FAKE_REPO/memory/lib" "$FAKE_REPO/lib"
     cp "$REPO_ROOT/agent-install.sh" "$FAKE_REPO/agent-install.sh"
     cp "$REPO_ROOT/database/schema.sql" "$FAKE_REPO/database/schema.sql"

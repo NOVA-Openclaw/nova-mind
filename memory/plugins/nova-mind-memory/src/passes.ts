@@ -622,7 +622,7 @@ export async function runPromotePass(params: {
     async (pool: AgentPoolLike) => {
       const result = await pool.query(
         `SELECT theme, keywords::text AS keywords, source_fact_ids::text AS source_fact_ids,
-                recurrence_count
+                recurrence_count, review_pattern, reflection
          FROM nova_reflections
          WHERE agent_id = $1 AND audience_scope = 'agent-wide'
            AND recurrence_count >= $2
@@ -639,6 +639,11 @@ export async function runPromotePass(params: {
         keywords: JSON.parse(String(row.keywords ?? "[]")) as string[],
         factIds: JSON.parse(String(row.source_fact_ids ?? "[]")) as number[],
         recurrenceCount: Number(row.recurrence_count ?? 0),
+        // D11 (nova-mind#860, TC-430-055): carry F3's confirmed
+        // reasoning-model wording into pass 4 — review_pattern is the
+        // model's confirmed statement, reflection the pre-review text.
+        reviewPattern: String(row.review_pattern ?? "").trim(),
+        reflection: String(row.reflection ?? "").trim(),
       }));
     }
   );
@@ -793,11 +798,16 @@ export async function runPromotePass(params: {
   // weight (reinforced_at) instead of a near-duplicate (TC-430-108).
   if (promoteLessons) {
   for (const reflection of qualifying) {
-    const lesson = lessonTextForTheme(
-      reflection.theme,
-      reflection.keywords,
-      reflection.recurrenceCount
-    );
+    // D11: the lesson text PREFERS F3's confirmed reasoning wording —
+    // review_pattern (the model's confirmed statement) first, then the
+    // pre-review reflection text, then the deterministic boilerplate.
+    // The fallback chain is deterministic and stable per reflection, so
+    // re-runs produce byte-identical text and keep the normalized-text
+    // dedupe idempotent (TC-430-108).
+    const lesson =
+      reflection.reviewPattern ||
+      reflection.reflection ||
+      lessonTextForTheme(reflection.theme, reflection.keywords, reflection.recurrenceCount);
     const normalized = normalizeFactValue(lesson);
     const existing = lessons.find((l) => l.normalized === normalized);
     if (existing) {

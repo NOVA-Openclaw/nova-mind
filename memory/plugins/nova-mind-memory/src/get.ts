@@ -59,7 +59,7 @@ const PATH_PATTERN = /^[a-z_][a-z0-9_]{0,62}:[A-Za-z0-9_.-]{1,128}$/;
  * Parse and validate one get path.  Returns the components or a clean
  * error string; never throws, never touches the filesystem.
  */
-export function parseMemoryPath(path: string): { kind: "memory" | "sessions"; key: string; id?: number } | { error: string } {
+export function parseMemoryPath(path: string): { kind: "memory" | "sessions" | "flush_note"; key: string; id?: number } | { error: string } {
   if (typeof path !== "string" || path.length === 0 || path.length > 200) {
     return { error: "path must be a non-empty string under 200 characters" };
   }
@@ -81,6 +81,12 @@ export function parseMemoryPath(path: string): { kind: "memory" | "sessions"; ke
       return { error: "channel_transcripts ids are numeric" };
     }
     return { kind: "sessions", key, id: Number(key) };
+  }
+  // D9 (nova-mind#860, TC-430-062/096): flush notes serve through the
+  // memory corpus via nova_flush_notes (migration 095) — memory_search
+  // returns paths of this shape, so memory_get must round-trip them.
+  if (table === "flush_note") {
+    return { kind: "flush_note", key };
   }
   return { kind: "memory", key };
 }
@@ -137,6 +143,16 @@ export async function getMemoryRecord(params: {
       };
     }
 
+    // D9: flush notes are NOT marked with an audience scope (095 predates
+    // the F1 corpus marking), so a conversation audience NEVER reads one
+    // — a clean not_found, no existence leak (the C4/F1 rule).
+    if (parsed.kind === "flush_note" && params.scope?.kind === "conversation") {
+      return {
+        status: "not_found",
+        warnings: ["flush notes are not in this conversation's scope"],
+      };
+    }
+
     if (parsed.kind === "memory") {
       const rows = await registry.withAgent(agentId, async (pool) => {
         // source_type/source_id are BOUND parameters; the table name is a
@@ -156,6 +172,39 @@ export async function getMemoryRecord(params: {
         return { status: "not_found" };
       }
       return renderResult("memory", params.path, renderMemoryRecord(row as never), params);
+    }
+
+    // ── D9: flush notes (nova_flush_notes, migration 095) ──
+    // owner-private/operator scope only (denied to conversations above).
+    // flush_id is the host-derived dedupe key, so (agent_id, flush_id) is
+    // a unique lookup — same shape as the memory record fetch.
+    if (parsed.kind === "flush_note") {
+      const rows = await registry.withAgent(agentId, async (pool) => {
+        const result = await pool.query(
+          `SELECT flush_id, session_key, created_at, content ` +
+            `FROM nova_flush_notes ` +
+            `WHERE agent_id = $1 AND flush_id = $2 LIMIT 1`,
+          [agentId, parsed.key]
+        );
+        return result.rows ?? [];
+      });
+      assertCurrent();
+      const row = (rows[0] ?? undefined) as
+        | { flush_id?: unknown; session_key?: unknown; created_at?: unknown; content?: unknown }
+        | undefined;
+      if (!row) {
+        return { status: "not_found" };
+      }
+      // Deterministic 4-line header (the record-render convention) +
+      // content, windowed by the shared sliceRenderedLines tail.
+      const rendered = [
+        `[type]: flush_note`,
+        `[id]: ${String(row.flush_id ?? "")}`,
+        `[created]: ${String(row.created_at ?? "")}`,
+        `[session]: ${String(row.session_key ?? "")}`,
+        ...String(row.content ?? "").split("\n"),
+      ];
+      return renderResult("memory", params.path, rendered, params);
     }
 
     // ── Session records: conversation scope may read ONLY its own rows ──

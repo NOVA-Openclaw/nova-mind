@@ -246,7 +246,15 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
       expect(lessons.rows?.length).toBe(1);
       const lesson = lessons.rows![0] as Record<string, unknown>;
       expect(String(lesson.source)).toBe("nova-mind-memory");
-      expect(String(lesson.lesson)).toMatch(/^Recurring theme "telescope"/);
+      // DISCLOSED EDIT (D11, nova-mind#860): the lesson text now PREFERS
+      // the F3 review chain — review_pattern first, then the reflection
+      // text — over the keyword-detector boilerplate.  This test's
+      // confirming review sets pattern "The seeded theme recurs across
+      // the fixture facts." and pass 3 copies that into the reflection
+      // column, so the lesson carries it (was, pre-D11:
+      // /^Recurring theme "telescope"/).
+      expect(String(lesson.lesson)).toBe("The seeded theme recurs across the fixture facts.");
+      expect(String(lesson.lesson)).not.toMatch(/^Recurring theme/);
       expect(String(lesson.context)).toContain("telescope");
       expect(Number(lesson.confidence)).toBeGreaterThan(0);
 
@@ -614,5 +622,82 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
         await registry.closeAll();
       }
     }
+  );
+
+  it(
+    "D11 (nova-mind#860, TC-430-055 live): the promoted lesson text CARRIES F3's confirmed review_pattern (never the keyword-detector boilerplate), and re-runs stay idempotent",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      const theme = "d11-lunar-quarantine";
+      const pattern =
+        "Confirmed operational rule: keep the d11-lunar-quarantine probe " +
+        "under lunar quarantine until the winter solstice review.";
+      try {
+        await pool.query(
+          `INSERT INTO entities (id, name, type) VALUES (771, 'd11-entity', 'person')
+             ON CONFLICT DO NOTHING`
+        );
+        const factIds: number[] = [];
+        for (let i = 0; i < 2; i++) {
+          const inserted = await pool.query(
+            `INSERT INTO entity_facts (entity_id, key, value, durability, confidence)
+             VALUES (771, $1, $2, 'short_term', 0.5) RETURNING id`,
+            [`${theme}_${i}`, `${theme} fact ${i}`]
+          );
+          factIds.push(Number(inserted.rows?.[0]?.id));
+        }
+        // A CONFIRMED reflection whose reasoning-model review_pattern is
+        // the wording the lesson must carry (migration 097 columns).
+        await pool.query(
+          `INSERT INTO nova_reflections (agent_id, audience_scope, theme, keywords,
+             reflection, source_fact_ids, recurrence_count, cycle_id,
+             review_status, review_pattern, review_rationale, review_attempts)
+           VALUES ('nova', 'agent-wide', $1, $2::jsonb, $3, $4::jsonb, 2, 'd11-cycle',
+             'confirmed', $5, 'd11 fixture: confirmed by stub reviewer', 1)`,
+          [
+            theme,
+            JSON.stringify([theme]),
+            `Recurring theme "${theme}" (2 corroborating facts: ${theme}).`,
+            JSON.stringify(factIds),
+            pattern,
+          ]
+        );
+
+        await runPromotePass({
+          registry,
+          agentId: "nova",
+          promoteLessons: true,
+        });
+
+        const lessons = await pool.query(
+          `SELECT lesson FROM lessons WHERE lesson LIKE $1`,
+          [`%${theme}%`]
+        );
+        // The lesson EXISTS and its text IS the confirmed pattern —
+        // not the keyword-detector boilerplate (pre-D11 the lesson said
+        // `Recurring theme "..." (2 corroborating facts: ...)`).
+        expect(lessons.rows?.length).toBe(1);
+        const lessonText = String(lessons.rows?.[0]?.lesson);
+        expect(lessonText.startsWith(pattern)).toBe(true);
+        expect(lessonText).not.toMatch(/^Recurring theme/);
+
+        // Idempotency (normalized-text dedupe): a second promote with the
+        // same confirmed pattern MERGES into the same lesson row.
+        await runPromotePass({
+          registry,
+          agentId: "nova",
+          promoteLessons: true,
+        });
+        const again = await pool.query(
+          `SELECT lesson FROM lessons WHERE lesson LIKE $1`,
+          [`%${theme}%`]
+        );
+        expect(again.rows?.length).toBe(1);
+      } finally {
+        await registry.closeAll();
+      }
+    },
+    120_000
   );
 });

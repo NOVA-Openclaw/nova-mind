@@ -467,11 +467,21 @@ export async function fireIntents(params: {
  */
 const inflightImports = new Map<string, Promise<number>>();
 
-/** Resolve memory-core's store path (openclaw-agent-db.paths.ts:35). */
+/** Resolve memory-core's store path (openclaw-agent-db.paths.ts:35).
+ * D6 fix loop (nova-mind#860, TC-430-046): the real host layout is
+ * <state>/agents/<agentId>/agent/openclaw-agent.sqlite where <state> is
+ * ~/.openclaw by default and OPENCLAW_STATE_DIR when the host pins a state
+ * dir (resolveEffectiveAgentDir honors it) — e.g. nova-staging measured
+ * ~/.openclaw/agents/nova-staging/agent/openclaw-agent.sqlite. The
+ * pre-fix code inserted a bogus "state" segment
+ * (~/.openclaw/state/agents/...) that never exists, silently returning 0
+ * imported intents on every real boot. Exact parity with sweep.ts:73
+ * (resolveSessionStorePath) when OPENCLAW_STATE_DIR is unset. */
 export function resolveMemoryCoreStorePath(agentId: string): string {
   const override = process.env.NMM_INTENTS_STORE_PATH_OVERRIDE;
   if (override) return override;
-  return join(homedir(), ".openclaw", "state", "agents", agentId, "agent", "openclaw-agent.sqlite");
+  const stateDir = process.env.OPENCLAW_STATE_DIR || join(homedir(), ".openclaw");
+  return join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite");
 }
 
 /** Import once per boot per agent; returns the number of new rows. */

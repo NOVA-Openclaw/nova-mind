@@ -93,20 +93,28 @@ describe("C12a-beta: /dreaming owner route (real host function)", () => {
 describe("C12a-beta: tool-surface fallback catalog (TC-430-021)", () => {
   it("the ollama tools-mode directToolNames include memory_search/memory_get", async () => {
     const mod = await hostImport("src/agents/tool-surface-plan.ts");
-    // 12.13 restructured the catalog (the 12.2 single literal
-    // ["message","web_search","web_fetch","memory_search","memory_get"] is
-    // gone): web_search is now a conditional push, and the ollama-tools leg
-    // pushes the memory pair at tool-surface-plan.ts:152-153 under the SAME
-    // condition as before (model?.api === "ollama" && model.toolSearchMode ===
-    // "tools").  String search (no fragile regex), contract intact.
+    // TC-430-021 is VERSION-STRADDLING: the ollama tools-mode
+    // directToolNames must include memory_search/memory_get on EVERY
+    // supported host.  Two source shapes carry that contract:
+    //   * 12.13+ (restructured): a conditional push under
+    //     `model?.api === "ollama" && model.toolSearchMode === "tools"`
+    //     — `directToolNames.push("web_fetch", "memory_search",
+    //     "memory_get")` (tool-surface-plan.ts:152-153).
+    //   * pre-12.13 (11.10/12.2): one literal catalog
+    //     `["message","web_search","web_fetch","memory_search",
+    //     "memory_get"]`.
+    // Either form proves the contract; string search (no fragile regex).
     const source = fs.readFileSync(
       path.join(HOST_SRC, "src", "agents", "tool-surface-plan.ts"),
       "utf8"
     );
-    expect(source).toContain('model?.api === "ollama" && model.toolSearchMode === "tools"');
-    expect(source).toContain(
-      'directToolNames.push("web_fetch", "memory_search", "memory_get")'
+    const modern =
+      source.includes('model?.api === "ollama" && model.toolSearchMode === "tools"') &&
+      source.includes('directToolNames.push("web_fetch", "memory_search", "memory_get")');
+    const legacy = source.includes(
+      '"message", "web_search", "web_fetch", "memory_search", "memory_get"'
     );
+    expect(modern || legacy).toBe(true);
     void mod; // module loads cleanly under the harness resolver
   });
 });

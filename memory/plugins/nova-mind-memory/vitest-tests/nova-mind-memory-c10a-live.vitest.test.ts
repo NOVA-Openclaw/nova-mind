@@ -32,8 +32,10 @@ import {
   searchMemory,
   persistFlushNote,
   createMemoryFlushSaveTool,
+  getMemoryRecord,
 } from "../src/index.ts";
 import { resolveFlushPlan } from "../src/capability.ts";
+import { AGENT_WIDE } from "../src/audience.ts";
 
 const execFileAsync = promisify(execFile);
 const SOCKET_HOST = "/var/run/postgresql";
@@ -200,6 +202,88 @@ describe("nova-mind-memory C10a live: tools-arm flush against real DDL", () => {
       );
       expect(hit).toBeDefined();
       expect(String(hit!.snippet)).toContain("lunar calendar");
+    },
+    60_000
+  );
+
+  it(
+    "D9 (nova-mind#860, TC-430-062/096 live): memory_search's flush_note path ROUND-TRIPS through memory_get — ok, matching text, deterministic render",
+    async () => {
+      const registry = makeRegistry();
+      const pool = seedPools[0];
+      const flushId = "c10a-d9-roundtrip";
+      const notes =
+        "Pre-compaction context: the D9 round-trip note — deciding whether " +
+        "to keep the aurora watch schedule through the winter months.";
+      const saved = await persistFlushNote({
+        registry,
+        agentId: "nova",
+        sessionKey: "agent:nova:discord:channel:D9",
+        flushId,
+        notes,
+        deps: { embedFn: fakeEmbed },
+      });
+      expect(saved.status).toBe("saved");
+
+      // 1. memory_search surfaces it with path flush_note:<flush_id>.
+      const results = await searchMemory({
+        registry,
+        agentId: "nova",
+        query: "aurora watch schedule round-trip",
+        corpus: "memory",
+        config: normalizePluginConfig({}),
+        deps: { embedFn: fakeEmbed },
+      });
+      const hit = results.results.find(
+        (r: { path?: string }) => r.path === `flush_note:${flushId}`
+      );
+      expect(hit).toBeDefined();
+
+      // 2. The RETURNED path goes straight into memory_get — status ok
+      //    (before D9 the get side queried only memory_embeddings and
+      //    returned not_found for the very path search had handed out).
+      const got = await getMemoryRecord({
+        registry,
+        agentId: "nova",
+        path: hit!.path,
+        scope: AGENT_WIDE,
+      });
+      expect(got.status).toBe("ok");
+      expect(String(got.text)).toContain("D9 round-trip note");
+      // Deterministic 4-line header + content, byte-stable across calls.
+      const again = await getMemoryRecord({
+        registry,
+        agentId: "nova",
+        path: hit!.path,
+        scope: AGENT_WIDE,
+      });
+      expect(String(again.text)).toBe(String(got.text));
+
+      // 3. Conversation scope is DENIED a flush note (unmarked corpus —
+      //    the F1 rule), as a clean not_found, never content.
+      const denied = await getMemoryRecord({
+        registry,
+        agentId: "nova",
+        path: hit!.path,
+        scope: {
+          kind: "conversation",
+          agentId: "nova",
+          sessionKey: "agent:nova:discord:channel:D9",
+        },
+        corpus: "all",
+      });
+      expect(denied.status).toBe("not_found");
+      expect(JSON.stringify(denied)).not.toContain("D9 round-trip");
+
+      // 4. A foreign flush id is a clean not_found (no existence leak).
+      const missing = await getMemoryRecord({
+        registry,
+        agentId: "nova",
+        path: `flush_note:${flushId}-no-such`,
+        scope: AGENT_WIDE,
+      });
+      expect(missing.status).toBe("not_found");
+      void pool;
     },
     60_000
   );

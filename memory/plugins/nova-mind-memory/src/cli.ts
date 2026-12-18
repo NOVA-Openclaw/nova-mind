@@ -216,14 +216,30 @@ export async function reembedPendingFlushNotes(params: {
   return reembedded;
 }
 
-/** Register the `openclaw memory` command group on the host program. */
+/** Register the `openclaw memory` command group on the host program.
+ *
+ * D13a (nova-mind#860, TC-430-017/018): user/JSON output goes to a real
+ * STDOUT writer (default `process.stdout.write(line + "\n")`) — the
+ * previous `api.logger.info` wiring wrote to STDERR under a "[plugins]"
+ * prefix, leaving 0 bytes on stdout and breaking `| jq`.  `log` stays as
+ * a legacy capture override (existing tests use it); production passes
+ * neither and gets stdout.  Every action releases the registry's pooled
+ * connections in a `finally` — the previous omission hung CLI exit for
+ * OpenClaw's full 10s reaper window.
+ */
 export function registerMemoryCli(params: {
   program: CliCommandNode;
   config: NormalizedPluginConfig;
   registry: AgentDbRegistry;
+  /** Legacy capture hook (tests); production output goes to stdout. */
   log?: (line: string) => void;
+  /** D13a: injectable stdout writer; defaults to process.stdout. */
+  stdout?: (line: string) => void;
 }): void {
-  const log = params.log ?? (() => {});
+  const out =
+    params.stdout ??
+    params.log ??
+    ((line: string) => process.stdout.write(line + "\n"));
   const registry = params.registry;
   const configured = Object.keys(params.config.agentDatabases);
 
@@ -235,20 +251,25 @@ export function registerMemoryCli(params: {
   status.option("--agent <id>", "Limit to one agent id");
   status.option("--json", "Print machine-readable JSON");
   status.action(async (opts: { agent?: string; json?: boolean } = {}) => {
-    const agents = (opts.agent ? [opts.agent] : configured).slice(0, CLI_AGENT_CAP);
-    const lines: StatusLine[] = [];
-    for (const agentId of agents) {
-      lines.push(await collectStatusLine(registry, agentId));
-    }
-    if (opts.json) {
-      log(JSON.stringify({ plugin: "nova-mind-memory", agents: lines }));
-      return;
-    }
-    // Parity with cli-status.runtime.ts:182-191's provider labelling.
-    log(`Provider nova-mind-memory (memory slot owner, pgvector)`);
-    for (const line of lines) log(renderStatusLine(line));
-    if (agents.length === 0) {
-      log("no agents configured — set plugins.entries.nova-mind-memory.config.agentDatabases");
+    try {
+      const agents = (opts.agent ? [opts.agent] : configured).slice(0, CLI_AGENT_CAP);
+      const lines: StatusLine[] = [];
+      for (const agentId of agents) {
+        lines.push(await collectStatusLine(registry, agentId));
+      }
+      if (opts.json) {
+        out(JSON.stringify({ plugin: "nova-mind-memory", agents: lines }));
+        return;
+      }
+      // Parity with cli-status.runtime.ts:182-191's provider labelling.
+      out(`Provider nova-mind-memory (memory slot owner, pgvector)`);
+      for (const line of lines) out(renderStatusLine(line));
+      if (agents.length === 0) {
+        out("no agents configured — set plugins.entries.nova-mind-memory.config.agentDatabases");
+      }
+    } finally {
+      // D13a: never leave pooled connections for the CLI reaper to kill.
+      await registry.closeAll();
     }
   });
 
@@ -269,6 +290,10 @@ export function registerMemoryCli(params: {
         json?: boolean;
       } = {}
     ) => {
+      // D13a: the whole action body — guards included — runs under the
+      // finally, so even the missing-query rejection releases the
+      // registry's pools.
+      try {
       const query = opts.query ?? queryArg;
       if (!query) {
         // Parity with memory-core cli.ts:197's missing-query message shape.
@@ -293,20 +318,24 @@ export function registerMemoryCli(params: {
         config: params.config,
       });
       if (opts.json) {
-        log(JSON.stringify({ plugin: "nova-mind-memory", results: result.results }));
+        out(JSON.stringify({ plugin: "nova-mind-memory", results: result.results }));
         return;
       }
       for (const hit of result.results) {
         // Parity with cli-search-output.ts:46-47: score + path:lines + snippet.
         const snippet = String(hit.snippet ?? "").slice(0, CLI_SNIPPET_CHARS);
-        log(
+        out(
           `${hit.score.toFixed(3)} ${hit.path}:${hit.startLine}-${hit.endLine}` +
             (snippet ? ` — ${snippet}` : "")
         );
       }
-      if (result.warning) log(`warning: ${result.warning}`);
+      if (result.warning) out(`warning: ${result.warning}`);
+    } finally {
+      // D13a: never leave pooled connections for the CLI reaper to kill.
+      await registry.closeAll();
     }
-  );
+  }
+);
 
   const index = memory.command("index");
   index.description("Re-embed pending flush notes (bounded batch)");
@@ -316,25 +345,30 @@ export function registerMemoryCli(params: {
     async (
       opts: { agent?: string; limit?: string } = {}
     ) => {
-      const agents = (opts.agent ? [opts.agent] : configured).slice(0, CLI_AGENT_CAP);
-      const limit = Math.min(Math.max(1, Number(opts.limit ?? CLI_INDEX_BATCH) || CLI_INDEX_BATCH), CLI_INDEX_BATCH);
-      for (const agentId of agents) {
-        try {
-          const n = await reembedPendingFlushNotes({
-            registry,
-            agentId,
-            batchLimit: limit,
-          });
-          log(`agent=${agentId} reembedded=${n} (batch<=${limit})`);
-        } catch (err) {
-          // Clean failure: the pending rows simply stay pending; the output
-          // carries the stable reason code only — never a DSN, a stack, or
-          // a raw driver message (classifyCliError).
-          log(`agent=${agentId} index skipped reason=${classifyCliError(err)}`);
+      try {
+        const agents = (opts.agent ? [opts.agent] : configured).slice(0, CLI_AGENT_CAP);
+        const limit = Math.min(Math.max(1, Number(opts.limit ?? CLI_INDEX_BATCH) || CLI_INDEX_BATCH), CLI_INDEX_BATCH);
+        for (const agentId of agents) {
+          try {
+            const n = await reembedPendingFlushNotes({
+              registry,
+              agentId,
+              batchLimit: limit,
+            });
+            out(`agent=${agentId} reembedded=${n} (batch<=${limit})`);
+          } catch (err) {
+            // Clean failure: the pending rows simply stay pending; the output
+            // carries the stable reason code only — never a DSN, a stack, or
+            // a raw driver message (classifyCliError).
+            out(`agent=${agentId} index skipped reason=${classifyCliError(err)}`);
+          }
         }
-      }
-      if (agents.length === 0) {
-        log("no agents configured — nothing to index");
+        if (agents.length === 0) {
+          out("no agents configured — nothing to index");
+        }
+      } finally {
+        // D13a: never leave pooled connections for the CLI reaper to kill.
+        await registry.closeAll();
       }
     }
   );

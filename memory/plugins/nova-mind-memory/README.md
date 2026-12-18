@@ -20,14 +20,18 @@ in `tests/TEST-CASES-ISSUE-430.md`.
 
 ## Deployed config
 
-See `config.example.json`. The two load-bearing settings:
+See `config.example.json`. The three load-bearing settings:
 
 ```json
 {
   "plugins": {
     "slots": { "memory": "nova-mind-memory" },
     "entries": {
-      "nova-mind-memory": { "config": { "dreaming": { "enabled": false } } }
+      "nova-mind-memory": {
+        "enabled": true,
+        "hooks": { "allowConversationAccess": true },
+        "config": { "dreaming": { "enabled": false } }
+      }
     }
   }
 }
@@ -35,6 +39,10 @@ See `config.example.json`. The two load-bearing settings:
 
 - The slot flip selects this plugin for `memory_search`/`memory_get` and the
   memory capability.
+- `hooks.allowConversationAccess: true` is **required for a non-bundled
+  plugin** (D3, nova-mind#860): without it the host silently blocks this
+  plugin's `before_prompt_build` and `before_agent_reply` hooks — intent
+  firing and the zero-model maintenance claim both die quietly.
 - `dreaming.enabled: false` is **required**: with the slot on nova-mind-memory
   this is what keeps memory-core from loading as the dreaming sidecar
   (Judge ruling A; `resolveAuthorizedDreamingSidecar`,

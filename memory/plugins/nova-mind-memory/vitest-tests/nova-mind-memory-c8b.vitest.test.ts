@@ -32,6 +32,8 @@ import {
   insertMissingTranscripts,
   replayFailedExtractions,
   runSweepPass,
+  runExtractorViaStdin,
+  resolveMemoryCoreStorePath,
   resolveSessionStorePath,
   SWEEP_WINDOW_DAYS,
   MAX_EXTRACTION_RETRIES,
@@ -510,5 +512,82 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
       { trigger: "user", agentId: "nova" }
     );
     expect(wrongTrigger).toBeUndefined();
+  });
+
+  it("D5 (nova-mind#860): runExtractorViaStdin spawns through the REAL ESM import path — zero require(), real exit codes", async () => {
+    // Before D5 the function resolved child_process through CJS
+    // `require()` inside an ESM module — `require is not defined` crashed
+    // every live Pass 1 cycle.  This test executes the REAL spawn path
+    // with the extractor command injected at the env-override seam
+    // (EXTRACTION_*_OVERRIDE), no mocks on child_process at all:
+    // /bin/true exits 0, /bin/false exits 1.
+    const priorScript = process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE;
+    const priorPython = process.env.EXTRACTION_PYTHON_CMD_OVERRIDE;
+    try {
+      process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE = "/bin/true";
+      process.env.EXTRACTION_PYTHON_CMD_OVERRIDE = "/bin/true";
+      await expect(runExtractorViaStdin("hello", {})).resolves.toBe(0);
+      process.env.EXTRACTION_PYTHON_CMD_OVERRIDE = "/bin/false";
+      await expect(runExtractorViaStdin("hello", {})).resolves.toBe(1);
+    } finally {
+      if (priorScript === undefined) {
+        delete process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE;
+      } else {
+        process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE = priorScript;
+      }
+      if (priorPython === undefined) {
+        delete process.env.EXTRACTION_PYTHON_CMD_OVERRIDE;
+      } else {
+        process.env.EXTRACTION_PYTHON_CMD_OVERRIDE = priorPython;
+      }
+    }
+  });
+
+  it("D6 (nova-mind#860): resolveMemoryCoreStorePath matches the REAL host layout AND resolveSessionStorePath — no bogus state segment, OPENCLAW_STATE_DIR honored", async () => {
+    // The pre-fix path inserted a bogus "state" directory segment
+    // (~/.openclaw/state/agents/...), which never exists — silently
+    // skipping the boot intent import on every real host.
+    const { homedir } = await import("os");
+    const { join: j } = await import("path");
+    const agentId = "nova-staging";
+    const withEnv = async (
+      env: Record<string, string | undefined>,
+      fn: () => void
+    ) => {
+      const priors: Record<string, string | undefined> = {};
+      for (const [k, v] of Object.entries(env)) {
+        priors[k] = process.env[k];
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      try {
+        fn();
+      } finally {
+        for (const [k, v] of Object.entries(priors)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    };
+    // Default (unset OPENCLAW_STATE_DIR): exact parity with sweep.ts and
+    // the measured real layout ~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite.
+    await withEnv({ OPENCLAW_STATE_DIR: undefined }, () => {
+      const intentPath = resolveMemoryCoreStorePath(agentId);
+      const sweepPath = resolveSessionStorePath(agentId);
+      expect(intentPath).toBe(sweepPath);
+      expect(intentPath).toBe(
+        j(homedir(), ".openclaw", "agents", agentId, "agent", "openclaw-agent.sqlite")
+      );
+      expect(intentPath).not.toMatch(/[/^]state[/^]/);
+    });
+    // Pinned state dir: BOTH resolvers move together.
+    await withEnv({ OPENCLAW_STATE_DIR: "/tmp/nmm-s1-d6-state" }, () => {
+      expect(resolveMemoryCoreStorePath(agentId)).toBe(
+        j("/tmp/nmm-s1-d6-state", "agents", agentId, "agent", "openclaw-agent.sqlite")
+      );
+      expect(resolveSessionStorePath(agentId)).toBe(
+        j("/tmp/nmm-s1-d6-state", "agents", agentId, "agent", "openclaw-agent.sqlite")
+      );
+    });
   });
 });

@@ -3,6 +3,27 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync
 import { tmpdir } from "os";
 import { join } from "path";
 
+// D12 hermetic guard: the /dreaming handler test drives the REAL
+// register() with a configured agent, whose boot loop calls
+// openForAgent (probe) — vi.mock keeps every pg Pool in this file's
+// module graph a fake that fail-closes on first query, so no socket
+// code from pg ever runs here (the c11a E2 pattern).
+vi.mock("pg", () => ({
+  Pool: class FakePool {
+    options: Record<string, unknown> = {};
+    constructor(options?: Record<string, unknown>) {
+      this.options = options ?? {};
+    }
+    async query() {
+      throw new Error("hermetic-fake-pool: no real connections");
+    }
+    async end() {}
+    async connect() {
+      throw new Error("hermetic-fake-pool: no real connections");
+    }
+  },
+}));
+
 /**
  * C8a unit tests: the maintenance scheduler framework — hermetic.
  * Live tests (throwaway nova_mind_430_c8_* DBs, real advisory locks)
@@ -81,7 +102,10 @@ function fakeCron(seed: Array<Record<string, unknown>> = []) {
   return {
     jobs,
     list: async () => jobs.map((j) => ({ ...j })),
-    create: async (job: unknown) => {
+    // D4 (nova-mind#860): the REAL CronService exposes add(...) — the
+    // fake previously modeled create(...), which never existed on the
+    // host, hiding the params.cron.create runtime TypeError.
+    add: async (job: unknown) => {
       jobs.push({ ...(job as Record<string, unknown>), id: `job-${jobs.length + 1}` });
     },
     update: async (id: unknown, patch: Record<string, unknown>) => {
@@ -227,13 +251,13 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
     expect(ours[0].name).toBe(MAINTENANCE_CRON_NAME);
   });
 
-  it("TC-430-125: stopping the service cancels the scheduler (register wiring)", async () => {
+  it("TC-430-125 (D2, 2026.12.13 SDK): stop() AWAITS schedulerHandle.stop() and registry.closeAll(); cancel undefined is safe", async () => {
     // register() wiring: exercise it through the real entry with a fake
     // service-capturing API, then call stop() and assert cancel fired.
     const register = (await import("../src/index.ts")).default;
     const started: Array<{ start: (ctx: unknown) => Promise<void>; stop?: () => void }> = [];
     const scheduled: Array<Record<string, unknown>> = [];
-    const cancelled = { count: 0 };
+    const stopped = { count: 0 };
     const api = {
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
       pluginConfig: {},
@@ -250,13 +274,17 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
     register(api as never);
     const maintenance = started.find((s) => (s as { id?: string }).id === undefined || true);
     expect(started.length).toBeGreaterThanOrEqual(1);
-    const scopes: Array<{ cancel: () => void; signal: { aborted: boolean }; schedule: (e: Record<string, unknown>) => void }> = [];
+    // D2: the scope mock matches the REAL 12.13 SDK
+    // (service-scheduler.types.ts): ASYNC stop(), NO cancel member at all
+    // (cancel lives on schedule() handles) — proving the fallback path
+    // is safe when cancel is undefined.
+    const scopes: Array<{ stop: () => Promise<void>; signal: { aborted: boolean }; schedule: (e: Record<string, unknown>) => void }> = [];
     await maintenance.start({
       getCron: () => fakeCron(),
       scheduler: {
         scope: () => {
           const handle = {
-            cancel: () => { cancelled.count++; },
+            stop: async () => { stopped.count++; },
             signal: { aborted: false },
             schedule: (entry: Record<string, unknown>) => scheduled.push(entry),
           };
@@ -268,8 +296,125 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
       },
     });
     expect(scheduled.length).toBe(1); // the periodic reconcile
-    (maintenance as { stop?: () => void }).stop?.();
-    expect(cancelled.count).toBe(1);
+    // D2: stop() is now async — await it, then prove BOTH halves of the
+    // fix fired: the SDK's async stop() AND registry.closeAll().  The
+    // closeAll spy is on the prototype because register() builds its own
+    // registry internally.
+    const closeAllSpy = vi
+      .spyOn(AgentDbRegistry.prototype, "closeAll")
+      .mockResolvedValue(undefined);
+    const stopResult = (maintenance as { stop?: () => Promise<void> }).stop?.();
+    expect(stopResult).toBeInstanceOf(Promise);
+    await stopResult;
+    expect(stopped.count).toBe(1);
+    expect(closeAllSpy).toHaveBeenCalledTimes(1);
+    expect(scopes[0]).not.toHaveProperty("cancel"); // cancel undefined: zero errors
+    closeAllSpy.mockRestore();
+  });
+
+  it("D4 (nova-mind#860): AGENT_SELECTION_REQUIRED from cron.add is a clean owner-required outcome, never a thrown startup error", async () => {
+    // The REAL CronService.add throws an AGENT_SELECTION_REQUIRED error
+    // code when the multi-agent host cannot pick the agent
+    // (dreaming-cron.ts:247-252 parity).
+    const cron = {
+      list: async () => [] as Array<Record<string, unknown>>,
+      add: async () => {
+        throw Object.assign(new Error("agent selection required"), {
+          code: "AGENT_SELECTION_REQUIRED",
+        });
+      },
+      update: async () => undefined,
+      remove: async () => undefined,
+    };
+    const desired = buildMaintenanceCronJob(DEFAULT_MAINTENANCE_CRON);
+    const logged: string[] = [];
+    const result = await reconcileMaintenanceCron({
+      cron,
+      desired,
+      logger: { info: (m: string) => logged.push(m) },
+    });
+    expect(result.status).toBe("owner-required");
+    expect(result.removed).toBe(0);
+    expect(logged.join(" ")).toMatch(/owner-required/);
+    // Any OTHER error code still throws (the boot must not swallow
+    // genuine cron failures).
+    const cron2 = {
+      ...cron,
+      add: async () => {
+        throw Object.assign(new Error("genuine failure"), { code: "OTHER" });
+      },
+    };
+    await expect(
+      reconcileMaintenanceCron({ cron: cron2, desired })
+    ).rejects.toThrow(/genuine failure/);
+  });
+
+  it("D12 (nova-mind#860): /dreaming persists to the REAL agent (agentDatabases nova-staging, no main) and reports a COHERENT post-toggle status", async () => {
+    // D12: the persistence agentId must resolve ctx.agentId first, then
+    // the first configured agentDatabases key — the hardcoded "main"
+    // probed an unprovisioned agent on staging/peer hosts.
+    const register = (await import("../src/index.ts")).default;
+    const commands: Array<{
+      name: string;
+      requiredScopes?: string[];
+      handler: (ctx: {
+        args?: string;
+        senderIsOwner?: boolean;
+        agentId?: string;
+      }) => Promise<{ text: string }>;
+    }> = [];
+    const api = {
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      pluginConfig: {
+        // Staging shape: NO "main" key — only nova-staging.
+        agentDatabases: { "nova-staging": { database: "nova_staging_memory" } },
+      },
+      registerMemoryCapability: () => undefined,
+      registerTool: () => undefined,
+      registerService: () => undefined,
+      registerCli: () => undefined,
+      on: () => undefined,
+      registerCommand: (cmd: (typeof commands)[number]) => {
+        commands.push(cmd);
+      },
+    };
+    // Hermetic: the boot-loop intent import must probe a scratch path,
+    // never the live ~/.openclaw/agents store (the C7b policy rule).
+    const priorStore = process.env.NMM_INTENTS_STORE_PATH_OVERRIDE;
+    process.env.NMM_INTENTS_STORE_PATH_OVERRIDE = join(
+      tmpdir(),
+      "nmm-s1-d12-no-store.sqlite"
+    );
+    register(api as never);
+    const dreaming = commands.find((c) => c.name === "dreaming");
+    expect(dreaming).toBeDefined();
+    // Spy on the registry prototype: register() builds its own registry.
+    const persistSpy = vi
+      .spyOn(AgentDbRegistry.prototype, "withAgent")
+      // eslint-disable-next-line @typescript/no-explicit-any
+      .mockResolvedValue(undefined as never);
+    try {
+      const off = await dreaming!.handler({ args: "off", senderIsOwner: true });
+      // Persistence followed the REAL configured agent, never "main".
+      const calls = persistSpy.mock.calls.map((c) => String(c[0]));
+      expect(calls.some((c) => c.includes("nova-staging"))).toBe(true);
+      expect(calls.some((c) => c === "main")).toBe(false);
+      // Coherent statusLine: computed AFTER the toggle (enabled=false).
+      expect(off.text).toMatch(/^Maintenance disabled\./);
+      expect(off.text).toMatch(/maintenance: disabled/);
+      expect(off.text).not.toMatch(/maintenance: enabled/);
+      // on: re-enables and reports enabled coherently.
+      const on = await dreaming!.handler({ args: "on", senderIsOwner: true });
+      expect(on.text).toMatch(/^Maintenance enabled\./);
+      expect(on.text).toMatch(/maintenance: enabled/);
+    } finally {
+      persistSpy.mockRestore();
+      if (priorStore === undefined) {
+        delete process.env.NMM_INTENTS_STORE_PATH_OVERRIDE;
+      } else {
+        process.env.NMM_INTENTS_STORE_PATH_OVERRIDE = priorStore;
+      }
+    }
   });
 
   it("TC-430-056: a full cycle writes nothing to MEMORY.md, DREAMS.md or memory/*.md", async () => {

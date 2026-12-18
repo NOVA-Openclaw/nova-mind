@@ -110,7 +110,10 @@ function makeFakeProgram(): {
   return { program: node(), actions, logs };
 }
 
-/** Registry fake whose every operation fails with the given driver error. */
+/** Registry fake whose every operation fails with the given driver error.
+ * D13a (nova-mind#860, disclosed): closeAll added — the REAL registry has
+ * had it since C3, and the CLI actions now release pools in a finally;
+ * the stale fake (openForAgent/withAgent only) threw on closeAll. */
 function failingRegistry(err: Error): unknown {
   return {
     openForAgent: vi.fn(async () => {
@@ -119,6 +122,7 @@ function failingRegistry(err: Error): unknown {
     withAgent: vi.fn(async () => {
       throw err;
     }),
+    closeAll: vi.fn(async () => undefined),
   };
 }
 

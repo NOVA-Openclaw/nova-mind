@@ -65,11 +65,17 @@ export const SWEEP_WINDOW_DAYS = 7;
 /** Cost bound for one store read pass (single bounded SELECT). */
 const SWEEP_STORE_BATCH = 200;
 
-/** Resolve the per-agent session store path (openclaw-agent-db.paths.ts:35). */
+/** Resolve the per-agent session store path (openclaw-agent-db.paths.ts:35).
+ * D6 parity twin of intents.ts resolveMemoryCoreStorePath: the state root is
+ * OPENCLAW_STATE_DIR when the host pins one (resolveEffectiveAgentDir
+ * honors it), else ~/.openclaw — both resolvers MUST agree on the layout,
+ * <state>/agents/<agentId>/agent/openclaw-agent.sqlite, or the C7b import
+ * and the C8 sweep would read different stores. */
 export function resolveSessionStorePath(agentId: string): string {
   const override = process.env.NMM_SESSION_STORE_PATH_OVERRIDE;
   if (override) return override;
-  return join(homedir(), ".openclaw", "agents", agentId, "agent", "openclaw-agent.sqlite");
+  const stateDir = process.env.OPENCLAW_STATE_DIR || join(homedir(), ".openclaw");
+  return join(stateDir, "agents", agentId, "agent", "openclaw-agent.sqlite");
 }
 
 /** One missed message found in the store. */

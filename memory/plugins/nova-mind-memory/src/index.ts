@@ -25,7 +25,11 @@
 
 import { normalizePluginConfig, type PluginConfigError } from "./config.js";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
+// D5 (nova-mind#860, TC-430-051/052): ESM top-level import — the previous
+// in-function `require("node:child_process")` crashed every live Pass 1
+// cycle with `require is not defined` (the package is "type": "module").
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import type { PluginApi } from "./plugin-types.js";
 import { buildMemoryCapability } from "./capability.js";
@@ -126,7 +130,11 @@ export default function register(api: PluginApi): void {
         program: ctx.program as unknown as CliCommandNode,
         config,
         registry,
-        log: (line) => api.logger.info(line),
+        // D13a (nova-mind#860, TC-430-017/018): NO log override — CLI
+        // output (including --json) writes to process.stdout so `| jq`
+        // works; api.logger.info goes to stderr under a "[plugins]"
+        // prefix. Errors still surface through the thrown Error path the
+        // host renders (reason codes sanitized in cli.ts).
       });
     },
     {
@@ -209,7 +217,11 @@ export default function register(api: PluginApi): void {
   //    following memory-core's pattern (dreaming.ts:550-570 —
   //    apiVersion 2, ctx.scheduler.scope(), reconcile by declaration
   //    key at start and periodically: dreaming.ts:455-468). ──
-  let schedulerHandle: { cancel: () => void; signal: { aborted: boolean } } | undefined;
+  // D2 (2026.12.13 SDK, service-scheduler.types.ts): the scope handle
+  // exposes ASYNC stop(): Promise<void> — cancel() lives on schedule()
+  // handles, NOT on the scope. signal is a real AbortSignal (structural:
+  // { aborted } suffices for our reads).
+  let schedulerHandle: { stop: () => Promise<void>; signal: { aborted: boolean } } | undefined;
   api.registerService({
     apiVersion: 2,
     id: "nova-mind-memory-maintenance",
@@ -242,10 +254,30 @@ export default function register(api: PluginApi): void {
       });
     },
     stop() {
-      // close() cancels the scheduler (TC-430-125): no further reconcile
-      // or cycle fires after the service stops.
-      schedulerHandle?.cancel();
-      schedulerHandle = undefined;
+      // D2 fix loop (nova-mind#860, TC-430-124/125): the real 12.13
+      // scheduler scope exposes async stop() — the previous cancel() call
+      // threw `schedulerHandle?.cancel is not a function` on every
+      // hot-reload/shutdown, degrading the service and hanging the
+      // gateway's systemd stop for the full 90s TimeoutStopSec.  The
+      // legacy cancel?.() survives ONLY as a fallback for pre-12.13
+      // mocks that never exposed stop.
+      return (async () => {
+        const handle = schedulerHandle as
+          | { stop?: () => Promise<void> | void; cancel?: () => void }
+          | undefined;
+        if (handle) {
+          if (typeof handle.stop === "function") {
+            await handle.stop();
+          } else {
+            handle.cancel?.();
+          }
+        }
+        schedulerHandle = undefined;
+        // D2 second half: release every pooled DB connection so plugin
+        // retirement never leaves owned resources behind (no
+        // `Plugin nova-mind-memory is retiring; resources remain`).
+        await registry.closeAll();
+      })();
     },
   });
 
@@ -397,12 +429,23 @@ export default function register(api: PluginApi): void {
       const state = getMaintenanceState(registry);
       const args = (ctx.args ?? "").trim();
       const first = args.split(/\s+/)[0]?.toLowerCase() ?? "";
-      const statusLine =
+      // D12 fix loop (nova-mind#860, TC-430-057/058): the persistence
+      // agentId must follow the session's REAL agent — the hardcoded
+      // "main" probed an unprovisioned agent on every peer/staging host
+      // (nova-staging), dropping the toggle entirely. Resolution order:
+      // the session's own agent, then the first configured agentDatabases
+      // key, then the OS user (the <user>_memory convention), else main.
+      const persistenceAgentId =
+        ctx.agentId ??
+        Object.keys(config.agentDatabases)[0] ??
+        userInfo().username ??
+        "main";
+      const renderStatusLine = () =>
         `nova-mind-memory maintenance: ${state.enabled ? "enabled" : "disabled"}, ` +
         `last cycle ${state.lastCycleAt ? new Date(state.lastCycleAt).toISOString() : "never"}, ` +
         `declaration ${MAINTENANCE_DECLARATION_KEY}`;
       if (!first || first === "help" || first === "status") {
-        return { text: statusLine };
+        return { text: renderStatusLine() };
       }
       if (first === "on" || first === "off") {
         // Owner gating mirrors dreaming-command.ts:63-68.
@@ -410,10 +453,14 @@ export default function register(api: PluginApi): void {
           return { text: "/dreaming on|off requires owner status." };
         }
         state.enabled = first === "on";
+        // D12: statusLine is computed AFTER the toggle — the previous
+        // pre-toggle snapshot printed the stale state ("Maintenance
+        // disabled. ... maintenance: enabled").
+        const statusLine = renderStatusLine();
         // Persist the toggle so the flag survives gateway restarts
         // (review item 2).  Best-effort.
         try {
-          await persistMaintenanceState({ registry, agentId: "main" });
+          await persistMaintenanceState({ registry, agentId: persistenceAgentId });
         } catch {
           /* commands never throw */
         }
@@ -421,7 +468,7 @@ export default function register(api: PluginApi): void {
           text: `Maintenance ${state.enabled ? "enabled" : "disabled"}. ${statusLine}`,
         };
       }
-      return { text: `Usage: /dreaming status|on|off. ${statusLine}` };
+      return { text: `Usage: /dreaming status|on|off. ${renderStatusLine()}` };
     },
   });
 
@@ -529,7 +576,9 @@ function createIntentTool(params: {
  *               (extraction.ts:347-355)
  *            -> "python3"                        (extraction.ts:357)
  * Injectables keep the resolver PURE for tests — the resolver never
- * spawns anything; execution happens only in runExtractorViaStdin.
+ * spawns anything; execution happens only in runExtractorViaStdin
+ * (exported for the D5 ESM regression test: the function must spawn
+ * through the real ESM child_process import path).
  */
 export function resolveExtractorCommand(
   io: {
@@ -588,11 +637,10 @@ export function resolveExtractorCommand(
  * parity; never shell args).  The script + interpreter resolve exactly
  * like memory-extract's handler — resolveExtractorCommand, above.
  */
-function runExtractorViaStdin(
+export async function runExtractorViaStdin(
   body: string,
   env: Record<string, string>
 ): Promise<number> {
-  const { spawn } = require("node:child_process") as typeof import("node:child_process");
   const { script, python } = resolveExtractorCommand();
   return new Promise((resolve) => {
     const child = spawn(python, [script], {

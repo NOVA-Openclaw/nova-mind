@@ -122,6 +122,19 @@ function makeFakeProgram(): { program: CliCommandNode; root: RecordedCommand } {
   return { program: node(root), root };
 }
 
+/** D13a (nova-mind#860): capture process.stdout.write — CLI output now
+ * writes to STDOUT (default writer), never the plugin logger (stderr). */
+function captureStdout(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const spy = vi.spyOn(process.stdout, "write").mockImplementation(
+    ((chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    }) as never
+  );
+  return { lines, restore: () => spy.mockRestore() };
+}
+
 interface CliCapture {
   api: PluginApi;
   program: ReturnType<typeof makeFakeProgram>["root"];
@@ -242,8 +255,16 @@ describe("nova-mind-memory C11a: CLI wiring (TC-430-017/018 unit halves)", () =>
     expect(
       pgMock.FakePool.instances.some((i) => String(i.options.database).includes("nova_memory"))
     ).toBe(true);
-    // The CLI still reports through the fake — status stays functional.
-    expect(capture.logs.join("\n")).toMatch(/agent=nova status=ready/);
+    // D13a: the CLI still reports status=ready — through STDOUT now
+    // (the default writer), not the plugin logger.
+    const out = captureStdout();
+    const status2 = capture.program.subcommands.get("memory")!.subcommands.get("status")!;
+    try {
+      await status2.action!({ agent: "nova" });
+      expect(out.lines.join("\n")).toMatch(/agent=nova status=ready/);
+    } finally {
+      out.restore();
+    }
   });
 
   it("TC-430-017 (unit): register() wires `openclaw memory` status|search|index through registerCli", () => {
@@ -271,8 +292,15 @@ describe("nova-mind-memory C11a: CLI wiring (TC-430-017/018 unit halves)", () =>
         text.includes("count(*)") ? { rows: [{ n: 3 }] } : undefined,
     ]);
     // The action is invoked with the registry the real wiring closed over.
-    await status.action!({}); // no opts — all configured agents
-    const output = capture.logs.join("\n");
+    // D13a: output lands on STDOUT via the default writer (never logger).
+    const out = captureStdout();
+    let output: string;
+    try {
+      await status.action!({}); // no opts — all configured agents
+      output = out.lines.join("\n");
+    } finally {
+      out.restore();
+    }
     expect(output).toMatch(/Provider nova-mind-memory \(memory slot owner, pgvector\)/);
     expect(output).toMatch(/agent=nova status=ready/);
     // No secrets: never the DSN, host, or database name in ANY output.
@@ -301,8 +329,69 @@ describe("nova-mind-memory C11a: CLI wiring (TC-430-017/018 unit halves)", () =>
     void status;
     // (Registry-level unavailability is covered by the c3/c10 suites;
     // here the scoped single-agent path is the point.)
-    await status.action!({ agent: "nova" });
-    expect(capture.logs.some((l) => l.includes("agent=nova"))).toBe(true);
+    const out = captureStdout();
+    try {
+      await status.action!({ agent: "nova" });
+      expect(out.lines.some((l) => l.includes("agent=nova"))).toBe(true);
+    } finally {
+      out.restore();
+    }
+  });
+
+  it("D13a (nova-mind#860, TC-430-017/018): status --json writes PARSEABLE JSON to stdout (not the logger) and releases the registry on success", async () => {
+    const capture = makeCliApi({
+      agentDatabases: { nova: { database: "nova_memory" } },
+    });
+    const status = capture.program.subcommands.get("memory")!.subcommands.get("status")!;
+    const closeAllSpy = vi
+      .spyOn(AgentDbRegistry.prototype, "closeAll")
+      .mockResolvedValue(undefined);
+    const out = captureStdout();
+    const loggerInfoCalls: string[] = [];
+    const apiLogger = capture.api.logger as { info?: (m: string) => void };
+    const priorInfo = apiLogger.info?.bind(apiLogger);
+    (apiLogger as { info?: (m: string) => void }).info = (m: string) => {
+      loggerInfoCalls.push(String(m));
+      priorInfo?.(m);
+    };
+    try {
+      await status.action!({ agent: "nova", json: true });
+      // The output is on STDOUT, parseable JSON, and the logger saw none
+      // of it (logger goes to stderr under a "[plugins]" prefix —
+      // breaking `| jq` before D13a).
+      expect(out.lines.join("")).not.toBe("");
+      const parsed = JSON.parse(out.lines.map((l) => l.replace(/\n$/, "")).join(""));
+      expect(parsed.plugin).toBe("nova-mind-memory");
+      expect(Array.isArray(parsed.agents)).toBe(true);
+      expect(
+        loggerInfoCalls.some((l) => l.includes("agent=nova"))
+      ).toBe(false);
+      // Registry released even on success.
+      expect(closeAllSpy).toHaveBeenCalled();
+    } finally {
+      out.restore();
+      closeAllSpy.mockRestore();
+    }
+  });
+
+  it("D13a: a throwing search action still releases the registry (closeAll in finally), and the thrown error keeps its message", async () => {
+    const capture = makeCliApi({
+      agentDatabases: { nova: { database: "nova_memory" } },
+    });
+    const search = capture.program.subcommands.get("memory")!.subcommands.get("search")!;
+    const closeAllSpy = vi
+      .spyOn(AgentDbRegistry.prototype, "closeAll")
+      .mockResolvedValue(undefined);
+    try {
+      // Missing query throws inside the action — the finally must still
+      // run closeAll (no 10s CLI-reaper hang on the error path).
+      await expect(search.action!(undefined, {})).rejects.toThrow(
+        /Missing search query/
+      );
+      expect(closeAllSpy).toHaveBeenCalled();
+    } finally {
+      closeAllSpy.mockRestore();
+    }
   });
 
   it("TC-430-018 (unit): search prints score + path:lines + snippet; missing query throws the parity message", async () => {

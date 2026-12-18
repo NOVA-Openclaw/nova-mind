@@ -234,6 +234,10 @@ export interface PluginApi {
       args?: string;
       senderIsOwner?: boolean;
       config?: Record<string, unknown>;
+      /** D12 (nova-mind#860): the session's own agent id when the host
+       * provides one — persistence must follow the real agent, never a
+       * hardcoded "main" (the <agent>_memory resolution). */
+      agentId?: string;
     }) => Promise<{ text: string }>;
   }): void;
   /** C8: the maintenance service (dreaming.ts:550-570 shape). */
@@ -244,18 +248,23 @@ export interface PluginApi {
     start: (ctx: {
       getCron?: () => {
         list: (o?: { includeDisabled?: boolean }) => Promise<Array<Record<string, unknown>>>;
-        create: (job: unknown) => Promise<unknown>;
+        // D4 (2026.12.13 SDK, dreaming-cron.ts:83): the CronService adds
+        // jobs via add(...) — create(...) never existed on the real host.
+        add: (job: unknown) => Promise<unknown>;
         update: (id: unknown, patch: Record<string, unknown>) => Promise<unknown>;
         remove: (id: unknown) => Promise<unknown>;
       };
       scheduler: {
-        scope: () => { cancel: () => void; signal: { aborted: boolean }; schedule: (entry: Record<string, unknown>) => void };
+        // D2 (2026.12.13 SDK, service-scheduler.types.ts
+        // PluginServiceSchedulerV1): scope() exposes ASYNC stop();
+        // cancel() lives on schedule() handles, not the scope.
+        scope: () => { stop: () => Promise<void>; signal: { aborted: boolean }; schedule: (entry: Record<string, unknown>) => void };
         schedule: (entry: Record<string, unknown>) => void;
         signal: { aborted: boolean };
       };
       stateDir?: string;
       config?: Record<string, unknown>;
     }) => Promise<void>;
-    stop?: () => void;
+    stop?: () => void | Promise<void>;
   }): void;
 }

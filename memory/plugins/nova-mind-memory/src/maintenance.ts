@@ -311,15 +311,23 @@ export function buildMaintenanceCronJob(cron: string): {
 
 /**
  * Reconcile the managed job by declaration key (the dreaming-cron.ts:189
- * pattern, restricted to OUR key): create when absent, patch when the
+ * pattern, restricted to OUR key): add when absent, patch when the
  * definition drifted, prune our own duplicates.  Idempotent by key —
  * three boots in a row leave exactly one job (TC-430-050).
+ *
+ * D4 fix loop (nova-mind#860, TC-430-049/050): the REAL OpenClaw
+ * CronService exposes `add(...)`, NOT `create(...)` (dreaming-cron.ts:83 —
+ * `add: (input: ManagedCronJobCreate) => Promise<unknown>`), and `add`
+ * can throw an AGENT_SELECTION_REQUIRED error code when the host runs
+ * multiple agents and cannot pick one (dreaming-cron.ts:247-252 treats it
+ * as `owner-required`).  We mirror that: an agent-selection stall is a
+ * clean `owner-required` outcome, never a thrown startup error.
  */
 export async function reconcileMaintenanceCron(params: {
-  cron: { list: (o?: { includeDisabled?: boolean }) => Promise<Array<Record<string, unknown>>>; create: (job: unknown) => Promise<unknown>; update: (id: unknown, patch: Record<string, unknown>) => Promise<unknown>; remove: (id: unknown) => Promise<unknown> };
+  cron: { list: (o?: { includeDisabled?: boolean }) => Promise<Array<Record<string, unknown>>>; add: (job: unknown) => Promise<unknown>; update: (id: unknown, patch: Record<string, unknown>) => Promise<unknown>; remove: (id: unknown) => Promise<unknown> };
   desired: ReturnType<typeof buildMaintenanceCronJob>;
   logger?: { info?: (m: string) => void };
-}): Promise<{ status: "added" | "updated" | "noop"; removed: number }> {
+}): Promise<{ status: "added" | "updated" | "noop" | "owner-required"; removed: number }> {
   const all = await params.cron.list({ includeDisabled: true });
   // ONLY our declaration key: memory-core's job is never listed, patched
   // or removed here (TC-430-049's both-directions guarantee).
@@ -327,7 +335,23 @@ export async function reconcileMaintenanceCron(params: {
     (job) => job.declarationKey === MAINTENANCE_DECLARATION_KEY
   );
   if (ours.length === 0) {
-    await params.cron.create(params.desired);
+    try {
+      await params.cron.add(params.desired);
+    } catch (err) {
+      // dreaming-cron.ts:247-252 parity: AGENT_SELECTION_REQUIRED means the
+      // host needs an operator to pick the agent (multi-agent gateway) —
+      // the job is NOT created, and the boot must not fail.
+      const code = String(
+        (err as { code?: unknown })?.code ??
+          (err as { error?: { code?: unknown } })?.error?.code ??
+          ""
+      );
+      if (code !== "AGENT_SELECTION_REQUIRED") throw err;
+      params.logger?.info?.(
+        "nova-mind-memory: maintenance cron needs agent selection (owner-required); job not created."
+      );
+      return { status: "owner-required", removed: 0 };
+    }
     params.logger?.info?.("nova-mind-memory: created maintenance cron job.");
     return { status: "added", removed: 0 };
   }

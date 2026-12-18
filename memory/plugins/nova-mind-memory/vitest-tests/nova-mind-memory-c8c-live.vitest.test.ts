@@ -404,7 +404,8 @@ describe("nova-mind-memory C8c: live maintenance + sweep (TC-430-049-051/052/109
       const jobs: Array<Record<string, unknown>> = [];
       const cron = {
         list: async () => jobs.map((j) => ({ ...j })),
-        create: async (job: unknown) => {
+        // D4 (nova-mind#860): the REAL CronService exposes add(...).
+        add: async (job: unknown) => {
           const j = job as Record<string, unknown>;
           jobs.push({ ...j, id: `job-${jobs.length + 1}` });
         },

@@ -11,15 +11,18 @@ The memory extraction pipeline automatically transforms natural language convers
 There are two related but distinct paths into nova-memory:
 
 ```
-Real-time path (per-message):
-Incoming message → memory-extract plugin → extract_memories.py → PostgreSQL
+Real-time inbound path (message_received):
+Incoming message → memory-extract plugin → channel_sessions/channel_transcripts (role='user', post-dedupe +1)
+                                         → extract_memories.py (OpenRouter LLM) → PostgreSQL
+                                              ↓ (nonzero exit / timeout / spawn error / json_parse_failure)
+                                        extraction_failures dead-letter row (status='pending', #485/#497)
                                               ↓
-                                        Claude API extraction
-                                        (LLM judges durability/category/confidence per fact)
-                                              ↓ (nonzero exit / timeout / spawn error)
-                                        extraction_failures dead-letter row (#485)
-                                              ↓
-                                        extraction-replay.sh (manual or cron) → retry
+                                        extraction-replay.sh OR nova-mind-memory Pass 1 → retry
+
+Real-time outbound path (message_sent, #748):
+Delivered reply  → memory-extract plugin → channel_sessions/channel_transcripts (role='assistant', post-dedupe +1)
+                                           (NEVER fed to extract_memories.py; failed sends record
+                                            failure_reason='outbound_send_failed', status='unreplayable')
 
 Catch-up path (session transcript ingestion, cron-driven):
 Session JSONL → memory-catchup.sh → channel_sessions/transcripts (DB)
@@ -29,8 +32,9 @@ Session JSONL → memory-catchup.sh → channel_sessions/transcripts (DB)
 ```
 
 **Key Features:**
-- Extraction is LLM-driven in a single pass: the extraction prompt (in `extract_memories.py`) asks Claude to classify `durability`, `category`, `confidence`, and `visibility` per fact directly, rather than a separate deterministic storage script applying rules after the fact
-- Bidirectional extraction (both user and assistant messages)
+- Extraction is LLM-driven in a single pass: the extraction prompt (in `extract_memories.py`) asks the configured OpenRouter model (default `deepseek/deepseek-v4-flash`) to classify `durability`, `category`, `confidence`, and `visibility` per fact directly
+- Bilateral transcript capture (`#748`): inbound user messages (`message_received`) are stored in `channel_transcripts` (`role='user'`) **and** extracted; outbound assistant deliveries (`message_sent`) are stored in `channel_transcripts` (`role='assistant'`) so conversation threads record both sides, **without** ever feeding outbound assistant text to `extract_memories.py` ("own statements are not testimony")
+- Retry-safe `channel_sessions.message_count` (`#860` D10): incremented post-dedupe **only** when `INSERT INTO channel_transcripts ... ON CONFLICT DO NOTHING RETURNING id` inserts a new row
 - Real-time deduplication to prevent data corruption (`memory/scripts/dedup_helper.py`)
 - Automatic vocabulary/entity-identifier extraction (phone, email, Discord/GitHub/Signal handles)
 - Rate limiting and error recovery
@@ -120,7 +124,7 @@ The replay script derives the venv path with `$(id -un)` rather than `$USER` —
 - **Stderr/stdout capture.** The hook now attaches a tail-buffer reader (`attachTailBuffer()`) to the child's `stderr`/`stdout` streams, retaining only the **last 16384 bytes** (`PIPE_TAIL_CAP_BYTES`) of each. This also prevents the latent hang risk noted in #447 — an unread pipe stalls a child writing more than the OS pipe buffer (~64KB), and continuously draining the stream (even while discarding old bytes) keeps the child unblocked.
 - **Child-process timeout.** Extraction has a per-event timeout, default **90 seconds** (`DEFAULT_EXTRACTION_TIMEOUT_MS`), config-driven and hot-reloadable as of nova-mind#497 — see the "Configuration file" subsection above for the full precedence rules and rationale. On timeout, the plugin sends `SIGTERM`, then `SIGKILL` after a **5-second grace period** (`KILL_GRACE_MS`) if the child hasn't exited. (Originally a fixed 30-second constant under #485; raised and made configurable under #497 after the fixed value produced a ~15% first-attempt timeout rate against slower LLM models.)
 - **`extraction_failures` dead-letter table** (migration `085_extraction_failures.sql`, taxonomy extended by migration `086_extraction_failures_json_parse_failure.sql` — see below). On nonzero exit, timeout, spawn error, or JSON-parse failure, the plugin inserts a row capturing the message body (or a `channel_transcript_id` FK when available), sender/session metadata, the captured stderr/stdout tails, exit code, and a `failure_reason`.
-- **Failure-reason taxonomy** (`failure_reason` CHECK constraint): `nonzero_exit`, `timeout`, `spawn_error`, `unreplayable`, `json_parse_failure` (nova-mind#497 — see "JSON Repair and Parse-Failure Handling" below; `unreplayable` is set only by the replay script, never by the plugin).
+- **Failure-reason taxonomy** (`failure_reason` CHECK constraint, widened by migration `098_extraction_failures_outbound_send_failed.sql`): `nonzero_exit`, `timeout`, `spawn_error`, `unreplayable`, `json_parse_failure` (nova-mind#497), and `outbound_send_failed` (`#748`/`#860` D7). Inbound failures insert with `status = 'pending'`; failed outbound sends (`message_sent` with `success: false`) insert directly with `failure_reason = 'outbound_send_failed'` and `status = 'unreplayable'` so outbound assistant text is never replayed into the inbound extractor and unanswered-thread gates never see an undelivered reply as answered.
 - **Logged `psql` catches.** The two `channel_sessions`/`channel_transcripts` upsert calls that previously swallowed errors via `.catch(() => ({stdout: ''}))` now log the error message (via `logPsqlError()`) before returning the same empty-stdout fallback — behavior is unchanged, but failures are no longer silent.
 - **Replay script** (`memory/scripts/extraction-replay.sh`, installed to `~/.openclaw/scripts/` by the standard scripts-copy step in `agent-install.sh` — no special-cased install logic was needed since it's just another `.sh` file in `memory/scripts/`). See below for details.
 
@@ -134,7 +138,7 @@ The replay script derives the venv path with `$(id -un)` rather than `$USER` —
 | `content` | TEXT | Raw message body **fallback**, capped at 65535 chars — only populated when no transcript FK is available; when the FK is intact, this column is left NULL to avoid duplicating the body |
 | `stderr_tail`, `stdout_tail` | TEXT | Captured pipe tails (up to 16384 bytes each, last-N-bytes semantics) |
 | `exit_code` | INTEGER | NULL for `timeout`/`spawn_error` (no exit code available); `2` for `json_parse_failure` rows |
-| `failure_reason` | VARCHAR(50) | CHECK: `nonzero_exit`, `timeout`, `spawn_error`, `unreplayable`, `json_parse_failure` (migration `086_extraction_failures_json_parse_failure.sql`, nova-mind#497) |
+| `failure_reason` | VARCHAR(50) | CHECK: `nonzero_exit`, `timeout`, `spawn_error`, `unreplayable`, `json_parse_failure` (migration `086`, `#497`), `outbound_send_failed` (migration `098`, `#748`/`#860` D7 — always paired with `status='unreplayable'`) |
 | `retry_count` | INTEGER | Default 0, CHECK `>= 0`, incremented by the replay script on each failed retry |
 | `status` | VARCHAR(20) | CHECK: `pending`, `resolved`, `retry_exhausted`, `unreplayable` — see state machine below |
 | `created_at`, `updated_at`, `last_attempt_at`, `resolved_at` | TIMESTAMPTZ | Standard lifecycle timestamps |
@@ -230,7 +234,7 @@ WHERE status = 'unreplayable';
 
 **Known tracked debt:** Both the plugin (`extraction.ts`) and `extraction-replay.sh` fall back to a hardcoded `PGDATABASE` default of `nova_memory` rather than deriving it from the current OS user the way the rest of the installer does (see `memory/INSTALLATION.md`'s dynamic-DB-naming section). This is tracked by issue **#487** (umbrella, Tier 1) and **#481** — no new issue is needed; this doc describes current (as-shipped) behavior only.
 
-**Setting up automatic replay (cron):** As of this writing, `extraction-replay.sh` is deployed to `~/.openclaw/scripts/` by the installer's generic scripts-copy step, but **no cron entry installs it automatically** (unlike `generate-daily-log.py`, which gets a dedicated installer step — see `memory/INSTALLATION.md`). Add a crontab entry manually if you want scheduled replay, e.g.:
+**Automatic nightly sweep & replay (`nova-mind-memory` Pass 1, `#430`):** When `plugins.slots.memory = "nova-mind-memory"` is active, Maintenance Pass 1 (`src/sweep.ts`) automatically sweeps `<state>/agents/<id>/agent/openclaw-agent.sqlite` (read-only, 7-day window) for missed channel transcripts, enqueues newly found inbound user misses into `nova_sweep_extraction_queue` (migration `094`), and replays bounded pending batches from **both** `extraction_failures` and `nova_sweep_extraction_queue` into `extract_memories.py` under a session-level PostgreSQL advisory lock. For standalone deployments without `nova-mind-memory`, `extraction-replay.sh` remains available for manual or cron invocation:
 
 ```bash
 # Replay failed extractions every 15 minutes
@@ -280,7 +284,7 @@ Imports `get_initial_confidence` from `confidence_helper.py` to set a starting c
 | No new extractions | State file timestamp stuck | Delete state file: `rm ~/.openclaw/memory-catchup-state.json` |
 | Missing recent messages | Extractions lag behind chat | Check cron job is running: `crontab -l \| grep memory-catchup` |
 | Duplicate processing | Same messages processed twice | State file corruption - recreate with current timestamp |
-| Script hangs | Process doesn't complete | Check for stuck Claude API calls, or the broken `process-input.sh` path noted above |
+| Script hangs | Process doesn't complete | Check for stuck OpenRouter API calls, or the broken `process-input.sh` path noted above |
 
 ## Context Window System
 
@@ -445,7 +449,7 @@ ALTER TABLE entity_facts ADD CONSTRAINT unique_entity_fact UNIQUE (entity_id, ke
 ### Issue: High API Costs
 
 **Symptoms:**
-- Large Anthropic bills
+- High OpenRouter extraction token spend
 - Many API calls per minute
 
 **Solutions:**
@@ -464,18 +468,19 @@ Add new tables via the declarative schema (`database/schema.sql` at the repo roo
 
 ## Integration with OpenClaw
 
-### Hook Installation
+### Plugin Installation
 
-The `memory-extract` hook is installed automatically by `agent-install.sh`. To verify or re-enable manually:
+The `memory-extract` plugin (`~/.openclaw/extensions/memory-extract`) and `nova-mind-memory` memory-slot plugin (`~/.openclaw/extensions/nova-mind-memory`) are built, validated, and registered automatically by `agent-install.sh` (`_commit_staged_config` / `_nova_mind_memory_config_edit`). To verify or re-enable manually:
 
 ```bash
-openclaw hooks list
-openclaw hooks enable memory-extract
+openclaw plugins list
+openclaw plugins enable memory-extract
+openclaw memory status
 ```
 
 ### Memory Search Integration
 
-The extracted data becomes searchable via the `turn-context` Plugin SDK plugin (semantic recall) and direct SQL:
+Extracted data and bilateral `channel_transcripts` become searchable via the `nova-mind-memory` memory-slot plugin (`memory_search`, `memory_get`, `openclaw memory search`), the `turn-context` per-turn recall plugin, and direct SQL:
 
 ```sql
 -- Database queries

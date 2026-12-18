@@ -34,7 +34,7 @@ This document proposes a **CAPTCHA-solving skill/tool** (not a full agent) for h
 
 | Approach | Accuracy | Speed | Cost/1000 | Best For |
 |----------|----------|-------|-----------|----------|
-| **Vision LLM (Claude/GPT-4V)** | 70-95%* | 2-5s | ~$0.10-0.50** | Simple text, image recognition |
+| **Vision LLM (Gemini/GPT Vision)** | 70-95%* | 2-5s | ~$0.10-0.50** | Simple text, image recognition |
 | **2Captcha (human)** | 98%+ | 10-30s | $1.00-2.99 | All types, high reliability |
 | **CapSolver (AI/ML)** | 95%+ | 3-10s | $0.50-2.00 | reCAPTCHA, hCaptcha |
 | **Anti-Captcha** | 97%+ | 8-15s | $0.50-3.00 | Complex, ML-powered |
@@ -69,7 +69,7 @@ Recent academic research on MLLMs solving CAPTCHAs reveals:
                       │
                       ▼
 ┌─────────────────────────────────────────────────┐
-│ TIER 1: Built-in Vision Model (Claude/GPT-4V)   │
+│ TIER 1: Built-in Vision Model (Gemini/GPT)      │
 │ • Cost: ~$0.01-0.05 per solve                   │
 │ • Speed: 2-5 seconds                            │
 │ • Use for: Text, image selection, counting      │
@@ -190,7 +190,7 @@ if (hasCaptcha(browser.snapshot)) {
 
 | Service | Purpose | Credential | Status |
 |---------|---------|------------|--------|
-| **Vision Model** | Primary solver | Anthropic/OpenAI API | ✅ Available |
+| **Vision Model** | Primary solver | Google/OpenAI API | ✅ Available |
 | **CapSolver** | ML-based fallback | API key needed | ❌ Setup needed |
 | **2Captcha** | Human fallback | API key needed | ❌ Setup needed |
 | **Whisper** | Audio transcription | OpenAI API | ✅ Available |

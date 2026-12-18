@@ -216,8 +216,8 @@ CREATE TABLE agents (
     name VARCHAR(100) UNIQUE NOT NULL,     -- e.g., 'nova', 'coder'
     description TEXT,
     role VARCHAR(100),                     -- general, coding, research, quick-qa, monitoring
-    provider VARCHAR(50),                  -- anthropic, google, openai, local
-    model VARCHAR(100),                    -- claude-sonnet-4, gemini-2.0-flash
+    provider VARCHAR(50),                  -- google, openai, xai, deepseek, moonshot, local (Anthropic removed #1043989)
+    model VARCHAR(100),                    -- google/gemini-4-carbon, openai/gpt-6.2-sol
     access_method VARCHAR(50) NOT NULL,    -- openclaw_session, cli, api, browser
     access_details JSONB,                  -- connection info (session_key, cli command, etc.)
     skills TEXT[],                         -- capabilities array
@@ -473,29 +473,40 @@ See [Library Schema](library-schema.md) for full documentation.
 ```sql
 CREATE TABLE memory_embeddings (
     id SERIAL PRIMARY KEY,
-    source_type VARCHAR(50), -- agent_chat, entity_fact, event, lesson, library, etc.
+    source_type VARCHAR(50), -- entity_fact, event, lesson, library, research, etc.
     source_id TEXT, -- ID in source table
     content TEXT NOT NULL, -- Text that was embedded
     embedding VECTOR(1024), -- Ollama snowflake-arctic-embed2 dimension (see embedding-config.json)
+    embedding_model TEXT, -- 'snowflake-arctic-embed2' provenance (migration 090, #430)
     confidence REAL DEFAULT 1.0,
+    last_confirmed_at TIMESTAMPTZ DEFAULT NOW(),
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Vector similarity index (IVFFlat; only create after > 1000 rows — see INSTALLATION.md)
-CREATE INDEX idx_memory_embeddings_vector ON memory_embeddings 
-USING ivfflat (embedding vector_cosine_ops) WITH (lists='100');
+-- Declarative vector & full-text indexes (database/schema.sql + migration 096):
+CREATE INDEX idx_memory_embeddings_vector ON memory_embeddings USING ivfflat (embedding vector_cosine_ops);
+CREATE INDEX idx_memory_embeddings_content_fts ON memory_embeddings USING gin (to_tsvector('english', content));
+CREATE INDEX idx_memory_embeddings_model ON memory_embeddings (embedding_model) WHERE embedding IS NOT NULL;
 ```
 
 **Semantic search example:**
 ```sql
--- Find similar content (requires embedding generation first)
+-- Find similar content matching the pinned embedding model (#430 AC1)
 SELECT source_type, source_id, content,
        1 - (embedding <=> $query_embedding) AS similarity
 FROM memory_embeddings
+WHERE embedding_model = 'snowflake-arctic-embed2'
 ORDER BY embedding <=> $query_embedding
 LIMIT 10;
 ```
+
+#### `nova-mind-memory` companion tables (`#430`, migrations `091–097`)
+- **`nova_intents`** (17 cols, migration `091`) — per-agent standing intents (`intent` tool + read-only every-boot import from `openclaw-agent.sqlite`).
+- **`nova_maintenance_state`** (5 cols, migration `092`) — durable scheduler and `/dreaming` toggle/cycle state per agent.
+- **`nova_reflections`** (15 cols, migrations `093` + `097`) — Pass-3 recurring-theme candidates and reasoning-model review verdicts (`review_status`, `review_model`, `review_pattern`, `review_rationale`, `review_attempts`).
+- **`nova_sweep_extraction_queue`** (9 cols, migration `094`) — Pass-1 missed inbound channel transcripts queued for `extract_memories.py` replay.
+- **`nova_flush_notes`** (8 cols, migration `095`) — pre-compaction notes written by `memory_flush_save` (`UNIQUE (flush_id)`, `vector(1024)` + GIN FTS).
 
 ## Access Control Architecture
 
@@ -643,7 +654,7 @@ WHERE status NOT IN ('active', 'paused', 'completed', 'blocked');
 
 ## Schema Management
 
-Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema). The file `schema/schema.sql` is the single source of truth. When you run `agent-install.sh`, it:
+Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema). The root file `database/schema.sql` is the single source of truth. When you run `agent-install.sh`, it:
 
 1. Runs any scripts in `pre-migrations/` (data transformations before the diff)
 2. Calls `pgschema plan` to diff `schema.sql` against the live DB
@@ -655,10 +666,10 @@ A failure at any of these stages now aborts the installer with a nonzero exit co
 
 ### Adding or Changing Schema Objects
 
-Edit `schema/schema.sql` to reflect the desired end state. You do **not** write `ALTER TABLE` statements — `pgschema` generates the necessary DDL automatically.
+Edit `database/schema.sql` at the repo root to reflect the desired end state. You do **not** write manual `ALTER TABLE` statements for structural schema updates — `pgschema` generates the necessary DDL automatically.
 
 ```sql
--- Example: to add a column, just add it to the CREATE TABLE in schema/schema.sql:
+-- Example: to add a column, just add it to the CREATE TABLE in database/schema.sql:
 -- BEFORE
 CREATE TABLE entities (
     id SERIAL PRIMARY KEY,
@@ -718,14 +729,14 @@ The schema file is generated using `pgschema dump`, not `pg_dump`:
 ```bash
 pgschema dump \
   --host localhost --db nova_memory --user nova \
-  --schema public > schema/schema.sql
+  --schema public > database/schema.sql
 ```
 
 The raw `pgschema dump` output contains pure DDL — no `OWNER TO`, `GRANT/REVOKE`, `\connect`, or `SET ROLE` directives — which keeps a freshly-generated dump clean and portable across user setups.
 
 **In practice, `database/schema.sql` also contains hand-maintained `GRANT`/`REVOKE` statements** for column- and table-level privileges (e.g., the `motivation_d100`/`d100_roll_log` grants added by issue #444) that are added directly to the file, not produced by `pgschema dump`. **`pgschema plan`/`pgschema apply` silently ignore these privilege statements** — they diff and apply only structural DDL. This means a fresh install running only `pgschema apply` would lose any hand-added grants. To close that gap, `agent-install.sh` runs a **post-apply grant reconciliation step** (issue #452): after a successful `pgschema apply`, it extracts every `GRANT`/`REVOKE` line from the staged `schema.sql` and re-applies them directly via the superuser connection. If you add a `GRANT`/`REVOKE` statement to `schema.sql`, it will take effect on install via this reconciliation step, not via `pgschema` itself.
 
-> **`ALTER DEFAULT PRIVILEGES` is stripped at dump time (nova-mind#659, phase 1).** `pgschema dump` used to emit `ALTER DEFAULT PRIVILEGES FOR ROLE nova ...` statements hardcoding the production owner role (`nova`) and NOVA's subagent roster as grantees — not portable to another install, and `FOR ROLE nova` requires the executing role to be a superuser or a member of role `nova`, a condition a fresh non-`nova` agent install never satisfies. `cognition/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` now strips `ALTER DEFAULT PRIVILEGES` (`Type: DEFAULT_PRIVILEGE`) blocks from the in-memory dump buffer before writing `schema.sql`, running before the #624 manifest veto so the veto evaluates the same artifact that gets committed. Plain `GRANT`/`REVOKE` statements (the ones the reconciliation step above depends on) are **not** stripped — only the role-scoped default-privilege statements are removed. This is why most fresh installs no longer need a real PostgreSQL superuser at all; see `agent-install.sh`'s early `PG_SUPERUSER` superuser check (nova-mind#661) for the remaining cases (e.g. `CREATE EXTENSION`) where superuser privilege can still be required.
+> **`ALTER DEFAULT PRIVILEGES` is stripped at dump time (nova-mind#659, phase 1).** `pgschema dump` used to emit `ALTER DEFAULT PRIVILEGES FOR ROLE nova ...` statements hardcoding the production owner role (`nova`) and NOVA's subagent roster as grantees — not portable to another install, and `FOR ROLE nova` requires the executing role to be a superuser or a member of role `nova`, a condition a fresh non-`nova` agent install never satisfies. `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) strips `ALTER DEFAULT PRIVILEGES` (`Type: DEFAULT_PRIVILEGE`) blocks from the in-memory dump buffer before writing `schema.sql`, running before the #624 manifest veto so the veto evaluates the same artifact that gets committed. Plain `GRANT`/`REVOKE` statements (the ones the reconciliation step above depends on) are **not** stripped — only the role-scoped default-privilege statements are removed. This is why most fresh installs no longer need a real PostgreSQL superuser at all; see `agent-install.sh`'s early `PG_SUPERUSER` superuser check (nova-mind#661) for the remaining cases (e.g. `CREATE EXTENSION`) where superuser privilege can still be required.
 
 ### Ignoring Objects
 

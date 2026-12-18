@@ -60,7 +60,7 @@ INSERT INTO agents (
     'coder-agent', 
     'Specialized coding agent with Ralph Loop patterns',
     'coding',
-    'anthropic', 'claude-sonnet-4',
+    'openai', 'openai/gpt-6.2-sol',
     'openclaw_session', 
     '{"session_key": "agent:coder:main", "workspace": "~/.openclaw/workspace"}',
     ARRAY['git', 'code-review', 'debugging', 'refactoring'],

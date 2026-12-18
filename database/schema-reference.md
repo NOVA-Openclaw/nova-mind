@@ -75,13 +75,18 @@
 > - `asset_classes`, `price_cache_v2`, and `portfolio_snapshots` (listed below, portfolio-domain tables) and `agent_chat`/`agent_chat_processed` (moved out per #320, see the top-of-file note) remain absent from `database/schema.sql` — consistent with prior audits, no new drift.
 > - `entity_credibility` remains undeclared in `database/schema.sql` or any migration file (per the #506 note above) — still flagged for the Database/schema.sql owner, not re-flagged as a new item here.
 
+> **SE Run #1509 Step 9 documentation audit (2026-12-18) — `nova-mind-memory` (#430 / #860), `#748`, and Focus v3 (#850) updates:**
+> - Added five new base tables declared in `database/schema.sql` and `memory/plugins/nova-mind-memory/database/migrations/091..097`: `nova_intents` (17 columns, migration `091`), `nova_maintenance_state` (5 columns, migration `092`), `nova_reflections` (15 columns including the 5 F3 review lifecycle columns from migration `097`), `nova_sweep_extraction_queue` (9 columns, migration `094`), and `nova_flush_notes` (8 columns, migration `095`).
+> - Updated column counts verified directly against `database/schema.sql`: `memory_embeddings` `9` → `10` (adds `embedding_model`, migration `090`), and `agent_bootstrap_context` / `agent_bootstrap_context_local` `9` → `10` (adds `priority_rank`, Focus v3 `#850` / pre-migration `010`).
+> - Widened `extraction_failures.failure_reason` CHECK constraint (still 16 columns) with `'outbound_send_failed'` (`status='unreplayable'`, migration `098`, `#748`/`#860` D7).
+
 ## Tables
 
 | Table | Description | Columns |
 |-------|-------------|---------|
 | agent_actions | Agent action definitions. READ-ONLY except Newhart. Not enforced by the installer since #759; see #761. | 8 |
 | agent_aliases | Agent aliases for flexible mention matching. Supports case-insensitive routing. | 4 |
-| agent_bootstrap_context | Bootstrap context entries. Agents may write to their own AGENT-scoped records (matching their db user). Newhart (Agent Design/Management domain) manages schema, cross-agent entries, and GLOBAL/UNIVERSAL-scoped records. | 9 |
+| agent_bootstrap_context | Bootstrap context entries (`agent_bootstrap_context_local` + `shared_bootstrap_context` union view; includes `priority_rank` as of Focus v3 `#850` / pre-migration `010`). Agents may write to their own AGENT-scoped records; `UNIVERSAL`/`GLOBAL`/`DOMAIN` rows federate from `shared_memory`. | 10 |
 | agent_domains | Agent domain assignments. READ-ONLY except Newhart. Not enforced by the installer since #759; see #761. | 9 |
 | agent_jobs | Agent job definitions. READ-ONLY except Newhart. Not enforced by the installer since #759; see #761. | 18 |
 | agent_modifications | Agent modification history. READ-ONLY except Newhart. Not enforced by the installer since #759; see #761. | 7 |
@@ -116,7 +121,7 @@
 | event_projects | Links events to projects. Many-to-many relationship table for project milestones and activities. | 2 |
 | events | Historical events, milestones, activities. Log significant occurrences. | 10 |
 | events_archive | Archived historical events. Long-term storage for events moved out of active events table. | 11 |
-| extraction_failures | Dead-letter store for failed memory extractions from memory-extract hook (#485). Rows are inserted on nonzero exit, timeout, or spawn error and may be retried via extraction-replay.sh. Confirmed live in production as of the #506 audit (2026-07-20). | 16 |
+| extraction_failures | Dead-letter store for failed inbound memory extractions (`nonzero_exit`, `timeout`, `spawn_error`, `json_parse_failure`, `status='pending'`) and failed outbound assistant deliveries (`outbound_send_failed`, `status='unreplayable'`, `#748`/`#860` migration `098`) from the `memory-extract` plugin (`#485`, `#497`, `#726`). Pending inbound rows replay via `extraction-replay.sh` or `nova-mind-memory` Maintenance Pass 1. | 16 |
 | extraction_metrics | Performance metrics for data extraction processes. Tracks accuracy and efficiency of knowledge extraction. | 6 |
 | fact_change_log | Audit trail for entity fact modifications. Tracks who changed what and when for accountability. | 7 |
 | gambling_entries | Individual gambling session records. Tracks bets, outcomes, and session details for analysis. | 10 |
@@ -137,12 +142,17 @@
 | media_consumed | Books, movies, podcasts consumed by entities. Log completions here. | 19 |
 | media_queue | Queue for media ingestion. Librarian agent processes these. | 15 |
 | media_tags | Tags/topics for media items. Helps with recommendations and search. | 6 |
-| memory_embeddings | Vector embeddings for semantic memory search. Used by proactive-recall.py. | 9 |
+| memory_embeddings | 1024-dim `snowflake-arctic-embed2` vector embeddings + GIN FTS corpus for semantic memory search (`embedding_model` provenance column added in migration `090`, `#430`). Consumed by `nova-mind-memory` and `proactive-recall.py`. | 10 |
 | memory_embeddings_archive | Archived vector embeddings from semantic memory system. Historical embeddings for backup/analysis. | 11 |
 | memory_type_priorities | Priority weights for semantic recall by source_type. Higher = more likely to surface. NOVA can modify. | 5 |
 | music_analysis | Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Managed by Erato. | 11 |
 | music_library | Music-specific metadata extending media_consumed. Managed by Erato. | 37 |
 | music_works | Original music compositions (AI-generated or human-composed). Complements music_library which holds collected external sources. | 42 |
+| nova_flush_notes | Pre-compaction flush notes written by `memory_flush_save` (`UNIQUE (flush_id)`, `vector(1024)` + GIN FTS, migration `095`, `#430`). Searchable and addressable (`flush_note:<flush_id>`) under owner-private/operator scopes. | 8 |
+| nova_intents | Per-agent standing-intent store for `nova-mind-memory` (`intent` tool + read-only every-boot import from `openclaw-agent.sqlite`, migration `091`, `#430`). | 17 |
+| nova_maintenance_state | Durable per-agent scheduler state (`enabled`, `last_cycle_at`, `last_cycle_result` JSONB) for `nova-mind-memory` maintenance and `/dreaming` across gateway restarts (migration `092`, `#430`). | 5 |
+| nova_reflections | Pass-3 recurring-theme candidates and reasoning-model review verdicts (`review_status`, `review_model`, `review_pattern`, `review_rationale`, `review_attempts`, migrations `093` + `097`, `#430`). | 15 |
+| nova_sweep_extraction_queue | Dedicated queue for Pass-1 swept missed inbound `channel_transcripts` awaiting `extract_memories.py` replay (migration `094`, `#430`). | 9 |
 | place_properties | Properties and attributes of places. Key-value storage for place characteristics. | 5 |
 | places | Locations (houses, venues, cities). Reference I)ruid houses in USER.md. | 15 |
 | portfolio_snapshots | Historical snapshots of portfolio values and performance metrics over time. | 10 |
@@ -197,7 +207,7 @@ that this is now a complete function reference. For the full function catalog, q
 
 | Function | Security | Purpose |
 |----------|----------|---------|
-| `append_run_note(p_run_id integer, p_note text) RETURNS void` | `SECURITY DEFINER`, `search_path=public` pinned. `EXECUTE` granted to all agent roles. | Server-side UTC-timestamped append to `workflow_runs.notes` (nova-mind#557, promotes lesson 757 to enforcement). **This is the write path for run notes** — agents should call `SELECT append_run_note(run_id, 'note text');` rather than `UPDATE workflow_runs SET notes = COALESCE(notes,'')||...` directly. Stamp format: `YYYY-MM-DD HH24:MI UTC — `. Raises on `NULL` note or missing `run_id`; empty-string notes are accepted. **nova-mind#624:** this function was silently removed from `schema.sql`/the live DB by a mechanical schema-dump commit (6b8599e) with no revert trail, then restored. It is now the first (and currently only) entry in `database/.schema-manifest.toml`, which `cognition/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` checks against every fresh dump before committing — a dump that would remove this function by name is refused and reverted rather than silently landing. The listener does **not** check `SECURITY DEFINER`/`search_path` at sync time; those properties are asserted only by the CI backstop `database/check_schema_manifest.py` against the already-committed `schema.sql`. See `CHANGELOG.md`'s `first-install-separate-superuser-624-664` batch for full detail. |
+| `append_run_note(p_run_id integer, p_note text) RETURNS void` | `SECURITY DEFINER`, `search_path=public` pinned. `EXECUTE` granted to all agent roles. | Server-side UTC-timestamped append to `workflow_runs.notes` (nova-mind#557, promotes lesson 757 to enforcement). **This is the write path for run notes** — agents should call `SELECT append_run_note(run_id, 'note text');` rather than `UPDATE workflow_runs SET notes = COALESCE(notes,'')||...` directly. Stamp format: `YYYY-MM-DD HH24:MI UTC — `. Raises on `NULL` note or missing `run_id`; empty-string notes are accepted. **nova-mind#624:** this function was silently removed from `schema.sql`/the live DB by a mechanical schema-dump commit (6b8599e) with no revert trail, then restored. It is now the first (and currently only) entry in `database/.schema-manifest.toml`, which `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) checks against every fresh dump before committing — a dump that would remove this function by name is refused and reverted rather than silently landing. The listener does **not** check `SECURITY DEFINER`/`search_path` at sync time; those properties are asserted only by the CI backstop `database/check_schema_manifest.py` against the already-committed `schema.sql`. See `CHANGELOG.md`'s `first-install-separate-superuser-624-664` batch for full detail. |
 
 ## Schema Sync Safeguards (nova-mind#624)
 

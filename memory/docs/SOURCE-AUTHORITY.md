@@ -84,13 +84,13 @@ store-memories.sh
         └── If no authority fact → insert normally
 ```
 
-**Current flow** is simpler: `memory-extract` hook → `extract_memories.py` (LLM judges durability/category/confidence per fact in one pass) → direct INSERT into `entity_facts` + `entity_fact_sources`. No deterministic authority branch; I)ruid's facts get `confidence=1.0` only via `confidence_helper.py`'s `OWNER_ENTITY_ID` check when that helper is invoked (`dedup_helper.py`), not from the extraction path itself setting `durability='permanent'` unconditionally.
+**Current flow** is simpler: `memory-extract` plugin (`message_received` inbound path) → `extract_memories.py` (OpenRouter LLM judges durability/category/confidence/visibility per fact in one pass) → direct INSERT into `entity_facts` + `entity_fact_sources`. No deterministic authority branch; I)ruid's facts get `confidence=1.0` only via `confidence_helper.py`'s `OWNER_ENTITY_ID` check when that helper is invoked (`dedup_helper.py`), not from the extraction path itself setting `durability='permanent'` unconditionally.
 
 ## Usage
 
 ### Basic Usage (current pipeline)
 
-The extraction pipeline runs via the `memory-extract` hook, which invokes `memory/scripts/extract_memories.py` with sender metadata (`SENDER_NAME`, `SENDER_ID`, etc. — see the script's module docstring) passed as environment variables. There is no standalone CLI entry point to manually trigger extraction for a single message; extraction happens as part of normal message processing.
+The extraction pipeline runs via the `memory-extract` plugin (`memory/plugins/memory-extract/`), which invokes `memory/scripts/extract_memories.py` on inbound messages with sender metadata (`SENDER_NAME`, `SENDER_ID`, etc. — see the script's module docstring) passed as environment variables. There is no standalone CLI entry point to manually trigger extraction for a single message; extraction happens as part of normal message processing.
 
 ### Configurable Authority Entity
 

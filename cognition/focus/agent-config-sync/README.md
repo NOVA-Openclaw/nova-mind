@@ -49,22 +49,27 @@ On startup, the plugin performs an **initial sync** for both `agents.json` and a
 
 ```json
 {
-  "main": {
+  "nova": {
     "model": {
-      "primary": "openrouter/anthropic/claude-opus-4-6",
+      "primary": "google/gemini-4-carbon",
       "fallbacks": [
-        "openrouter/anthropic/claude-sonnet-4-6"
+        "openrouter/google/gemini-4-carbon",
+        "openai/gpt-6.2-sol",
+        "openrouter/openai/gpt-6.2-sol"
       ]
     },
+    "thinkingDefault": "high",
     "subagents": {
       "allowAgents": ["coder", "researcher"]
     }
   },
   "coder": {
-    "model": "openrouter/anthropic/claude-sonnet-4-6"
+    "model": "openai/gpt-6.2-sol",
+    "thinkingDefault": "high"
   },
   "researcher": {
-    "model": "openrouter/anthropic/claude-sonnet-4-6"
+    "model": "google/gemini-3.8-flash",
+    "thinkingDefault": "medium"
   }
 }
 ```
@@ -275,18 +280,12 @@ Never add the `$include` across a restart.
 
 1. Stop the gateway.
 2. Back up `~/.openclaw/openclaw.json`.
-3. Create `~/.openclaw/agents-explicit.json` with the keys you are moving. For
-   example, if `newhart` is the default peer:
+3. Create `~/.openclaw/agents-explicit.json` with the keys you are moving. On **OpenClaw >= 2026.11.5** (`retired` heartbeat mode, including 2026.12.13), **omit `agents.defaults.heartbeat`** (`#824`, `#841` — OpenClaw >= 2026.11.5 rejects that key at boot). For example, if `newhart` is the default peer:
    ```json
    {
      "agents": {
        "ownership": "explicit",
        "defaults": {
-         "heartbeat": {
-           "directPolicy": "block",
-           "target": "none",
-           "agentId": "newhart"
-         },
          "systemAgent": {
            "agentId": "newhart"
          }

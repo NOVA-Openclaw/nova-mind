@@ -1,79 +1,59 @@
 # AI Model Reference
 
-Model capabilities and recommendations for agent deployment.
+Model capabilities and selection guidance for agent deployment.
 
-> ⚠️ **This table is a static snapshot and is already out of date.** The live,
-> authoritative model registry is the `ai_models` table in the nova-mind database
-> (see `database/schema-reference.md` or `\d ai_models` on a live install). Current
-> agent configs already reference newer models not listed below (e.g.
-> `anthropic/claude-sonnet-4.6`, `anthropic/claude-opus-4.6`,
-> `google/gemini-3-flash-preview`, `openai/gpt-5.2-codex` — see
-> `cognition/README.md`'s Agent Config Sync section). Query `ai_models` directly
-> for current model IDs, cost tiers, and availability rather than relying on the
-> table below, which is kept only for the general tier/selection *reasoning*, not
-> for specific model IDs.
+> **Authoritative Catalog & Standing Policy (`#1043989`):**
+> - The live, authoritative model catalogs are **`shared_memory.ai_models`** (`SELECT model_id, context_window FROM ai_models` — `nova-mind#854`) and **`/opt/agents/shared-config/models-providers.json`** (project model IDs only via `jq`; never dump raw provider blocks containing `apiKey` values).
+> - **Anthropic Removed Ecosystem-Wide (I)ruid directive, 2026-12-13, `#1043989`):** All direct `anthropic/*` and OpenRouter `openrouter/anthropic/*` slugs are removed across the fleet. Never assign or recommend `anthropic/*` or `openrouter/anthropic/*` models, and never set `thinking = 'adaptive'`.
+> - For approved domain defaults, query `SELECT * FROM recommended_model_for_domain('<domain>');` in `shared_memory` and construct fallback chains per `UNIVERSAL/FALLBACK_CHAIN_POLICY` and `UNIVERSAL/MODEL_PARAM_VALIDATION`.
 
-## Model Registry (illustrative snapshot — see warning above)
+## Active Ecosystem Model Families (Illustrative Snapshot)
 
-| Model ID | Provider | Display Name | Context | Cost | Strengths |
-|----------|----------|--------------|---------|------|-----------|
-| anthropic/claude-opus-4-5 | anthropic | Claude Opus 4.5 | 200K | premium | reasoning, coding, analysis, creative |
-| anthropic/claude-sonnet-4-5 | anthropic | Claude Sonnet 4.5 | 200K | moderate | coding, general, fast |
-| anthropic/claude-sonnet-4-0 | anthropic | Claude Sonnet 4.0 | 200K | moderate | coding, general |
-| anthropic/claude-haiku-3-5 | anthropic | Claude Haiku 3.5 | 200K | cheap | fast, simple-tasks, high-volume |
-| google/gemini-2.5-flash | google | Gemini 2.5 Flash | 1M | cheap | fast, long-context, research |
-| google/gemini-2.0-flash | google | Gemini 2.0 Flash | 1M | cheap | fast, long-context |
-| google/gemini-2.0-pro | google | Gemini 2.0 Pro | 1M | moderate | reasoning, multimodal, long-context |
-| google/gemini-1.5-pro | google | Gemini 1.5 Pro | 2M | moderate | long-context, multimodal |
-| openai/gpt-4o | openai | GPT-4o | 128K | moderate | multimodal, general, fast |
-| openai/gpt-4o-mini | openai | GPT-4o Mini | 128K | cheap | fast, simple-tasks |
-| openai/o1 | openai | o1 | 128K | premium | reasoning, math, coding |
-| openai/o1-mini | openai | o1 Mini | 128K | moderate | reasoning, math |
-| deepseek/deepseek-v3 | deepseek | DeepSeek V3 | 128K | cheap | coding, reasoning, cost-effective |
-| mistral/mistral-large | mistral | Mistral Large | 128K | moderate | multilingual, coding, general |
-| mistral/codestral | mistral | Codestral | 32K | cheap | coding, fast |
-| meta/llama-3.1-405b | meta | Llama 3.1 405B | 128K | moderate | open-source, general, coding |
-| xai/grok-2 | xai | Grok 2 | 128K | premium | realtime, uncensored |
+| Model ID | Provider | Display Name | Context | Tier | Typical Strengths |
+|----------|----------|--------------|---------|------|-------------------|
+| `google/gemini-4-carbon` | google | Gemini 4 Carbon | 1M | premium | orchestration, deep reasoning, long-context, multimodal |
+| `openai/gpt-6.2-sol` | openai | GPT-6.2 Sol | 1M | premium | software engineering, structured reasoning, tool use |
+| `google/gemini-4-neon` | google | Gemini 4 Neon | 1M | moderate | fast frontier reasoning, peer fallback rung |
+| `xai/grok-4.7` | xai | Grok 4.7 | 1M | moderate | coding, analysis, real-time synthesis (`thinking`: `low..xhigh`) |
+| `deepseek/deepseek-v4-pro` | deepseek | DeepSeek V4 Pro | 1M | moderate | code auditing, structured analysis, cost-effective reasoning |
+| `moonshot/kimi-k3.1-pro-highspeed` | moonshot | Kimi K3.1 Pro Highspeed | 256K+ | moderate | fast long-context coding and synthesis (`thinking`: `off` or `low`) |
+| `google/gemini-3.8-flash` | google | Gemini 3.8 Flash | 1M | cheap | high-volume research, triage, long-context sweeps |
+| `deepseek/deepseek-v4-flash` | deepseek | DeepSeek V4 Flash | 1M (direct) / 131K (OR) | cheap | extraction (`extract_memories.py`), lightweight evaluation |
+| `ollama/qwen2.5:32b` | ollama | Qwen 2.5 32B (Local) | 32K | local | emergency-only local tail (unpaired; note 32K context floor per Rule 6b) |
+| `ollama/snowflake-arctic-embed2` | ollama | Snowflake Arctic Embed 2 | 1024-dim | local | pinned semantic embedding model (`nova-mind-memory`, `proactive-recall.py`) |
 
 ## Cost Tiers
 
 | Tier | Description | Use Cases |
 |------|-------------|-----------|
-| **premium** | Highest capability, highest cost | Complex reasoning, critical tasks, creative work |
-| **moderate** | Balanced capability/cost | General tasks, coding, daily operations |
-| **cheap** | Cost-effective, good for volume | Quick queries, simple tasks, research sweeps |
+| **premium** | Highest capability and reasoning depth | Peer orchestrators, complex engineering, architecture, creative work |
+| **moderate** | Balanced capability and latency/cost | Domain subagents, coding, technical writing, QA, version control |
+| **cheap** | High-throughput, low token cost | Extraction pipelines, triage, bulk research sweeps |
+| **local** | Zero API cost, offline-capable via Ollama | Semantic embeddings (`snowflake-arctic-embed2`) and emergency fallback tails |
 
 ## Model Selection by Task
 
-| Task | Recommended Tier | Example Models |
-|------|------------------|----------------|
-| Complex reasoning | premium | claude-opus, o1 |
-| Coding | moderate | claude-sonnet, codestral, deepseek |
-| Quick Q&A | cheap | gemini-flash, gpt-4o-mini, haiku |
-| Research | cheap (long context) | gemini-2.5-flash |
-| Creative writing | premium | claude-opus |
-| Multimodal | moderate | gpt-4o, gemini-pro |
-| Long documents | moderate | gemini-1.5-pro (2M context) |
+| Task | Recommended Tier | Example Active Models |
+|------|------------------|-----------------------|
+| Peer orchestration & complex reasoning | premium | `google/gemini-4-carbon`, `openai/gpt-6.2-sol` |
+| Software engineering & QA | premium / moderate | `openai/gpt-6.2-sol`, `google/gemini-4-carbon`, `deepseek/deepseek-v4-pro` |
+| Technical & creative writing | premium / moderate | `google/gemini-4-carbon`, `google/gemini-4-neon` |
+| Research & long-document sweeps | cheap / moderate (1M window) | `google/gemini-3.8-flash`, `google/gemini-4-neon` |
+| Memory extraction & classification | cheap | `deepseek/deepseek-v4-flash` (via OpenRouter in `extract_memories.py`) |
+| Semantic embeddings | local | `snowflake-arctic-embed2` (1024-dim, pinned — no mixed-model blending) |
 
 ## Model Selection by Agent Role
 
 | Agent Role | Recommended Tier | Rationale |
 |------------|------------------|-----------|
-| MCP/Orchestrator | premium | Needs best reasoning for delegation decisions |
-| Coding | moderate | Balance of capability and cost for frequent use |
-| Research | cheap | Volume of queries, long context needs |
-| Quick QA | cheap | Simple queries, fast turnaround |
-| Git Operations | moderate | Reliability for important operations |
-| Creative | premium/moderate | Quality matters for creative output |
-| Media Curation | cheap | Volume processing, multimodal |
+| Peer / Primary Orchestrator | premium | Uniform peer fallback chain (`google/gemini-4-carbon` → `openai/gpt-6.2-sol` → `google/gemini-4-neon` → local tail) |
+| Coding / QA / Architecture | premium / moderate | High precision on multi-file edits, schema diffs, and adversarial verification |
+| Research / Triage | cheap | High query volume with 1M-token context windows |
+| Git Operations | moderate | Deterministic tool execution and branch hygiene |
+| Creative / Technical Writing | premium / moderate | Nuance, structural rigor, and fidelity to source material |
 
 ## Notes
 
-- Context windows are maximum; actual usable context may vary
-- Cost tiers are relative; actual pricing varies by provider
-- Some models require specific API access or agreements
-- Model availability and capabilities change frequently—verify before deploying
-
----
-
-*Keep this reference updated as new models release and capabilities evolve.*
+- Always verify exact wire slugs in `/opt/agents/shared-config/models-providers.json` and `context_window` values in `shared_memory.ai_models` before writing to `agents`.
+- OpenRouter mirror vendor prefixes and context windows can differ from direct providers (e.g., `xai/grok-4.5` vs `openrouter/x-ai/grok-4.5`; direct `deepseek/deepseek-v4-flash` 1M vs `openrouter/deepseek/deepseek-v4-flash` 131,072).
+- Re-validate `thinking` whenever changing `model` — reasoning tiers are model-coupled (`UNIVERSAL/MODEL_PARAM_VALIDATION`).

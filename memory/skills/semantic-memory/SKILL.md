@@ -11,9 +11,12 @@ Enable meaning-based search across agent memory using vector embeddings. Query b
 
 ## Quick Start
 
-Search memory semantically:
+Search memory via the `nova-mind-memory` OpenClaw memory-slot CLI (or `memory_search`/`memory_get` tools in-session):
 ```bash
-echo '{"content": "user\'s question here"}' | python3 ~/.openclaw/scripts/proactive-recall.py
+openclaw memory status
+openclaw memory search "user's question here"
+# Per-turn recall helper used by turn-context:
+echo '{"content": "user'\''s question here"}' | python3 ~/.openclaw/scripts/proactive-recall.py
 ```
 
 ## Architecture
@@ -40,16 +43,16 @@ CREATE TABLE memory_embeddings (
     source_id TEXT,                     -- Reference to source record
     content TEXT NOT NULL,              -- The text that was embedded
     embedding vector(1024),             -- Ollama snowflake-arctic-embed2
+    embedding_model TEXT,               -- 'snowflake-arctic-embed2' provenance (migration 090)
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now()
 );
 
--- WARNING: Only create IVFFlat index after you have > 1000 embeddings
--- With < 1000 rows, IVFFlat breaks queries and returns 0-1 results
--- Exact search (no index) is fast enough for < 1000 rows
--- See INSTALLATION.md for details on when to add this
--- CREATE INDEX idx_memory_embeddings_vector 
--- ON memory_embeddings USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+-- Declarative vector & full-text indexes (database/schema.sql + migration 096):
+CREATE INDEX idx_memory_embeddings_vector ON memory_embeddings USING ivfflat (embedding vector_cosine_ops);
+CREATE INDEX idx_memory_embeddings_content_fts ON memory_embeddings USING gin (to_tsvector('english', content));
+-- Note: if bulk embeddings are loaded after creating idx_memory_embeddings_vector on an empty table,
+-- run REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector; (guarded by nova-mind-memory TC-430-137 canary).
 ```
 
 ## Embedding Content
@@ -85,8 +88,8 @@ def embed_and_store(content: str, source_type: str, source_id: str):
     conn = connect(dbname=get_db_name())
     cur = conn.cursor()
     cur.execute("""
-        INSERT INTO memory_embeddings (source_type, source_id, content, embedding)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO memory_embeddings (source_type, source_id, content, embedding, embedding_model)
+        VALUES (%s, %s, %s, %s, 'snowflake-arctic-embed2')
     """, (source_type, source_id, content, embedding))
     conn.commit()
 ```

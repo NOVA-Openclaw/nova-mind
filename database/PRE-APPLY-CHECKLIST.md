@@ -3,7 +3,7 @@
 Created from SE #866 canary rollout (2026-09-21, newhart gateway).
 These are **pre-existing data state issues**, not schema bugs. Each gateway may hit a different subset depending on its data history. **Check before blind-applying.**
 
-Status reviewed 2026-11-29 against origin/main (items 1-2 resolved; 3-5 remain).
+Status reviewed 2026-12-18 against SE #1509 (`nova-mind#430` / `#860`) (items 1-2 resolved; 3-5 remain for older databases; items 6-7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
 
 ---
 
@@ -99,9 +99,25 @@ WHERE learned_by IS NOT NULL
 
 ---
 
+## 6. Standalone (Severed-FDW) Bootstrap `priority_rank` Column (`#860` D13b)
+
+**HANDLED BY PRE-MIGRATION `010`.** On pre-existing standalone staging databases where `shared_bootstrap_context` is a local regular table (`relkind = 'r'`) rather than an FDW foreign table and Focus-v3 migrations `067`/`068` have not run, `pgschema` cannot build `agent_bootstrap_context_local_priority_rank_uidx` until `priority_rank` exists. `database/pre-migrations/010-ensure-bootstrap-priority-rank.sql` adds `priority_rank` idempotently on regular (`relkind = 'r'`) bootstrap tables before `pgschema plan` (no-oping on fresh DBs and FDW foreign tables, and refusing `shared_memory` where migration `069` owns the column).
+
+---
+
+## 7. Empty-Built IVFFlat Centroids After Initial Bulk Embedding Load (`#430` TC-430-137)
+
+When `idx_memory_embeddings_vector` is created on an empty `memory_embeddings` table and bulk embeddings are loaded afterward, IVFFlat k-means centroids can be degenerate (returning 0 rows on index scans). `nova-mind-memory` detects this automatically via its read-only canary (`openclaw memory status` / `health()` degraded notice). Run after initial bulk backfill:
+
+```sql
+REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
+```
+
+---
+
 ## Apply Sequence
 
-1. Run `agent-install.sh` (pre-migrations 007+008 run first, installer handles the easy parts)
+1. Run `agent-install.sh` (pre-migrations `001..010` run first, `pgschema` applies `database/schema.sql`, and `_install_nova_mind_memory_plugin` applies migrations `090..098` in autocommit `psql -f` mode)
 2. Work through items 3–5 above as needed (check each, don't blind-apply)
 3. Run `pgschema plan` → `pgschema apply` with `--auto-approve`
 4. If any group fails, fix the data issue, regenerate the plan (fingerprint changes), re-apply

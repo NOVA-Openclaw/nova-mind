@@ -42,7 +42,7 @@ Other subsystems (`entity_facts`, `agent_bootstrap_context`, `agent_chat`) requi
 
 nova-mind is a unified repository consolidating five previously separate subsystems:
 
-- **`memory/`** — Persistent PostgreSQL memory with semantic recall, extraction hooks, and structured schema for entities, facts, relationships, events, and lessons.
+- **`memory/`** — Persistent PostgreSQL memory with the `nova-mind-memory` memory-slot plugin, `memory-extract` bilateral transcript capture & inbound extraction plugin, `turn-context` per-turn recall/entity plugin, `session-init` hook, and structured schema for entities, facts, relationships, events, and lessons.
 - **`cognition/`** — Agent orchestration, optional inter-agent messaging peer detection (`agent_chat`, schema/plugin owned by `NOVA-Openclaw/agent-chat` as of #579), bootstrap context seeding, and the `agent-config-sync` system that keeps model configuration in sync with the database.
 - **`relationships/`** — Entity resolution across platforms, session-aware caching, certificate-based agent identity (Web of Trust), and the social graph.
 - **`psyche/`** — Agent self-awareness design: core values, agent-chat architecture, entity/user identity models, and identification protocols. (Migrated from archived `nova-psyche` repo.)
@@ -90,21 +90,23 @@ graph TB
 **Purpose:** Long-term structured storage with semantic recall capabilities.
 
 **Core Components:**
-- **Schema Management:** Declarative schema via `pgschema` (plan → hazard-check → apply)
-- **Extraction Pipeline:** Natural language → Claude extraction → structured JSON → PostgreSQL
-- **Embedding Engine:** Local Ollama (`snowflake-arctic-embed2`) for semantic search over memories
-- **Hook Integration:** Two managed hooks + one Plugin SDK plugin automate memory operations:
-  - `memory-extract` — Extracts structured memories from incoming messages
-  - `session-init` — Generates privacy-filtered context at session start
-  - **turn-context plugin** — Consolidates the old `semantic-recall` and `agent-turn-context` hooks. Runs entity resolution, semantic recall, and turn-reminder injection in parallel via `before_prompt_build`.
+- **Schema Management:** Declarative schema via `pgschema` (plan → dependency reorder → hazard-check → apply) plus plugin autocommit migrations (`090–098`)
+- **Extraction & Transcript Pipeline:** Inbound natural language → OpenRouter LLM extraction (`extract_memories.py`) → structured JSON → PostgreSQL; outbound assistant deliveries (`message_sent`, `#748`) → `channel_transcripts` (`role='assistant'`, never fed to the extractor)
+- **Embedding & Hybrid Search Engine:** Local Ollama (`snowflake-arctic-embed2`, 1024-dim, zero mixed-model fallback) powering KNN-split `ivfflat` + PostgreSQL GIN full-text search
+- **Hook & Plugin Integration:** One managed hook + three OpenClaw Plugin SDK plugins automate memory operations:
+  - **`nova-mind-memory` plugin** (`kind: "memory"`, `memory/plugins/nova-mind-memory/`) — Replaces `memory-core` behind `plugins.slots.memory = "nova-mind-memory"` (`dreaming.enabled = false`, `hooks.allowConversationAccess = true`): provides `memory_search`, `memory_get`, `intent`, `memory_flush_save`, `openclaw memory status|search|index`, `/dreaming status|on|off`, audience-scoped visibility isolation (F1), and a five-pass maintenance scheduler
+  - **`memory-extract` plugin** (`memory/plugins/memory-extract/`) — Subscribes to `message_received` (inbound extraction + dead-lettering) and `message_sent` (`#748` outbound assistant transcript capture + post-dedupe `channel_sessions.message_count`)
+  - **`turn-context` plugin** (`memory/plugins/turn-context/`) — Consolidates the old `semantic-recall` and `agent-turn-context` hooks; runs entity resolution, semantic recall, domain hints, turn-reminder injection, and honorific guard via `before_prompt_build`
+  - **`session-init` hook** (`memory/hooks/session-init/`) — Generates session context at session start
 
 **Key Tables:**
-- `entities`, `entity_facts`, `entity_relationships` — People, organizations, facts, and connections
+- `entities`, `entity_facts`, `entity_relationships`, `entity_fact_sources` — People, organizations, attributed testimony facts, and connections
 - `events`, `lessons` — Timeline and learned experiences (with confidence decay)
 - `projects`, `tasks` — Active work tracking
 - `agent_turn_context` — High‑priority context injected every turn
+- `channel_sessions`, `channel_transcripts`, `extraction_failures`, `nova_sweep_extraction_queue` — Bilateral conversation transcripts and dead-letter/sweep queues
+- `memory_embeddings`, `nova_flush_notes`, `nova_intents`, `nova_maintenance_state`, `nova_reflections` — Vector/FTS memory corpus (1024‑dim `embedding_model`-attributed), pre-compaction flush notes, standing intents, and maintenance/reflection state
 - `media_consumed`, `artwork` — Media tracking and generated content
-- `memory_embeddings` — Vector embeddings for semantic search (1024‑dim)
 
 ### 2. Cognition System (`cognition/`)
 
@@ -143,19 +145,23 @@ graph TB
 
 ## Data Flow
 
-### 1. Incoming Message Pipeline
+### 1. Incoming & Outbound Message Pipeline
 
 ```
 User Message
     ↓
-OpenClaw Gateway (message:received event)
+OpenClaw Gateway (message_received / before_prompt_build)
     ↓
-memory-extract plugin → Claude extraction → entities/facts/opinions → PostgreSQL
-turn-context plugin → entity resolution + semantic recall + turn reminders (parallel)
+memory-extract plugin → channel_sessions/channel_transcripts (role='user', post-dedupe +1)
+                      → extract_memories.py (OpenRouter LLM) → entities/facts/events/vocab → PostgreSQL
+                        (on failure: extraction_failures status='pending')
+turn-context plugin   → entity resolution + semantic recall + domain hints + turn reminders
+nova-mind-memory      → before_prompt_build standing-intent firing + memory_search / memory_get / intent tools
     ↓
-Agent Processes Message (with enriched context)
+Agent Processes Message → Outbound Reply (message_sent)
     ↓
-Agent Response → User
+memory-extract plugin → channel_transcripts (role='assistant', post-dedupe +1; NEVER sent to extractor)
+                        (on send failure: extraction_failures reason='outbound_send_failed', status='unreplayable')
 ```
 
 ### 2. Inter‑Agent Communication
@@ -218,10 +224,15 @@ Return entity + profile for personalization
 | `agent_jobs` | Cognition | Task coordination with pipeline routing | `title`, `topic`, `agent_name`, `status`, `notify_agents` |
 | `agent_turn_context` | Memory/Cognition | Per‑turn critical context injection | `context_type`, `domain_name`, `content` (≤500 chars) |
 | `agent_bootstrap_context` | Cognition | Session‑level initialization context | `context_type`, `domain_name`, `file_key`, `content` |
-| `memory_embeddings` | Memory | Vector embeddings for semantic search | `source_type`, `source_id`, `embedding` (vector(1024)) |
-| `channel_sessions` | Memory | Structured chat session records (replaces deprecated `conversations` table) | `provider`, `external_chat_id`, `chat_type`, `message_count`, `last_message_at` |
-| `channel_transcripts` | Memory | Individual message transcripts with FK source pointers to `entity_facts` | `session_id`, `external_message_id`, `sender_entity_id`, `content` |
-| `extraction_failures` | Memory | Dead-letter store for failed memory extractions ([#485](https://github.com/NOVA-Openclaw/nova-mind/issues/485)), replayable via `extraction-replay.sh` | `channel_transcript_id`, `content`, `stderr_tail`, `failure_reason`, `status`, `retry_count` |
+| `memory_embeddings` | Memory | Vector embeddings + GIN FTS corpus for semantic search (`snowflake-arctic-embed2` provenance) | `source_type`, `source_id`, `embedding` (vector(1024)), `embedding_model` |
+| `nova_flush_notes` | Memory | Pre-compaction flush notes written via `memory_flush_save` ([#430](https://github.com/NOVA-Openclaw/nova-mind/issues/430), migration 095) | `agent_id`, `session_key`, `flush_id`, `content`, `embedding`, `embedding_model` |
+| `nova_intents` | Memory | Per-agent standing intents (`intent` tool + read-only SQLite import, migration 091) | `id`, `origin`, `trigger_keywords`, `channel_scope`, `sender_scope`, `status`, `expires_at` |
+| `nova_maintenance_state` | Memory | Durable `nova-mind-memory` scheduler & `/dreaming` state per agent (migration 092) | `agent_id`, `enabled`, `last_cycle_at`, `last_cycle_result` |
+| `nova_reflections` | Memory | Pass-3 recurring-theme candidates & reasoning-model review verdicts (migrations 093/097) | `agent_id`, `theme`, `source_fact_ids`, `recurrence_count`, `review_status`, `review_pattern` |
+| `nova_sweep_extraction_queue` | Memory | Dedicated queue for Pass-1 swept missed inbound transcripts awaiting extraction (migration 094) | `channel_transcript_id`, `session_key`, `content`, `status`, `retry_count` |
+| `channel_sessions` | Memory | Structured chat session records (post-dedupe `message_count` across inbound + outbound) | `provider`, `external_chat_id`, `chat_type`, `message_count`, `last_message_at` |
+| `channel_transcripts` | Memory | Bilateral (`user` + `assistant`) message transcripts with FK source pointers to `entity_facts` | `session_id`, `external_message_id`, `role`, `sender_entity_id`, `content` |
+| `extraction_failures` | Memory | Dead-letter store for failed inbound extractions (`pending`) and failed outbound sends (`outbound_send_failed`/`unreplayable`, migration 098) | `channel_transcript_id`, `content`, `stderr_tail`, `failure_reason`, `status`, `retry_count` |
 | `certificates` | Relationships | Client certificates for agent auth | `common_name`, `certificate`, `issued_at`, `expires_at` |
 
 **Note:** The complete schema (`database/schema.sql`) contains ~100 tables; the above highlights the core inter‑subsystem tables.
@@ -232,13 +243,14 @@ Return entity + profile for personalization
 
 nova‑mind integrates with OpenClaw via hooks that run on gateway events:
 
-### Memory Hooks (`memory/hooks/`)
+### Memory Hooks & Plugins (`memory/hooks/`, `memory/plugins/`)
 
-| Hook / Plugin | Event | Purpose |
-|--------------|-------|---------|
-| `memory‑extract` (hook) | `message:received` | Extract structured memories from natural language using Claude. Real-time upserts `channel_sessions`/`channel_transcripts` rows and passes FK IDs as env vars to the extraction pipeline for source attribution. On extraction failure (nonzero exit, timeout, or spawn error), writes a dead-letter row to `extraction_failures` instead of discarding the message ([#485](https://github.com/NOVA-Openclaw/nova-mind/issues/485)); replayable via `memory/scripts/extraction-replay.sh`. |
-| `session‑init` (hook) | `session:init` | Generate privacy‑filtered context when sessions start |
-| **turn-context** (Plugin SDK) | `before_prompt_build` | Consolidates old `semantic-recall` + `agent-turn-context` hooks. Runs entity resolution, vector search, and turn-reminder injection in parallel. [Source](memory/plugins/turn-context/) |
+| Hook / Plugin | Surface / Events | Installed Target | Purpose |
+|--------------|------------------|------------------|---------|
+| **nova-mind-memory** (Plugin SDK, `kind: "memory"`) | `plugins.slots.memory`, `before_prompt_build`, `before_agent_reply`, tools (`memory_search`, `memory_get`, `intent`, `memory_flush_save`), CLI (`openclaw memory`), `/dreaming` | `~/.openclaw/extensions/nova-mind-memory` | Replaces `memory-core` with per-agent PostgreSQL/pgvector KNN-split hybrid recall, audience-isolated conversation public facts (F1), standing intents, pre-compaction flush notes, and a five-pass maintenance scheduler ([#430](https://github.com/NOVA-Openclaw/nova-mind/issues/430)). [Source](memory/plugins/nova-mind-memory/) |
+| **memory-extract** (Plugin SDK) | `message_received`, `message_sent`, `gateway_start`, `gateway_stop` | `~/.openclaw/extensions/memory-extract` | Upserts `channel_sessions`/`channel_transcripts` for both inbound user messages and outbound assistant replies ([#748](https://github.com/NOVA-Openclaw/nova-mind/issues/748)), increments `message_count` post-dedupe, spawns `extract_memories.py` (OpenRouter) for inbound messages only, and dead-letters failures to `extraction_failures` ([#485](https://github.com/NOVA-Openclaw/nova-mind/issues/485), [#860](https://github.com/NOVA-Openclaw/nova-mind/issues/860)). [Source](memory/plugins/memory-extract/) |
+| **turn-context** (Plugin SDK) | `message_received`, `before_prompt_build` | `~/.openclaw/plugins/turn-context` | Consolidates old `semantic-recall` + `agent-turn-context` hooks. Runs entity resolution, semantic recall, domain identification, turn-reminder injection, and honorific guard. [Source](memory/plugins/turn-context/) |
+| `session‑init` (hook) | `message:received` | `~/.openclaw/hooks/session-init` | Generates session context when sessions start or participants change. [Source](memory/hooks/session-init/) |
 
 > **Note:** The old `semantic-recall` and `agent-turn-context` hooks were removed and replaced by the `turn-context` Plugin SDK plugin at `memory/plugins/turn-context/` ([#182](https://github.com/NOVA-Openclaw/nova-mind/issues/182)). The installer removes stale hook directories from `~/.openclaw/hooks/` before installing the plugin.
 >
@@ -255,7 +267,7 @@ nova‑mind integrates with OpenClaw via hooks that run on gateway events:
 
 No standalone hooks; the entity‑resolver library is integrated into channel plugins (Signal, web, email).
 
-**Hook/Plugin Installation:** The unified installer copies hook directories to `~/.openclaw/hooks/` and enables them. Plugin SDK plugins (e.g., `turn-context`) are built from TypeScript source, installed to `~/.openclaw/plugins/`, and enabled in `openclaw.json`. Both hooks and plugins support idempotent hash-based sync.
+**Hook/Plugin Installation:** The unified installer copies hook directories (`session-init`, `db-bootstrap-context`) to `~/.openclaw/hooks/`. Plugin SDK extensions (`nova-mind-memory`, `memory-extract`, `agent_config_sync`) are built from TypeScript in source and installed with runtime-only dependencies to `~/.openclaw/extensions/<name>/`; `turn-context` and `self-awareness` install to `~/.openclaw/plugins/<name>/` (`confidence-check` is disabled by default per `#342`). All staged `openclaw.json` edits validate via `OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate` before commit (`_commit_staged_config` / `_nova_mind_memory_config_edit`, `#860`), and retired `agents.defaults.heartbeat` writes have been removed (`#841`).
 
 ## Installer Architecture
 
@@ -272,8 +284,8 @@ The unified installer (`agent‑install.sh`) is idempotent and declarative:
 - **Hash‑Based File Sync:** Copies only new/changed files; skips identical content
 - **Declarative Schema Management:** Uses `pgschema` to diff `schema.sql` against live database; applies only needed changes. Between `pgschema plan` and `pgschema apply`, the installer runs the plan JSON through `database/plan_reorder.py` (nova-mind#597), a dependency-aware reorderer that parses each planned statement with `pglast`, builds an object-level dependency graph (tables, columns, types, functions, views — including alias-resolved view→column references and materialized views — plus metadata dependents such as `COMMENT`/`GRANT`/`ALTER OWNER`/`SECURITY LABEL`, which are reassigned to follow the `CREATE` they depend on), and emits a topologically-sorted plan. This closes a class of fresh-install failures (#597, #447, #392) where `pgschema`'s own plan ordering placed a dependent statement (e.g. a `GRANT` or a view referencing a not-yet-added column) before the statement that creates its dependency, aborting the entire transaction group. Reorder failure (malformed plan, unparseable SQL, or a true dependency cycle — exit codes 2/3/4 respectively) aborts the install with a statement-level diagnostic; a `null`/absent/empty `groups` array (the shape `pgschema` emits for a true no-op plan) passes through unchanged so idempotent re-installs are unaffected. Known limitations (CTE column dependencies, `ADD COLUMN ... DEFAULT` expression refs, cross-table index predicates, `DROP TYPE` identity, function-overload disambiguation) are tracked in nova-mind#600. `pgschema` deliberately ignores privilege statements (`GRANT`/`REVOKE`), so a dedicated post-apply reconciliation step (issue #452) extracts `GRANT`/`REVOKE` lines from the staged schema file and re-applies them via the superuser connection after a successful `pgschema apply` — otherwise explicit grants added directly to `schema.sql` are silently lost on fresh installs.
 - **Schema-Apply Exit-Code Gate (#597):** Prior to this batch, a failed `pgschema apply` printed a warning (`Schema apply failed (exit N) — continuing`) but the installer still exited 0, so CI/deploy pipelines could not detect the failure without grepping logs. The installer now hard-fails (`exit 1`) on any unrecovered schema-apply-stage error (extension install, pre-migration, renames, plan, reorder, apply, or grant reconciliation) — the only stage that intentionally exits 0 on skip is the destructive-changes hazard check, which is a deliberate safety stop, not a failure.
-- **Separate-Superuser First-Install Support (#624, #659, #661–#664):** A fresh install where the executing DB role is not a real PostgreSQL superuser (`PG_SUPERUSER` falling back to `DB_USER`, the common case for a standalone agent install that skips `shell-install.sh`'s interactive superuser prompt) is now the expected path, not a failure mode. `schema.sql` no longer contains `ALTER DEFAULT PRIVILEGES FOR ROLE nova` statements that required superuser/role-nova membership (#659, stripped at dump time); an early prerequisites check warns — non-fatally — if the resolved `PG_SUPERUSER` is not a real superuser, before any DB/role work begins (#661); pre-migration files are copied to `/tmp` so a separate superuser unix user can read them past the agent's `0750` home permissions (#663); schema-mutating pre-migrations are guarded with `to_regclass(...) IS NOT NULL` so they no-op on a genuinely empty fresh DB instead of failing (#662); and the `pgschema` plan/reorder/apply cycle uses a dedicated non-sticky `mktemp -d` scratch directory instead of `/tmp` directly, avoiding a sticky-bit rename conflict between the agent user and the superuser role (#664). **Known non-blocking exception (#667):** headless/non-interactive invocations still exit 1 due to an unguarded `systemctl --user daemon-reload` in the pg-notify-listener install step (no user D-Bus session) — all DB-side work completes correctly before this point; only the installer's own exit code is affected.
-- **Anti-Clobber Schema Manifest (#624):** `database/.schema-manifest.toml` enumerates hand-authored schema objects (currently `append_run_note(integer, text)`, restored after a prior mechanical `pgschema dump` re-dump commit silently removed it with no revert trail) that the automated dump-and-sync path must never remove. `cognition/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` checks every manifest `[functions]` pattern against each fresh dump before committing, refusing and reverting the entire dump if any listed object is missing by name. It does **not** check `SECURITY DEFINER`/`search_path` at sync time — a dump that keeps the function name but drops those properties is not caught live. That gap is closed by `database/check_schema_manifest.py`, a static, DB-connection-free CI backstop wired into `.github/workflows/ci.yml` that additionally asserts `[function_security]` substrings against the already-committed `schema.sql`. See `database/schema-reference.md`'s "Schema Sync Safeguards" section.
+- **Separate-Superuser First-Install Support (#624, #659, #661–#664):** A fresh install where the executing DB role is not a real PostgreSQL superuser (`PG_SUPERUSER` falling back to `DB_USER`, the common case for a standalone agent install that skips `shell-install.sh`'s interactive superuser prompt) is now the expected path, not a failure mode. `schema.sql` no longer contains `ALTER DEFAULT PRIVILEGES FOR ROLE nova` statements that required superuser/role-nova membership (#659, stripped at dump time); an early prerequisites check warns — non-fatally — if the resolved `PG_SUPERUSER` is not a real superuser, before any DB/role work begins (#661); pre-migration files are copied to `/tmp` so a separate superuser unix user can read them past the agent's `0750` home permissions (#663); schema-mutating pre-migrations are guarded with `to_regclass(...) IS NOT NULL` so they no-op on a genuinely empty fresh DB instead of failing (#662); and the `pgschema` plan/reorder/apply cycle uses a dedicated non-sticky `mktemp -d` scratch directory instead of `/tmp` directly, avoiding a sticky-bit rename conflict between the agent user and the superuser role (#664). **Historical note (#667 → resolved by #612):** headless installs previously exited 1 on `systemctl --user daemon-reload` inside `_install_pg_notify_listener`, which was subsequently removed from `nova-mind` and relocated to `nova-workspace` in `nova-mind#612` (see Postmortem below).
+- **Anti-Clobber Schema Manifest (#624):** `database/.schema-manifest.toml` enumerates hand-authored schema objects (currently `append_run_note(integer, text)`, restored after a prior mechanical `pgschema dump` re-dump commit silently removed it with no revert trail) that the automated dump-and-sync path must never remove. `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) checks every manifest `[functions]` pattern against each fresh dump before committing, refusing and reverting the entire dump if any listed object is missing by name. It does **not** check `SECURITY DEFINER`/`search_path` at sync time — a dump that keeps the function name but drops those properties is not caught live. That gap is closed by `database/check_schema_manifest.py`, a static, DB-connection-free CI backstop wired into `.github/workflows/ci.yml` that additionally asserts `[function_security]` substrings against the already-committed `schema.sql`. See `database/schema-reference.md`'s "Schema Sync Safeguards" section.
 - **Shared Library Installation:** Installs `pg‑env.sh`, `pg_env.py`, `pg‑env.ts` to `~/.openclaw/lib/` for consistent PostgreSQL connection loading
 - **Environment‑Aware:** Works for both interactive human installs (`shell‑install.sh`) and pre‑configured agent environments
 - **Gateway Integration:** Automatically restarts the OpenClaw gateway after installation (unless `--no‑restart`)
@@ -418,21 +430,19 @@ See `nova-mind` issue #612 for the full incident thread and
 `nova-workspace/docs/pg-notify-listener.md` for the current architecture of
 the relocated tooling.
 
-### ⚠️ Privacy Gap: Entity Facts Visibility Not Enforced at Retrieval
+### ⚠️ Partial Privacy Coverage: Entity Facts Visibility Enforcement Across Surfaces
 
-The `entity_facts` table includes `visibility` (public/trusted/private) and `privacy_scope` (entity ID allowlist) columns in the schema, and indexes exist for both. **However, these are NOT filtered at retrieval time** — no hook, resolver, or query currently enforces visibility. All facts are returned regardless of their visibility setting.
+The `entity_facts` table declares `visibility` (`public` / `trusted` / `private`) and `privacy_scope` (entity ID allowlist) with supporting indexes (`idx_entity_facts_visibility`, `idx_entity_facts_privacy_scope` GIN). Visibility filtering is **enforced on the memory-slot and group-recall paths**, while direct profile/ad-hoc readers remain unfiltered:
 
-**What exists:**
-- Schema columns: `visibility`, `privacy_scope` (source attribution moved to `entity_fact_sources.source_entity_id`)
-- Indexes: `idx_entity_facts_visibility`, `idx_entity_facts_privacy_scope` (GIN)
+**Enforced today:**
+- **`nova-mind-memory` memory-slot plugin (`#430` F1 ruling, 2026-12-05):** Fail-closed audience isolation on `memory_search`, `memory_get`, and `providerRuntime`. `owner-private` and `operator` scopes read the full `memory_embeddings` + `nova_flush_notes` + agent-wide `channel_transcripts`. `conversation` audiences read **only** `entity_facts` with `visibility = 'public'` (plus `visibility = 'trusted'` when `conversation.admitTrustedFacts: true`, default `false`) and their own-session `channel_transcripts`. `private` facts (even with `privacy_scope`), `NULL` visibility, and unmarked `memory_embeddings`/`nova_flush_notes` are excluded, and `memory_get` denies `memory` and `flush_note` paths to conversation audiences.
+- **`turn-context` / `proactive-recall.py` (`#168`):** Group-channel recall (`is_group=True`) filters `entity_fact` embeddings to `ef.visibility = 'public'` (non-`entity_fact` rows in `memory_embeddings` are not audience-marked on that path).
 
-**What is missing:**
-- Enforcement in `turn-context` plugin queries
-- Enforcement in `entity-resolver` library `getEntityProfile()` / `getAllEntityFacts()`
-- Enforcement in `session-init` hook
-- Enforcement in any ad-hoc agent queries
-
-**Impact:** Privacy scoping is declared in the schema but not operational. All agents reading entity facts see everything regardless of privacy level.
+**Still unfiltered (residual gap):**
+- `entity-resolver` library (`getEntityProfile()` / `getAllEntityFacts()`)
+- `session-init` hook (`generate-session-context.sh`)
+- Ad-hoc SQL queries run directly by agents
+- Per-viewer `privacy_scope` entity-ID allowlist evaluation on `private` facts (conversation session keys carry no verified viewer-entity mapping, so `nova-mind-memory` fails closed on `private` facts rather than guessing)
 
 ## Extension Points
 
@@ -446,7 +456,7 @@ The `entity_facts` table includes `visibility` (public/trusted/private) and `pri
 **Plugin SDK (rich runtime with parallel hooks):**
 1. Create plugin directory in `memory/plugins/<name>/` or `cognition/focus/<name>/`
 2. Include `openclaw.plugin.json`, `tsconfig.json`, `package.json`, and TypeScript source under `src/`
-3. The installer will build the TypeScript, install to `~/.openclaw/plugins/`, and enable it in `openclaw.json`
+3. Wire an installer helper in `agent-install.sh` to build TypeScript in source, install runtime artifacts to `~/.openclaw/extensions/<name>/` (or `~/.openclaw/plugins/<name>/` for legacy plugin paths), and commit validated `openclaw.json` edits via `_commit_staged_config`
 
 ### Adding a New Table
 

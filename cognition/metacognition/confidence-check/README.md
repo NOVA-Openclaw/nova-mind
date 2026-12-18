@@ -116,16 +116,9 @@ Add the following to `~/.openclaw/openclaw.json`:
 
 ## Installation
 
-The plugin is built and installed by the `nova-mind` unified installer (`agent-install.sh`):
+> **Status note (`nova-mind#342`):** Automatic installation of `confidence-check` is currently **disabled** in `agent-install.sh` (`verify-only` checks that `~/.openclaw/plugins/confidence-check/` is absent unless deliberately installed by hand). Only `self-awareness` is installed automatically under `~/.openclaw/plugins/`.
 
-```bash
-# From nova-mind repo root
-bash agent-install.sh
-```
-
-The installer runs `npm install`, compiles TypeScript, and copies `dist/index.js` to `~/.openclaw/plugins/confidence-check/`.
-
-To build manually:
+To build manually from source:
 
 ```bash
 cd cognition/metacognition/confidence-check
@@ -157,10 +150,10 @@ Deduplication is enforced — the same citation value is never extracted twice.
 The plugin parses tool calls from `event.messages` in three formats:
 
 - **Format 1 (OpenClaw):** `{ role: "tool", name: "...", content: "..." }`
-- **Format 2 (Claude):** Content array with `{ type: "tool_use", name: "...", input: {...} }` items
-- **Format 3 (OpenAI):** Assistant message with `tool_calls` array
+- **Format 2 (Content-block `tool_use`):** Content array with `{ type: "tool_use", name: "...", input: {...} }` items
+- **Format 3 (OpenAI `tool_calls`):** Assistant message with `tool_calls` array
 
-Claude-style assistant messages with content arrays (`[{ type: "text", text: "..." }]`) are also handled correctly in contradiction context extraction (D7 fix).
+Content-block assistant messages with content arrays (`[{ type: "text", text: "..." }]`) are also handled correctly in contradiction context extraction (D7 fix).
 
 ---
 

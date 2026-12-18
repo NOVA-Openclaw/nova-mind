@@ -29,9 +29,9 @@ NOVA uses a multi-layer memory system designed to handle different types of info
 │  - Check SOPs from database   │                                 │
 │  - Review pending tasks       │                                 │
 ├───────────────────────────────┼─────────────────────────────────┤
-│  SEMANTIC (OpenClaw SQLite)   │ Embeddings for memory_search.   │
-│  - Vector search over files   │ Auto-indexed by OpenClaw.       │
-│  - Full-text search           │                                 │
+│  MEMORY SLOT (PostgreSQL)     │ nova-mind-memory plugin (#430): │
+│  - KNN ivfflat + GIN FTS      │ memory_search, memory_get,      │
+│  - Intents, flush, 5-pass     │ intent, memory_flush_save.      │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -62,13 +62,19 @@ This is the source of truth for persistent information.
 | `preferences` | User and system preferences |
 | `agent_turn_context` | Per-turn context injected before every agent response (UNIVERSAL → GLOBAL → DOMAIN → AGENT priority) |
 | `memory_type_priorities` | Priority weights for semantic recall by source_type |
-| `channel_sessions` | Structured chat session records — one row per provider+chat+thread. Replaces legacy JSONL file storage and the deprecated `conversations` table. |
-| `channel_transcripts` | Individual message transcripts linked to `channel_sessions`. FK source for `entity_facts.source_channel_transcript_id`. |
-| `extraction_failures` | Dead-letter store for failed memory extractions (#485) — nonzero exit, timeout, spawn error, or JSON-parse failure (`json_parse_failure`, #497). FK to `channel_transcripts` (`ON DELETE SET NULL`) with a raw-body fallback column. Replayed via `memory/scripts/extraction-replay.sh`. See `memory/docs/memory-extraction-pipeline.md#1a-failure-handling-extraction_failures-dead-letter-table--replay-485`. |
+| `memory_embeddings` | 1024-dim `snowflake-arctic-embed2` vector + GIN FTS corpus (`embedding_model` provenance column, migration `090`) |
+| `nova_flush_notes` | Pre-compaction flush notes persisted via `memory_flush_save` (`UNIQUE (flush_id)`, migration `095`) |
+| `nova_intents` | Per-agent standing intents (`intent` tool + read-only every-boot SQLite import, migration `091`) |
+| `nova_maintenance_state` | Durable `nova-mind-memory` scheduler & `/dreaming` status per agent (migration `092`) |
+| `nova_reflections` | Pass-3 recurring-theme candidates and reasoning-model review verdicts (`review_status`, `review_pattern`, migrations `093`/`097`) |
+| `nova_sweep_extraction_queue` | Dedicated queue for Pass-1 swept missed inbound channel transcripts awaiting extraction (migration `094`) |
+| `channel_sessions` | Structured chat session records — one row per provider+chat+thread (`message_count` incremented post-dedupe only on newly inserted transcripts, `#860` D10). Replaces legacy JSONL file storage and the deprecated `conversations` table. |
+| `channel_transcripts` | Bilateral (`role='user'` inbound + `role='assistant'` outbound `#748`) message transcripts linked to `channel_sessions`. FK source for `entity_facts.source_channel_transcript_id`. |
+| `extraction_failures` | Dead-letter store for failed inbound memory extractions (`#485`, `#497`: `nonzero_exit`, `timeout`, `spawn_error`, `json_parse_failure`, `status='pending'`) and failed outbound sends (`#748`, `#860` migration `098`: `outbound_send_failed` with `status='unreplayable'`). Inbound failures replay via `memory/scripts/extraction-replay.sh` or `nova-mind-memory` Pass 1. |
 
 #### Entity Facts Access Control Columns
 
-The `entity_facts` table includes privacy and provenance columns that exist in the schema but **are not yet enforced at retrieval time**:
+The `entity_facts` table includes privacy and provenance columns used for audience-scoped retrieval and testimony attribution:
 
 | Column | Type | Purpose |
 |--------|------|---------|
@@ -84,7 +90,7 @@ The `entity_facts` table includes privacy and provenance columns that exist in t
 
 **Note:** Source attribution (`source_entity_id`) moved to `entity_fact_sources` table, enabling multi-source tracking.
 
-**⚠️ Privacy enforcement is schema-ready but NOT yet implemented in retrieval code** (turn-context plugin's recall module, entity-resolver library). The `visibility` and `privacy_scope` columns exist, indexes are present (`idx_entity_facts_visibility`, `idx_entity_facts_privacy_scope`), but filtering by visibility at query time is not done. All facts are returned regardless of their visibility setting.
+**⚠️ Partial privacy enforcement across retrieval paths:** `nova-mind-memory` (`#430` F1 ruling, 2026-12-05) enforces fail-closed audience isolation — `conversation` audiences receive only `entity_facts` with `visibility = 'public'` (plus `visibility = 'trusted'` when `conversation.admitTrustedFacts: true`, default `false`) and own-session `channel_transcripts`, excluding `'private'` facts, `NULL` visibility, and unmarked `memory_embeddings`/`nova_flush_notes`. `turn-context` / `proactive-recall.py` (`#168`) filters `entity_fact` embeddings to `visibility = 'public'` on group channels. Direct readers (`entity-resolver`'s `getEntityProfile()`/`getAllEntityFacts()`, `session-init`, and ad-hoc SQL queries) and per-viewer `privacy_scope` allowlist resolution remain unfiltered.
 
 #### Turn Context Injection (`agent_turn_context`)
 
@@ -162,13 +168,15 @@ Each day's file is no longer purely hand-written. `memory/scripts/generate-daily
 
 See `REMINDERS.md` in this repo for the template.
 
-### 5. Semantic Memory (OpenClaw SQLite)
+### 5. Memory-Slot Plugin (`nova-mind-memory`, PostgreSQL + pgvector)
 
-**Location:** `~/.openclaw/memory/main.sqlite`
+**Location:** `memory/plugins/nova-mind-memory/` (installed to `~/.openclaw/extensions/nova-mind-memory`)
 
-**Purpose:** Powers the `memory_search` tool.
+**Purpose:** Replaces OpenClaw's bundled SQLite `memory-core` behind `plugins.slots.memory = "nova-mind-memory"` (with `dreaming.enabled = false` and `hooks.allowConversationAccess = true`; instant config-only rollback to `"memory-core"`).
 
-OpenClaw automatically indexes workspace markdown files and stores embeddings for semantic search. This is separate from the PostgreSQL long-term memory.
+- **`memory_search` & `memory_get`:** KNN-split hybrid `ivfflat` (`ivfflat.probes = 10`) + PostgreSQL GIN full-text search over `<agent>_memory` (`memory_embeddings`, `nova_flush_notes`, F1 `visibility='public'` `entity_facts` for conversation audiences, and `channel_transcripts` for `corpus="sessions"`), pinned strictly to `snowflake-arctic-embed2` (1024-dim).
+- **`intent` & `memory_flush_save`:** Standing intents in `nova_intents` (with every-boot read-only import from `~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite`) and pre-compaction flush notes in `nova_flush_notes`.
+- **Five-pass maintenance scheduler & CLI:** Nightly single-flight passes (`sweep`, `dedupe`, `reflect`, `promote`, `intents`) with zero on-disk markdown writes, `/dreaming status|on|off`, and `openclaw memory status|search|index`. See `memory/plugins/nova-mind-memory/README.md`.
 
 ## Semantic Recall Priority Weighting
 
@@ -215,13 +223,19 @@ WHERE me.source_type = 'entity_fact' AND ef.id IS NULL;
 Real-time extraction happens per-message via a hook; session transcript ingestion runs on a separate cron-driven cadence:
 
 ```
-Real-time path:
-Incoming message → memory-extract plugin → extract_memories.py (Claude extracts
+Real-time inbound path (message_received):
+Incoming message → memory-extract plugin → channel_sessions + channel_transcripts (role='user', post-dedupe +1)
+                                       → extract_memories.py (OpenRouter LLM extracts
                                           facts/entities/events/vocabulary in one pass,
-                                          LLM judges durability/category/confidence)
+                                          judges durability/category/confidence/visibility)
                                        → PostgreSQL
-                                          (on failure: extraction_failures dead-letter
-                                           row, replayable via extraction-replay.sh — #485)
+                                          (on failure: extraction_failures status='pending',
+                                           replayed via extraction-replay.sh or nova-mind-memory Pass 1)
+
+Real-time outbound path (message_sent, #748):
+Delivered reply  → memory-extract plugin → channel_sessions + channel_transcripts (role='assistant', post-dedupe +1)
+                                          (NEVER fed to extract_memories.py; failed sends record
+                                           failure_reason='outbound_send_failed', status='unreplayable')
 
 Catch-up path (separate cadence, check crontab for current schedule):
 Session JSONL files → memory-catchup.sh
@@ -281,5 +295,5 @@ This setup extends the default OpenClaw memory with:
 
 The default OpenClaw provides:
 - MEMORY.md/AGENTS.md workspace file injection
-- Semantic memory search via SQLite embeddings
+- Memory-slot plugin contract (`plugins.slots.memory`, served by `nova-mind-memory` against PostgreSQL/pgvector)
 - Heartbeat system for periodic check-ins

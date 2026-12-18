@@ -2,16 +2,11 @@
 
 Nova-memory provides sophisticated semantic search capabilities through vector embeddings, combining PostgreSQL's pgvector extension with local embedding models for intelligent content retrieval.
 
-> **Audit note (current as of this pass):** The embedding provider switched from
-> OpenAI to **Ollama** in #148/#149. The live system uses `memory/scripts/proactive-recall.py`,
-> configured via `memory/scripts/embedding-config.json` (currently `snowflake-arctic-embed2`,
-> **1024 dimensions**, `http://localhost:11434`) — not OpenAI's `text-embedding-3-small`
-> at 1536 dimensions. The actual `memory_embeddings` table (see `database/schema.sql`)
-> has no `metadata JSONB` column. Code blocks below that show OpenAI API calls,
-> `VECTOR(1536)`, or a `metadata` column are historical/conceptual illustrations of
-> the search patterns involved, not the current literal schema or provider — see
-> [semantic-recall.md](semantic-recall.md) for the current, accurate architecture
-> description and provider details.
+> **Audit note (updated for `nova-mind#430`, 2026-12-18):** The embedding provider switched from OpenAI to local **Ollama** (`snowflake-arctic-embed2`, **1024 dimensions**, `http://localhost:11434`) in `#148/#149`. Two live search consumers query `memory_embeddings` today:
+> 1. **`nova-mind-memory`** (`memory/plugins/nova-mind-memory/`, OpenClaw `plugins.slots.memory` owner) — KNN-split hybrid `ivfflat` (`ivfflat.probes = 10`) + GIN full-text (`idx_memory_embeddings_content_fts`, migration `096`) search enforcing single-model provenance (`memory_embeddings.embedding_model = 'snowflake-arctic-embed2'`, migration `090`), powering `memory_search`, `memory_get`, and `openclaw memory status|search|index`.
+> 2. **`turn-context`** (`memory/plugins/turn-context/` → `memory/scripts/proactive-recall.py`) — automatic `before_prompt_build` turn-context injection.
+>
+> The actual `memory_embeddings` table (`database/schema.sql`, 10 columns) includes `embedding_model text` and has no `metadata JSONB` column. Code blocks below that show OpenAI API calls, `VECTOR(1536)`, or `metadata` are historical/conceptual illustrations — see [`../plugins/nova-mind-memory/README.md`](../plugins/nova-mind-memory/README.md) and [`semantic-recall.md`](semantic-recall.md) for the live implementation.
 
 ## Overview
 
@@ -336,7 +331,7 @@ WHERE l.id = NEW.id;
 
 ### 1. Command-Line Search Tool
 
-> **Note:** There is no `search-memories.sh` in the current repo. Semantic search runs through the `turn-context` Plugin SDK plugin (`memory/plugins/turn-context/`), which calls `memory/scripts/proactive-recall.py` internally as part of turn context injection — not as a standalone CLI. The script below is illustrative of the query pattern, not a literal current file.
+> **Note:** There is no `search-memories.sh` in the current repo. For CLI search and health checks, use `openclaw memory search "<query>"` and `openclaw memory status` (served by `memory/plugins/nova-mind-memory/`). Per-turn prompt injection runs through `memory/plugins/turn-context/` (`proactive-recall.py`). The script below is an illustrative raw-SQL pattern only.
 
 ```bash
 # Illustrative — not a literal current file; see proactive-recall.py for the real query logic

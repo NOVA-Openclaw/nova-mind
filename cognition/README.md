@@ -110,7 +110,7 @@ mapping and an up-to-date example. Highlights:
 
 - **`thinking` is mapped to `thinkingDefault` in `agents.json`** (nova-mind#660). The `agents`
   table's `thinking` column is validated against the config schema's 9-value enum
-  (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`adaptive`/`max`/`ultra`) in `buildAgentsList()`
+  (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`adaptive`/`max`/`ultra`) in `buildAgentsList()` (note: while the OpenClaw config schema enum retains `adaptive`, `thinking = 'adaptive'` is invalid across all active providers following the 2026-12-13 ecosystem-wide Anthropic removal `#1043989` — configure concrete tiers such as `off`, `low`, `medium`, `high`, or `xhigh`)
   and, when valid, emitted as `entry.thinkingDefault`. Null, empty-string, unknown, wrong-type,
   mixed-case, or whitespace-padded values are omitted (the row degrades gracefully rather than
   crashing or silently dropping a valid tier). This does **not** replace the per-spawn override —
@@ -195,8 +195,8 @@ cognition/
 │   └── protocols/           # Communication and coordination protocols
 │       ├── agent-chat.md    # Inter-agent messaging protocol
 │       └── jobs-system.md   # Task tracking and handoff coordination
-├── metacognition/           # Metacognition plugins (installed to ~/.openclaw/plugins/)
-│   ├── confidence-check/    # Response confidence evaluation + Socratic revision
+├── metacognition/           # Metacognition plugins (~/.openclaw/plugins/)
+│   ├── confidence-check/    # Response confidence evaluation (disabled by default in agent-install.sh per #342)
 │   └── self-awareness/      # Outbound message self-awareness trigger detection
 ```
 

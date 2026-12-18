@@ -40,8 +40,8 @@ Before installing the nova-mind memory subsystem, ensure you have the following:
   [Exec Secret Provider Requirements](#exec-secret-provider-requirements-passenv--jsononly--trusteddirs-nova-mind830)
   below) — it is **not** set as a plain environment variable and the installer never prompts
   for or writes a raw key into `openclaw.json`.
-- **Script-level secrets** (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc., used
-  by standalone scripts like `memory-catchup.sh`/`extraction-replay.sh`, not the plugin) are
+- **Script-level secrets** (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc., used
+  by standalone scripts like `memory-catchup.sh`/`extraction-replay.sh`, not the plugin; Anthropic removed ecosystem-wide per `#1043989`) are
   resolved via `nova-op`, looked up by item ID in the per-agent item map
   (`~/.openclaw/scripts/nova-op-item-map.json`, seeded from
   `memory/scripts/nova-op-item-map.example.json`; see `memory/lib/env-loader.sh` /
@@ -64,6 +64,17 @@ The installer is **idempotent** — safe to run multiple times. Use `./agent-ins
 
 ## Recent Changes
 
+### 2026-12-18: `nova-mind-memory` Memory-Slot Plugin, Outbound Transcript Capture & 2026.12.13 Staging Hardening (#430, #748, #860, #841)
+
+Wires the `nova-mind-memory` OpenClaw memory-slot plugin (`kind: "memory"`), bilateral `memory-extract` `message_sent` transcript capture, standalone Focus-v3 pre-migration `010`, and OpenClaw v2026.12.13 config hardening into `agent-install.sh`:
+
+- **`_install_nova_mind_memory_plugin` (`agent-install.sh`, `#430` H1 + `#860` S2):** Builds TypeScript in `memory/plugins/nova-mind-memory`, deploys a clean `dist/` plus runtime-only npm dependencies to `~/.openclaw/extensions/nova-mind-memory`, and runs plugin migrations `090_memory_embeddings_model.sql` through `098_extraction_failures_outbound_send_failed.sql` via **autocommit** `psql -U "$DB_USER" -d "$DB_NAME" -v ON_ERROR_STOP=1 -f` (never `-1`/`--single-transaction`, because `090` commits per 5,000-row batch and `096` builds GIN indexes `CONCURRENTLY`).
+- **Canary/rollback-safe `openclaw.json` wiring (`_nova_mind_memory_config_edit`):** Seeds `enabled: true`, `hooks.allowConversationAccess: true` (D3), `config.dreaming.enabled: false` (keeping `memory-core`'s dreaming sidecar unloaded), and `config.agentDatabases[<agent>] = { "database": "<DB_NAME>" }` (D13b); appends `"nova-mind-memory"` to `plugins.allow` only when `plugins.allow` already exists as an array; validates via `OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate`; and resolves `plugins.slots.memory` with precedence `NOVA_MIND_MEMORY_SLOT` env override → preserve existing non-empty slot → `"nova-mind-memory"` on fresh configs. Instant rollback: set `plugins.slots.memory` back to `"memory-core"`.
+- **`_commit_staged_config` for `memory-extract` (`#860` D8):** Fixes a fresh-install bug where missing `op_openrouter` or an already-configured `extraction.apiKey` skipped committing the staged `memory-extract` entry. Every staged config edit now backs up (`0600`), moves atomically, validates with `OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate`, restores on failure, and deletes the backup immediately on pass (`UNIVERSAL/CONFIG_SAFETY`).
+- **Outbound `message_sent` capture & retry-safe counts (`#748`, `#860` D7/D10):** `memory-extract` (`1.0.0-748`) records delivered assistant replies as `role='assistant'` rows in `channel_transcripts` (never fed to `extract_memories.py`), increments `channel_sessions.message_count` post-dedupe only when a new transcript row is inserted, and logs failed outbound sends in `extraction_failures` with `failure_reason='outbound_send_failed'` and `status='unreplayable'` (migration `098`).
+- **Pre-migration `010-ensure-bootstrap-priority-rank.sql` (`#860` D13b):** Idempotently adds `priority_rank` on local regular (`relkind = 'r'`) bootstrap tables in standalone non-FDW staging databases before `pgschema` builds Focus-v3 unique indexes (no-ops on fresh DBs and FDW foreign tables; refuses `shared_memory`).
+- **Retired `agents.defaults.heartbeat` writes removed (`#841` / `#860` D1):** `agent-install.sh` no longer writes `.agents.defaults.heartbeat` (retired in OpenClaw 2026.11.5 `#824`, fatal boot error on 2026.12.13) and warns if an existing `openclaw.json` still carries the stale key.
+
 ### 2026-09-15: First-Install / Separate-Superuser Fix Cluster (#624, #659, #661–#664)
 
 Fixes a cluster of failures affecting a fresh `agent-install.sh` run where the executing DB role is **not** a real PostgreSQL superuser — the common case for a standalone agent install that skips `shell-install.sh`'s interactive superuser prompt (`PG_SUPERUSER` falls back to `DB_USER`, per `lib/pg-env.sh`). Also restores a hand-authored function (`append_run_note()`) that a prior mechanical schema-dump commit had silently clobbered, and adds a durable guard against a repeat.
@@ -76,7 +87,7 @@ Fixes a cluster of failures affecting a fresh `agent-install.sh` run where the e
 - **`agent-install.sh`** pre-migration step (#663) — each pre-migration file is now copied to a `mktemp`'d `/tmp` path before being handed to the superuser process, mirroring the schema step's existing pattern; needed because pre-migration files live under the agent's `0750` home directory, which a distinct superuser unix user cannot traverse.
 - **`agent-install.sh`** pgschema plan/reorder/apply cycle (#664) — intermediate JSON files now live in a dedicated `mktemp -d` scratch directory (mode 777, tracked in a new `TMPDIRS` cleanup array) instead of directly in `/tmp`, whose sticky bit blocked the agent user from renaming a file over one owned by the superuser role. The plan-output file is also no longer pre-created by the agent user, since `pgschema plan` writes it running as the superuser.
 
-**Known non-blocking follow-up (found during QA validation, not fixed in this batch):** `agent-install.sh` currently exits **1**, not 0, on a headless/non-interactive first install — tracked as **nova-mind#667**. Root cause is unrelated to the fixes above: `_install_pg_notify_listener()` runs `systemctl --user daemon-reload` unguarded under `set -euo pipefail`, which hard-kills the installer when there is no user D-Bus session (a common headless-environment condition). All database-side work (schema apply, grant reconciliation, pg-notify-listener file install) completes correctly before this point; only the installer's own exit code is affected. Do not describe or assume a clean exit-0 first-install in headless/non-interactive environments until #667 lands.
+**Historical follow-up (#667 → resolved by #612):** At the time of that batch, headless installs hit an unguarded `systemctl --user daemon-reload` inside `_install_pg_notify_listener()`. `_install_pg_notify_listener` and `pg-notify-listener.py` were subsequently removed from `nova-mind` and relocated to `nova-workspace` in `nova-mind#612`.
 
 See `CHANGELOG.md`'s `first-install-separate-superuser-624-664` batch entry for full detail and `database/schema-reference.md`'s "Schema Sync Safeguards" section for the manifest/veto mechanism.
 
@@ -482,26 +493,19 @@ After running `shell-install.sh` or `agent-install.sh`, **the hooks are automati
 openclaw gateway restart
 ```
 
-Verify hooks are enabled:
+Verify plugins, memory slot health, and hooks:
 
 ```bash
+openclaw plugins list
+openclaw memory status
 openclaw hooks list
 ```
 
-Monitor logs:
+If manual enablement is needed:
 
 ```bash
-tail -f ~/.openclaw/workspace/logs/memory-extract-hook.log
-```
-
-If automatic configuration failed (e.g., jq not installed), you can manually enable hooks:
-
-```bash
-# Option 1: Use the enable-hooks.sh script
-~/.openclaw/scripts/enable-hooks.sh
-
-# Option 2: Use OpenClaw CLI (legacy method)
-openclaw hooks enable memory-extract
+openclaw plugins enable memory-extract
+openclaw plugins enable nova-mind-memory
 openclaw hooks enable session-init
 ```
 
@@ -511,9 +515,9 @@ openclaw hooks enable session-init
 
 Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema) (pgplex/pgschema). The installer does not run `psql -f schema.sql` directly; instead, it:
 
-1. **Ensures extensions** — attempts `CREATE EXTENSION IF NOT EXISTS` for each extension defined in `schema/schema.sql`
+1. **Ensures extensions** — attempts `CREATE EXTENSION IF NOT EXISTS` for each extension defined in `database/schema.sql`
 2. **Runs pre-migrations** — executes all `*.sql` files in **`database/pre-migrations/`** (repo root — read via `$SCRIPT_DIR/database/pre-migrations` in `agent-install.sh`) in filename order for any data transformations that must happen before the schema diff. Note: `memory/pre-migrations/` also exists but is empty (just `.gitkeep`) and is not read by the installer — do not confuse it with `database/pre-migrations/`. When `PG_SUPERUSER != DB_USER`, each pre-migration file is first copied to a `mktemp`'d `/tmp` path before being handed to the superuser process (nova-mind#663) — the agent's home directory (`0750`) is not traversable by a distinct superuser unix user. Schema-mutating pre-migrations that reference tables the base schema hasn't created yet must guard themselves with a `to_regclass('public.<table>') IS NOT NULL` existence check so they no-op cleanly on a genuinely fresh DB rather than failing with `relation does not exist` (nova-mind#662 — pre-migrations run *before* the base schema apply, so on first install their target tables may not exist yet).
-3. **Plans changes** — runs `pgschema plan` to diff `schema/schema.sql` against the live database, using `--plan-db` pointing at the target DB for accurate extension type resolution (e.g., `vector` from pgvector). The plan/reorder/apply cycle's intermediate JSON files live in a dedicated `mktemp -d` scratch directory (nova-mind#664) rather than directly in `/tmp`, whose sticky bit blocks the agent user from renaming a file over one owned by a separate superuser role; the plan-output file itself is not pre-created by the agent user, since `pgschema plan` writes it running as the superuser.
+3. **Plans changes** — runs `pgschema plan` to diff `database/schema.sql` against the live database, using `--plan-db` pointing at the target DB for accurate extension type resolution (e.g., `vector` from pgvector). The plan/reorder/apply cycle's intermediate JSON files live in a dedicated `mktemp -d` scratch directory (nova-mind#664) rather than directly in `/tmp`, whose sticky bit blocks the agent user from renaming a file over one owned by a separate superuser role; the plan-output file itself is not pre-created by the agent user, since `pgschema plan` writes it running as the superuser.
 4. **Reorders the plan** (nova-mind#597) — runs the plan JSON through `database/plan_reorder.py`, which parses each statement with `pglast` and topologically sorts them by dependency so a `GRANT`/`COMMENT`/view statement never lands before the object it depends on. A reorder failure (malformed plan, unparseable SQL, or a true dependency cycle) aborts the install before apply is attempted.
 5. **Hazard check** — blocks destructive operations (DROP TABLE, DROP COLUMN) automatically; the plan is rejected if any are found
 6. **Applies changes** — calls `pgschema apply` with the approved (reordered) plan
@@ -527,9 +531,8 @@ Nova-memory uses **declarative schema management** via [`pgschema`](https://gith
 | **No ownership management** | No `ALTER TABLE ... OWNER TO` — avoids permission conflicts in multi-user setups |
 | **Idempotent** | Re-running on an up-to-date DB is a no-op (`pgschema plan` reports no changes) |
 | **Schema file format** | Generated by `pgschema dump`, not `pg_dump` — pure DDL with no `\connect`, `SET ROLE`, or privilege directives |
-| **Anti-clobber manifest (nova-mind#624)** | `database/.schema-manifest.toml` lists hand-authored schema objects (currently `append_run_note(integer, text)`) that the automated `pgschema dump` → GitHub sync path (`cognition/scripts/pg-notify-listener.py`) must never silently remove; a dump missing a manifest object is refused and reverted before it can be committed. See `database/schema-reference.md`'s "Schema Sync Safeguards" section. |
-
-> **Known non-blocking installer exit-code issue (nova-mind#667):** In headless/non-interactive environments with no user D-Bus session, `agent-install.sh` currently exits **1** even when every DB-side step above completes correctly — `_install_pg_notify_listener()` runs `systemctl --user daemon-reload` unguarded under `set -euo pipefail`, and that single command hard-kills the installer when no D-Bus session exists. This is an installer exit-code defect, not a data-integrity issue; do not assume or document a clean exit-0 first-install in headless environments until #667 is fixed.
+| **Anti-clobber manifest (nova-mind#624)** | `database/.schema-manifest.toml` lists hand-authored schema objects (currently `append_run_note(integer, text)`) that the automated `pgschema dump` → GitHub sync path (`nova-workspace/scripts/pg-notify-listener.py`, relocated from `cognition/scripts/` in `nova-mind#612`) plus CI `database/check_schema_manifest.py` must never silently remove. See `database/schema-reference.md`'s "Schema Sync Safeguards" section. |
+| **Post-schema plugin migrations (`#430`, `#860`)** | After `pgschema apply` and grant reconciliation, `_install_nova_mind_memory_plugin` runs `memory/plugins/nova-mind-memory/database/migrations/090..098.sql` in autocommit `psql -f` mode. |
 
 ### Updating the schema
 
@@ -642,7 +645,8 @@ brew install pgvector
 
 ### Python Dependencies
 ```bash
-pip3 install psycopg2-binary anthropic openai
+# Managed automatically in ~/.local/share/$USER/venv by agent-install.sh:
+pip3 install psycopg2-binary requests json_repair pglast==6.16
 ```
 
 ### Database Connection Issues
@@ -652,18 +656,16 @@ Check PostgreSQL is accepting connections:
 psql -c '\conninfo'
 ```
 
-### Hook Not Working
+### Plugin or Hook Not Working
 
-Check hook is enabled:
+Check plugin, memory-slot, and hook status:
 ```bash
+openclaw plugins list
+openclaw memory status
 openclaw hooks list
 ```
 
-Check logs:
-```bash
-tail -f ~/.openclaw/workspace/logs/memory-extract-hook.log
-tail -f ~/.openclaw/workspace/logs/openclaw-hooks.log
-```
+Check gateway logs for `[memory-extract]` and `[nova-mind-memory]` diagnostics.
 
 ### Ghost Embeddings (Stale Semantic Recall Results)
 
@@ -704,23 +706,19 @@ WHERE me.id = me2.id
 
 ## Performance Optimization
 
-### Vector Index for Large Datasets
+### Vector & Full-Text Indexes (`idx_memory_embeddings_vector` + GIN FTS + Empty-Table Canary)
 
-The schema includes **commented-out IVFFlat indexes** for semantic search performance. These are disabled by default because they break queries on new installations with few embeddings.
+`database/schema.sql` and migrations `095`/`096` declare both `ivfflat` cosine indexes (`idx_memory_embeddings_vector`, `idx_nova_flush_notes_vector`) and GIN full-text expression indexes (`idx_memory_embeddings_content_fts`, `idx_nova_flush_notes_content_fts`) used by `nova-mind-memory`'s KNN-split hybrid search (`SET ivfflat.probes = 10`).
 
-#### Why Disabled by Default
+#### Empty-Built IVFFlat Centroid Caveat & Automatic Canary (`TC-430-137`)
 
-IVFFlat indexes divide vectors into clusters (lists). The default configuration uses 100 lists:
+An `ivfflat` index created on an **empty** table before bulk embeddings are loaded can draw degenerate k-means centroids and return 0 rows on index scans even after data is inserted:
 
-```sql
--- Currently commented out in schema/schema.sql
--- CREATE INDEX idx_memory_embeddings_vector ON public.memory_embeddings 
---   USING ivfflat (embedding public.vector_cosine_ops) WITH (lists='100');
-```
-
-**Problem:** With < 1000 rows and 100 lists, most lists are empty. This causes ORDER BY queries to return 0-1 results instead of the correct results.
-
-**Solution:** Exact search (no index) is fast enough for small datasets. Only enable the index after you have > 1000 embeddings.
+- **Automatic detection:** `nova-mind-memory` runs a one-time read-only probe per process per database at pool open (`NMM_IVFFLAT_CANARY=off` to opt out). If rows exist and sequential scan returns hits while `enable_seqscan=off` returns zero, `health()` reports `degraded` naming the exact remediation.
+- **Remediation after initial bulk embedding load:**
+  ```sql
+  REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
+  ```
 
 #### When to Enable the Index
 
@@ -760,30 +758,37 @@ SELECT COUNT(*) FROM memory_embeddings;
 ```
 nova-mind/memory/
 ├── verify-installation.sh  # Verification script
-├── .pgschemaignore         # Objects excluded from pgschema management (TOML format)
 ├── schema/
-│   └── schema.sql          # Memory-specific schema (reference; root database/schema.sql is authoritative)
+│   └── schema.sql          # Historical memory reference (root database/schema.sql is authoritative)
 ├── hooks/                  # OpenClaw hooks (source)
-│   ├── memory-extract/     # Extracts memories from messages (calls extract_memories.py directly, not process-input.sh)
 │   └── session-init/       # Initializes session context
 ├── plugins/                # OpenClaw Plugin SDK plugins
+│   ├── nova-mind-memory/   # Memory-slot plugin (kind: "memory", migrations 090-098, #430/#860)
+│   ├── memory-extract/     # Inbound extraction + outbound message_sent transcript capture (#726/#748)
 │   └── turn-context/       # Consolidates old semantic-recall + agent-turn-context (#182)
 └── scripts/                # Shell and Python scripts (source)
-    ├── extract_memories.py # Memory extraction logic; entry point called directly by the memory-extract hook (replaces the old extract-memories.sh/store-memories.sh/process-input.sh shell pipeline, removed in #174 — see docs/memory-extraction-pipeline.md for a known unrelated process-input.sh bug in memory-catchup.sh)
-    ├── proactive-recall.py # Semantic search
-    └── ...                 # Other utility scripts
+    ├── extract_memories.py # Inbound LLM extraction entry point spawned by memory-extract plugin
+    ├── extraction-replay.sh # Dead-letter replay for pending extraction_failures rows (#485)
+    ├── proactive-recall.py # Semantic recall helper spawned by turn-context
+    └── ...                 # Daily-log, reconcile, and maintenance utility scripts
 ```
 
-> **Note:** The authoritative schema for the unified nova-mind system lives at `nova-mind/database/schema.sql`. The `memory/schema/schema.sql` is retained for reference and memory-specific tooling.
+> **Note:** The authoritative schema for the unified nova-mind system lives at `nova-mind/database/schema.sql` (paired with `nova-mind/database/.pgschemaignore` and `database/pre-migrations/`).
 
-### After Installation (Workspace)
+### After Installation (`~/.openclaw/`)
 ```
-~/.openclaw/hooks/
-├── memory-extract/     # → Uses scripts/extract_memories.py
-└── session-init/       # → Uses scripts/generate-session-context.sh
+~/.openclaw/extensions/
+├── nova-mind-memory/   # Memory-slot plugin (dist/ + runtime deps; plugins.slots.memory)
+├── memory-extract/     # Bilateral transcript capture + inbound extraction plugin
+└── agent_config_sync/  # Cognition DB→agents.json sync plugin
 
 ~/.openclaw/plugins/
-└── turn-context/       # Plugin SDK plugin: entity resolution, semantic recall, turn reminders
+├── turn-context/       # Per-turn entity resolution, semantic recall, domain hints, reminders
+└── self-awareness/     # Outbound trigger detection (confidence-check disabled per #342)
+
+~/.openclaw/hooks/
+├── session-init/       # → Uses scripts/generate-session-context.sh
+└── db-bootstrap-context/ # → Cognition agent:bootstrap DB loader
 ```
 
 All hooks now use **absolute paths** via `os.homedir()/.openclaw/` to locate scripts (#174), replacing the previous `../../scripts/` relative path scheme. This resolves issues when hooks are installed to `~/.openclaw/hooks/` where relative paths from legacy locations break.
@@ -794,11 +799,12 @@ The turn-context plugin uses dynamic imports from `~/.openclaw/lib/` for the ent
 
 Each hook resolves its script path using `join(os.homedir(), '.openclaw', 'scripts', '<script-name>')`:
 
-| Hook | Script | Path Resolution |
-|------|--------|----------------|
-| `memory-extract` | `extract_memories.py` | `os.homedir() + /.openclaw/scripts/extract_memories.py` |
-| `session-init` | `generate-session-context.sh` | `os.homedir() + /.openclaw/scripts/generate-session-context.sh` |
-| `turn-context` plugin | (DS API handlers) | Plugin SDK `runtime.ds` with dynamic imports from `~/.openclaw/lib/` |
+| Hook / Plugin | Script / Backend | Path Resolution |
+|---------------|------------------|----------------|
+| `nova-mind-memory` plugin | PostgreSQL `pg.Pool` + Pass-1 `extract_memories.py` replay | `~/.openclaw/postgres.json` + `~/.openclaw/scripts/extract_memories.py` |
+| `memory-extract` plugin | `extract_memories.py` (inbound only) | `os.homedir() + /.openclaw/scripts/extract_memories.py` |
+| `session-init` hook | `generate-session-context.sh` | `os.homedir() + /.openclaw/scripts/generate-session-context.sh` |
+| `turn-context` plugin | `proactive-recall.py` + `entity-resolver` | `~/.openclaw/scripts/proactive-recall.py` + `~/.openclaw/lib/` |
 
 ## Portability
 

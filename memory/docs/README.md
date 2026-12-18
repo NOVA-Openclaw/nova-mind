@@ -27,7 +27,7 @@ Nova-memory is a PostgreSQL-based long-term memory system for AI assistants that
 ├─────────────────────────────────────────────────────────────┤
 │  Natural Language Input                                     │
 │       ↓                                                     │
-│  Memory Extraction Pipeline (Claude API)                   │
+│  Memory Extraction Pipeline (memory-extract + OpenRouter)  │
 │       ↓                                                     │
 │  PostgreSQL Database (Structured Storage)                  │
 │       ↓                                                     │
@@ -89,7 +89,7 @@ WHERE status = 'active';
 
 ### Memory Extraction Commands
 
-There is no standalone CLI script to manually process a single message — extraction runs via the `memory-extract` hook (`memory/scripts/extract_memories.py`) as part of normal message handling, with sender metadata passed via environment variables. To exercise it manually for testing, set the same env vars the hook sets and pipe content on stdin (see `extract_memories.py`'s module docstring for the current env var contract).
+There is no standalone CLI script to manually process a single message — inbound extraction runs via the `memory-extract` plugin (`memory/plugins/memory-extract/` → `memory/scripts/extract_memories.py`), while outbound assistant replies (`message_sent`, `#748`) are recorded directly in `channel_transcripts` without invoking `extract_memories.py`.
 
 ```bash
 # Check extraction/catchup status
@@ -98,7 +98,7 @@ tail -f ~/.openclaw/logs/memory-catchup.log
 
 ### Search Operations
 
-Semantic search runs through the `turn-context` Plugin SDK plugin (`memory/plugins/turn-context/`), which calls `memory/scripts/proactive-recall.py` internally — there is no standalone `search-memories.sh` CLI.
+Agent-facing recall (`memory_search`, `memory_get`, `intent`, `memory_flush_save`) and CLI inspection (`openclaw memory status|search|index`) are provided by the **`nova-mind-memory`** memory-slot plugin (`memory/plugins/nova-mind-memory/`, `#430`). Automatic per-turn prompt injection runs through the **`turn-context`** plugin (`memory/plugins/turn-context/` → `proactive-recall.py`).
 
 ```bash
 # SQL full-text search (direct DB query)
@@ -176,7 +176,7 @@ Research/library ingestion is owned by the Library domain (Athena) via the `libr
 ## Troubleshooting
 
 ### Memory Extraction Issues
-1. **Verify the hook is enabled:** `openclaw hooks list`
+1. **Verify the plugin is enabled:** `openclaw plugins list` (and `openclaw memory status` for the memory slot)
 2. **Verify cron job for catchup:** `crontab -l | grep memory-catchup`  
 3. **Review logs:** `tail -50 ~/.openclaw/logs/memory-catchup.log`
 4. **Test database:** `psql -c "SELECT COUNT(*) FROM entities;"`
@@ -230,7 +230,7 @@ vim scripts/extract_memories.py
 vim ../database/schema.sql   # root schema.sql is authoritative; memory/schema/schema.sql is reference-only
 
 # 3. Test end-to-end by sending a real message through a channel with the
-#    memory-extract hook enabled, then check entity_facts/events for the result
+#    memory-extract plugin enabled, then check entity_facts/events for the result
 
 # 4. Update documentation
 vim docs/memory-extraction-pipeline.md

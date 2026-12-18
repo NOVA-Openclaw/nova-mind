@@ -73,54 +73,58 @@ CREATE TABLE agents (
 
 ## Step 2: OpenClaw Configuration
 
-### Define Agents
+### Define Agents (OpenClaw 2026.11.3+ / 2026.12.13 Schema)
 
-In `~/.openclaw/openclaw.json`, add agents to the `agents.list` array:
+In `~/.openclaw/openclaw.json`, agent definitions live under the keyed `agents.entries` object (normally managed automatically from PostgreSQL via `"$include": "./agents.json"` written by `agent-config-sync`):
+
+> **Do NOT add `agents.defaults.heartbeat` (`#824`, `#841`):** OpenClaw >= 2026.11.5 retired `agents.defaults.heartbeat` (heartbeats moved to OpenClaw automations / `openclaw cron` jobs), and OpenClaw 2026.12.13 rejects `agents.defaults.heartbeat` at boot with `status=78/CONFIG`.
 
 ```json
 {
   "agents": {
     "defaults": {
       "workspace": "/home/user/.openclaw/workspace",
-      "heartbeat": { "every": "15m" },
       "maxConcurrent": 4,
-      "subagents": { "maxConcurrent": 8 }
+      "subagents": {
+        "maxConcurrent": 8,
+        "maxSpawnDepth": 3
+      }
     },
-    "list": [
-      {
-        "id": "main",
-        "model": "anthropic/claude-opus-4-5",
-        "subagents": {
-          "allowAgents": [
-            "scout",
-            "gidget",
-            "coding-agent"
+    "entries": {
+      "nova": {
+        "model": {
+          "primary": "google/gemini-4-carbon",
+          "fallbacks": [
+            "openrouter/google/gemini-4-carbon",
+            "openai/gpt-6.2-sol",
+            "openrouter/openai/gpt-6.2-sol"
           ]
+        },
+        "subagents": {
+          "allowAgents": ["coder", "gidget", "scout"]
         }
       },
-      {
-        "id": "scout",
+      "scout": {
         "model": {
-          "primary": "google/gemini-2.5-flash",
-          "fallbacks": ["anthropic/claude-sonnet-4-5"]
+          "primary": "google/gemini-3.8-flash",
+          "fallbacks": ["openrouter/google/gemini-3.8-flash"]
         }
       },
-      {
-        "id": "gidget",
+      "gidget": {
         "model": {
-          "primary": "anthropic/claude-sonnet-4-0",
-          "fallbacks": ["openai/gpt-4o"]
+          "primary": "openai/gpt-6.2-sol",
+          "fallbacks": ["openrouter/openai/gpt-6.2-sol"]
         }
       }
-    ]
+    }
   }
 }
 ```
 
 ### Key Configuration Points
 
-1. **Primary agent** must have `subagents.allowAgents` listing spawnable agents
-2. **Each subagent** needs an entry in `agents.list` with at least `id` and `model`
+1. **Primary/peer agent** must have `subagents.allowAgents` listing spawnable agents (synced from `agents.allowed_subagents`)
+2. **Each agent** is a keyed entry under `agents.entries` (zero `anthropic/*` or `openrouter/anthropic/*` slugs per `#1043989`)
 3. **Fallbacks** are optional but recommended for reliability
 4. **Agent chat connection details do NOT live in `openclaw.json` (as of #320/#579)** — when the optional bus is present, the peer repo's `install-plugin.sh` ensures `channels.agent_chat` and `plugins.entries.agent_chat.config` are config-free of `database`/`host`/`port`/`user`/`password`. The plugin resolves its connection from the nested `agent_chat` section of `~/.openclaw/postgres.json` instead (see `memory/docs/database-config.md`). Manual setups must provision that `postgres.json` section rather than the `openclaw.json` config keys
 

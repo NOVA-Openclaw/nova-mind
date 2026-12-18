@@ -177,18 +177,33 @@ function makeStatefulPsql(store: FakeStore): void {
       const key = `${provider}|${chat}`;
       const existing = store.sessions.get(key);
       if (existing) {
-        // ON CONFLICT DO UPDATE: message_count + 1; inbound conflict updates
-        // also re-assert chat_type (self-heal for outbound-first rows).
-        existing.messageCount += 1;
+        // D10 (nova-mind#860, disclosed): the session upsert NO LONGER
+        // increments message_count (retries inflated it) — conflict just
+        // re-asserts chat_type (self-heal for outbound-first rows); the
+        // gated `UPDATE channel_sessions SET message_count ... + 1`
+        // statement below carries the count.
         if (sql.includes(`chat_type = '${chatType}'`)) {
           existing.chatType = chatType;
         }
         cb(null, `${existing.id}\n`, "");
       } else {
         const id = store.nextId++;
-        store.sessions.set(key, { id, messageCount: 1, chatType });
+        // D10: fresh sessions start at 0; the gated +1 lands when the
+        // transcript INSERT returns a new row.
+        store.sessions.set(key, { id, messageCount: 0, chatType });
         cb(null, `${id}\n`, "");
       }
+      return {} as any;
+    }
+
+    if (sql.includes("UPDATE channel_sessions SET message_count = message_count + 1")) {
+      // D10: the gated per-new-transcript increment.
+      const m = sql.match(/WHERE id = (\d+)/);
+      if (m) {
+        const sess = [...store.sessions.values()].find((x) => x.id === Number(m[1]));
+        if (sess) sess.messageCount += 1;
+      }
+      cb(null, "", "");
       return {} as any;
     }
 
@@ -472,6 +487,84 @@ describe("memory-extract outbound capture (#748, TC-430-065..072)", () => {
     const session = store.sessions.get(`${PROVIDER}|${CHAT_ID}`);
     expect(session).toBeDefined();
     expect(session!.messageCount).toBe(5);
+  });
+
+  it("D10 (nova-mind#860): 2 unique outbound + 1 duplicate retry => 2 transcript rows AND message_count == 2 (retries never inflate)", async () => {
+    makePostgresConfig(homeDir, "nova_memory");
+    const api = makeFakeApi({ extraction: { apiKey: "sk-test" } });
+    register(api);
+    vi.mocked(spawn).mockImplementation(() => makeSuccessfulChild() as any);
+
+    const store: FakeStore = {
+      sessions: new Map(),
+      transcripts: [],
+      failures: [],
+      nextId: 1,
+    };
+    makeStatefulPsql(store);
+
+    for (let i = 0; i < 2; i++) {
+      await api.handlers.message_sent(
+        sentEventFixture({ messageId: `outbound-d10-${i}` }),
+        sentCtxFixture()
+      );
+    }
+    // Retry of message 0 (same messageId): dedupes, MUST NOT increment.
+    await api.handlers.message_sent(
+      sentEventFixture({ messageId: "outbound-d10-0" }),
+      sentCtxFixture()
+    );
+
+    const assistantRows = store.transcripts.filter((t) => t.role === "assistant");
+    expect(assistantRows.length).toBe(2);
+    const session = store.sessions.get(`${PROVIDER}|${CHAT_ID}`);
+    expect(session).toBeDefined();
+    expect(session!.messageCount).toBe(2);
+    const c = getOutboundCounters();
+    expect(c.stored).toBe(2);
+    expect(c.deduped).toBe(1);
+  });
+
+  it("D10 (inbound): 2 unique inbound + 1 duplicate retry => message_count == 2", async () => {
+    makePostgresConfig(homeDir, "nova_memory");
+    const api = makeFakeApi({ extraction: { apiKey: "sk-test" } });
+    register(api);
+    vi.mocked(spawn).mockImplementation(() => makeSuccessfulChild() as any);
+
+    const store: FakeStore = {
+      sessions: new Map(),
+      transcripts: [],
+      failures: [],
+      nextId: 1,
+    };
+    makeStatefulPsql(store);
+
+    const received = async (id: string) => {
+      await api.handlers.message_received(
+        {
+          from: "Druidian",
+          content: `Inbound D10 fixture ${id}.`,
+          messageId: id,
+          senderId: "330189773371080716",
+          metadata: { provider: "discord", isGroup: true },
+        },
+        {
+          channelId: "discord",
+          conversationId: CHAT_ID,
+          sessionKey: SESSION_KEY,
+          senderId: "330189773371080716",
+        }
+      );
+    };
+    await received("inbound-d10-0");
+    await received("inbound-d10-1");
+    await received("inbound-d10-0"); // duplicate retry — no increment
+
+    const userRows = store.transcripts.filter((t) => t.role === "user");
+    expect(userRows.length).toBe(2);
+    const session = store.sessions.get(`${PROVIDER}|${CHAT_ID}`);
+    expect(session).toBeDefined();
+    expect(session!.messageCount).toBe(2);
   });
 
   it("TC-430-072: after a reply, the session tail ends on role='assistant'", async () => {

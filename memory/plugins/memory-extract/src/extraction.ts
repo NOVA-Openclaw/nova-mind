@@ -684,7 +684,18 @@ async function insertExtractionFailure(args: {
   stdoutTail: string;
   exitCode: number | null;
   failureReason: string;
+  /**
+   * D7 (nova-mind#860, TC-430-068): explicit dead-letter status.  The
+   * outbound failure path passes 'unreplayable' — a failed OUTBOUND
+   * assistant text must never be replayed into the INBOUND Python memory
+   * extractor (#748 item 3).  Everything else defaults to 'pending' (the
+   * table default), so inbound replay semantics are unchanged.
+   */
+  status?: string;
 }) {
+  const statusValue =
+    args.status ??
+    (args.failureReason === "outbound_send_failed" ? "unreplayable" : "pending");
   const txId =
     args.channelTranscriptId && args.channelTranscriptId !== "0"
       ? args.channelTranscriptId
@@ -707,10 +718,10 @@ async function insertExtractionFailure(args: {
   const sql = `
     INSERT INTO extraction_failures (
       channel_transcript_id, session_key, sender_name, sender_id,
-      content, stderr_tail, stdout_tail, exit_code, failure_reason
+      content, stderr_tail, stdout_tail, exit_code, failure_reason, status
     ) VALUES (
       ${txIdVal}, '${sessionKeyEsc}', '${senderNameEsc}', '${senderIdEsc}',
-      ${bodyVal}, '${stderrEsc}', '${stdoutEsc}', ${exitCodeVal}, '${reasonEsc}'
+      ${bodyVal}, '${stderrEsc}', '${stdoutEsc}', ${exitCodeVal}, '${reasonEsc}', '${statusValue.replace(/'/g, "''")}'
     );
   `;
 
@@ -887,6 +898,9 @@ export async function handleMessageReceived(event: any): Promise<void> {
               // remains the final VALUES column — TC-708-002's regex asserts
               // that position and this change must not alter existing #708
               // behaviour contracts.
+              // D10 (nova-mind#860): the upsert NO LONGER increments
+              // message_count (retries inflated it); fresh sessions start
+              // at 0 and the gated +1 below runs only on a NEW transcript.
               `, message_count, last_message_at) VALUES (` +
               `'${sessionKey.replace(/'/g, "''")}', 'main', ` +
               `'${provider.replace(/'/g, "''")}', ` +
@@ -902,7 +916,7 @@ export async function handleMessageReceived(event: any): Promise<void> {
               (groupSpace
                 ? `, '${groupSpace.replace(/'/g, "''")}' `
                 : "") +
-              `, 1, '${messageTimestamp}') ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET updated_at = NOW(), last_message_at = '${messageTimestamp}', chat_type = '${chatType}', message_count = channel_sessions.message_count + 1 RETURNING id;`,
+              `, 0, '${messageTimestamp}') ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET updated_at = NOW(), last_message_at = '${messageTimestamp}', chat_type = '${chatType}' RETURNING id;`,
           ];
 
           const { stdout: sessOut } = await psqlExec(sessArgs).catch((err) =>
@@ -943,7 +957,19 @@ export async function handleMessageReceived(event: any): Promise<void> {
               logPsqlError("transcript-upsert", err)
             );
             const resolvedTranscriptId = (txOut.match(/^(\d+)/m) ?? [])[1] ?? "";
-            if (resolvedTranscriptId) channelTranscriptId = resolvedTranscriptId;
+            if (resolvedTranscriptId) {
+              channelTranscriptId = resolvedTranscriptId;
+              // D10: a NEW transcript row is the only message that counts
+              // toward channel_sessions.message_count — the gated +1 runs
+              // here (retries fall through to the lookup, no increment).
+              await psqlExec([
+                memoryDatabase,
+                "-t",
+                "-A",
+                "-c",
+                `UPDATE channel_sessions SET message_count = message_count + 1 WHERE id = ${channelSessionId};`,
+              ]).catch((err) => logPsqlError("session-count", err));
+            }
 
             if (!channelTranscriptId && channelSessionId && derivedMessageId) {
               const lookupArgs = [
@@ -1239,11 +1265,15 @@ export async function handleMessageSent(event: any): Promise<void> {
       "-t",
       "-A",
       "-c",
+      // D10 (nova-mind#860, TC-430-070/071): the session upsert NO LONGER
+      // increments message_count — a retried delivery must not inflate the
+      // delivered-message count.  The increment moved below, gated on the
+      // transcript INSERT actually returning a NEW row (fresh sessions
+      // start at 0 and take the single gated +1 for this message).
       `INSERT INTO channel_sessions (session_key, agent_id, provider, external_chat_id, chat_type, message_count, last_message_at) VALUES (` +
-        `'${sessionKeyEsc}', 'main', '${providerEsc}', '${chatIdEsc}', 'direct', 1, '${messageTimestamp}') ` +
+        `'${sessionKeyEsc}', 'main', '${providerEsc}', '${chatIdEsc}', 'direct', 0, '${messageTimestamp}') ` +
         `ON CONFLICT (provider, external_chat_id, COALESCE(external_thread_id, '')) DO UPDATE SET ` +
-        `updated_at = NOW(), last_message_at = '${messageTimestamp}', ` +
-        `message_count = channel_sessions.message_count + 1 RETURNING id;`,
+        `updated_at = NOW(), last_message_at = '${messageTimestamp}' RETURNING id;`,
     ];
 
     const { stdout: sessOut } = await psqlExec(sessArgs).catch((err) =>
@@ -1295,6 +1325,15 @@ export async function handleMessageSent(event: any): Promise<void> {
       // same message; distinguish the two so ops can see dedupe working.
       if (txOut.match(/^(\d+)/m)) {
         outboundCounters.stored++;
+        // D10: message_count tracks DELIVERED transcripts — the gated
+        // increment runs ONLY on a new row (a deduped retry leaves it).
+        await psqlExec([
+          memoryDatabase,
+          "-t",
+          "-A",
+          "-c",
+          `UPDATE channel_sessions SET message_count = message_count + 1 WHERE id = ${sessionId};`,
+        ]).catch((err) => logPsqlError("outbound-session-count", err));
       } else {
         outboundCounters.deduped++;
       }

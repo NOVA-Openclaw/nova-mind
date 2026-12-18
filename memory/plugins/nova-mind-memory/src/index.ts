@@ -262,21 +262,28 @@ export default function register(api: PluginApi): void {
       // legacy cancel?.() survives ONLY as a fallback for pre-12.13
       // mocks that never exposed stop.
       return (async () => {
-        const handle = schedulerHandle as
-          | { stop?: () => Promise<void> | void; cancel?: () => void }
-          | undefined;
-        if (handle) {
-          if (typeof handle.stop === "function") {
-            await handle.stop();
-          } else {
-            handle.cancel?.();
+        // R4-1 (nova-mind#860): teardown ALWAYS runs — even if the SDK
+        // stop() (or a legacy cancel) rejects, the handle is cleared and
+        // every pooled DB connection is released (D2's guarantee holds on
+        // the failure path too, not just the happy one).
+        try {
+          const handle = schedulerHandle as
+            | { stop?: () => Promise<void> | void; cancel?: () => void }
+            | undefined;
+          if (handle) {
+            if (typeof handle.stop === "function") {
+              await handle.stop();
+            } else {
+              await Promise.resolve(handle.cancel?.());
+            }
           }
+        } finally {
+          schedulerHandle = undefined;
+          // D2 second half: release every pooled DB connection so plugin
+          // retirement never leaves owned resources behind (no
+          // `Plugin nova-mind-memory is retiring; resources remain`).
+          await registry.closeAll();
         }
-        schedulerHandle = undefined;
-        // D2 second half: release every pooled DB connection so plugin
-        // retirement never leaves owned resources behind (no
-        // `Plugin nova-mind-memory is retiring; resources remain`).
-        await registry.closeAll();
       })();
     },
   });

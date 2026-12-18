@@ -349,6 +349,61 @@ describe("nova-mind-memory C8a: maintenance scheduler (TC-430-049/050/051/056/05
     ).rejects.toThrow(/genuine failure/);
   });
 
+  it("R4-1 (nova-mind#860): a REJECTING schedulerHandle.stop() still clears the handle and releases the registry", async () => {
+    // R4-1: teardown runs in a finally — the stop()/cancel rejection must
+    // not skip the handle clear or registry.closeAll (D2's guarantee on
+    // the failure path).
+    const register = (await import("../src/index.ts")).default;
+    const started: Array<{ start: (ctx: unknown) => Promise<void>; stop?: () => unknown }> = [];
+    const api = {
+      logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
+      pluginConfig: {},
+      registerMemoryCapability: () => undefined,
+      registerTool: () => undefined,
+      registerCommand: () => undefined,
+      registerCli: () => undefined,
+      on: () => undefined,
+      registerService: (service: { start: (ctx: unknown) => Promise<void>; stop?: () => unknown }) => {
+        started.push(service);
+      },
+    };
+    register(api as never);
+    const maintenance = started.find((s) => (s as { id?: string }).id === undefined || true);
+    expect(started.length).toBeGreaterThanOrEqual(1);
+    const closeAllSpy = vi
+      .spyOn(AgentDbRegistry.prototype, "closeAll")
+      .mockResolvedValue(undefined);
+    try {
+      await maintenance.start({
+        getCron: () => ({ list: async () => [], add: async () => undefined, update: async () => undefined, remove: async () => undefined }),
+        scheduler: {
+          scope: () => ({
+            // R4-1: the SDK stop() REJECTS here.
+            stop: async () => {
+              throw new Error("scheduler teardown exploded");
+            },
+            signal: { aborted: false },
+            schedule: () => undefined,
+          }),
+          schedule: () => undefined,
+          signal: { aborted: false },
+        },
+      });
+      const stopResult = (maintenance as { stop?: () => Promise<void> }).stop?.();
+      expect(stopResult).toBeInstanceOf(Promise);
+      // The SDK rejection propagates (never swallowed) — but only AFTER
+      // the finally already ran teardown.
+      await expect(stopResult).rejects.toThrow(/scheduler teardown exploded/);
+      expect(closeAllSpy).toHaveBeenCalledTimes(1);
+      // A second stop() is a clean no-op (handle already cleared).
+      closeAllSpy.mockClear();
+      await (maintenance as { stop?: () => Promise<void> }).stop?.();
+      expect(closeAllSpy).toHaveBeenCalledTimes(1); // still closeAll — idempotent, zero errors
+    } finally {
+      closeAllSpy.mockRestore();
+    }
+  });
+
   it("D12 (nova-mind#860): /dreaming persists to the REAL agent (agentDatabases nova-staging, no main) and reports a COHERENT post-toggle status", async () => {
     // D12: the persistence agentId must resolve ctx.agentId first, then
     // the first configured agentDatabases key — the hardcoded "main"

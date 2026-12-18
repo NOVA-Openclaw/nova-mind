@@ -4,6 +4,32 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
+// R4-1 (nova-mind#860): HERMETIC pg — the c8b register()/before_agent_reply
+// test drives the REAL register() with agentId "nova", whose registry
+// resolves "nova_memory" and reads ~/.openclaw/postgres.json.  Without
+// this mock, vitest as nova opened a REAL pg.Pool against LIVE
+// nova_memory, read the LIVE ~/.openclaw/agents/nova store, and — once
+// D5 fixed the ESM spawn — actually spawned REAL extract_memories.py
+// against live data until the 5000ms test timeout: the long-standing
+// "c8b flake" was a test-hermeticity bug, not flakiness (the c8a/c11a
+// pattern; R4-1 audit: every non-live suite that drives register() must
+// carry this block or an injected poolFactory).
+vi.mock("pg", () => ({
+  Pool: class FakePool {
+    options: Record<string, unknown> = {};
+    constructor(options?: Record<string, unknown>) {
+      this.options = options ?? {};
+    }
+    async query() {
+      throw new Error("hermetic-fake-pool: no real connections");
+    }
+    async end() {}
+    async connect() {
+      throw new Error("hermetic-fake-pool: no real connections");
+    }
+  },
+}));
+
 /**
  * C8b unit tests: the sweep body, dead-letter parity, durable state, and
  * the zero-model claim — hermetic (fixture SQLite stores built from the
@@ -475,6 +501,21 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
     // no LLM to invoke here; the claim return IS the proof the host
     // needs (a hook that returns handled:true never dispatches).
     const register = (await import("../src/index.ts")).default;
+    // R4-1 (b): filesystem/script paths point at nonexistent scratch —
+    // even if a code path slips past the pg mock, this suite can NEVER
+    // open the live ~/.openclaw/agents store or spawn real
+    // extract_memories.py.  Restored in finally.
+    const priorSessionStore = process.env.NMM_SESSION_STORE_PATH_OVERRIDE;
+    const priorIntentsStore = process.env.NMM_INTENTS_STORE_PATH_OVERRIDE;
+    const priorScript = process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE;
+    const priorPython = process.env.EXTRACTION_PYTHON_CMD_OVERRIDE;
+    const scratch = mkdtempSync(join(tmpdir(), "nmm-r4-1-"));
+    process.env.NMM_SESSION_STORE_PATH_OVERRIDE = join(scratch, "no-session-store.sqlite");
+    process.env.NMM_INTENTS_STORE_PATH_OVERRIDE = join(scratch, "no-intents-store.sqlite");
+    // /bin/false: even a slipped extractor spawn exits 1 immediately, and
+    // the sweep's dead-letter path treats it as a failed replay.
+    process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE = "/bin/false";
+    process.env.EXTRACTION_PYTHON_CMD_OVERRIDE = "/bin/false";
     const handlers: Record<string, any> = {};
     const api = {
       logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },
@@ -487,6 +528,7 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
       registerService: () => undefined,
       on: (hook: string, handler: any) => { handlers[hook] = handler; },
     };
+    try {
     register(api as never);
     expect(handlers.before_agent_reply).toBeDefined();
 
@@ -512,6 +554,35 @@ describe("nova-mind-memory C8b: sweep + dead-letter + durable state (TC-430-052 
       { trigger: "user", agentId: "nova" }
     );
     expect(wrongTrigger).toBeUndefined();
+
+    // R4-1 (a): HERMETICITY PROOF — the module graph's pg Pool IS the
+    // fake (the c8a/c11a pattern), so no real connection to nova_memory
+    // was ever possible in this test.
+    const pg = (await import("pg")) as unknown as { Pool: unknown };
+    expect(String(pg.Pool)).toMatch(/class FakePool/);
+    } finally {
+      if (priorSessionStore === undefined) {
+        delete process.env.NMM_SESSION_STORE_PATH_OVERRIDE;
+      } else {
+        process.env.NMM_SESSION_STORE_PATH_OVERRIDE = priorSessionStore;
+      }
+      if (priorIntentsStore === undefined) {
+        delete process.env.NMM_INTENTS_STORE_PATH_OVERRIDE;
+      } else {
+        process.env.NMM_INTENTS_STORE_PATH_OVERRIDE = priorIntentsStore;
+      }
+      if (priorScript === undefined) {
+        delete process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE;
+      } else {
+        process.env.EXTRACTION_SCRIPT_PATH_OVERRIDE = priorScript;
+      }
+      if (priorPython === undefined) {
+        delete process.env.EXTRACTION_PYTHON_CMD_OVERRIDE;
+      } else {
+        process.env.EXTRACTION_PYTHON_CMD_OVERRIDE = priorPython;
+      }
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it("D5 (nova-mind#860): runExtractorViaStdin spawns through the REAL ESM import path — zero require(), real exit codes", async () => {

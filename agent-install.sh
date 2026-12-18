@@ -46,6 +46,56 @@ TMPDIRS=()
 cleanup_tmp() { rm -f "${TMPFILES[@]}"; rm -rf "${TMPDIRS[@]}"; }
 trap cleanup_tmp EXIT
 
+# Helper (D8, nova-mind#860, TC-430-INST-003): commit a STAGED config edit.
+# Backs up the live config (0600), moves the staged file into place,
+# validates with OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate when
+# the CLI is available, restores the backup on validation failure, and
+# DELETES the backup immediately once the new config validates
+# (UNIVERSAL/CONFIG_SAFETY).  Returns 1 (and increments VERIFICATION_ERRORS)
+# on any failure.  EVERY staged edit must go through here — staging without
+# committing is how the memory-extract plugin registration was lost entirely
+# on fresh staging hosts without an op_openrouter secrets provider.
+_commit_staged_config() {
+    local cfg="$1"
+    local cfg_tmp="$2"
+
+    if [ ! -s "$cfg_tmp" ]; then
+        echo -e "  ${CROSS_MARK} Refusing to commit an empty/absent staged config"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+
+    local cfg_backup
+    cfg_backup=$(mktemp "${cfg}.bak.commit.XXXXXX")
+    if ! cp "$cfg" "$cfg_backup"; then
+        echo -e "  ${CROSS_MARK} Could not back up $cfg before commit"
+        rm -f "$cfg_backup"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+    chmod 600 "$cfg_backup"
+
+    if ! mv "$cfg_tmp" "$cfg"; then
+        echo -e "  ${CROSS_MARK} Could not commit staged OpenClaw config"
+        rm -f "$cfg_backup"
+        VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+        return 1
+    fi
+
+    if command -v openclaw &>/dev/null; then
+        if ! OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate >/dev/null 2>&1; then
+            echo -e "  ${CROSS_MARK} openclaw config validate failed — restoring config backup"
+            cp "$cfg_backup" "$cfg"
+            rm -f "$cfg_backup"
+            VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
+            return 1
+        fi
+    fi
+    # Backup verified unnecessary — delete immediately (CONFIG_SAFETY).
+    rm -f "$cfg_backup"
+    return 0
+}
+
 # Helper: wire extraction.apiKey as a SecretRef in openclaw.json.
 # Called by _install_memory_extract_plugin after the base plugin entry is
 # written. Returns 0 if the config was written/left intact, 1 on error.
@@ -70,6 +120,10 @@ _wire_memory_extract_secretref() {
         else
             echo -e "  ${INFO} memory-extract extraction.apiKey already configured (left unchanged)"
         fi
+        # D8: the staged base plugin entry MUST still be committed — no
+        # SecretRef rewrite is needed, but dropping the staged file here
+        # silently unregistered memory-extract on existing deployments.
+        _commit_staged_config "$cfg" "$cfg_tmp" || return 1
         return 0
     fi
 
@@ -97,6 +151,10 @@ _wire_memory_extract_secretref() {
         echo "      include the directory that actually contains the command binary."
         echo "      See memory/INSTALLATION.md 'Exec Secret Provider Requirements' (nova-mind#830)."
         echo "      Then re-run agent-install.sh to wire the SecretRef automatically."
+        # D8: same fix — no SecretRef to add, but the staged base plugin
+        # entry is committed anyway (fresh staging hosts without
+        # op_openrouter lost the whole registration here).
+        _commit_staged_config "$cfg" "$cfg_tmp" || return 1
         return 0
     fi
 
@@ -111,32 +169,14 @@ _wire_memory_extract_secretref() {
           }
     ' "$cfg_tmp" >"${cfg_tmp}.secret" && mv "${cfg_tmp}.secret" "$cfg_tmp"
 
-    # Validate with openclaw if available; restore backup on failure.
-    # openclaw config validate reads the current config (no path argument), so
-    # we move the temp file into place first, then validate.
-    local backup_cfg
-    backup_cfg=$(mktemp "${cfg}.bak.validate.XXXXXX")
-    cp "$cfg" "$backup_cfg"
-    if mv "$cfg_tmp" "$cfg"; then
-        if command -v openclaw &>/dev/null && openclaw config validate --help &>/dev/null; then
-            if openclaw config validate >/dev/null 2>&1; then
-                echo -e "  ${CHECK_MARK} memory-extract extraction.apiKey SecretRef wired (provider=$secret_provider, id=$secret_id)"
-            else
-                echo -e "  ${CROSS_MARK} openclaw config validate failed after wiring SecretRef; restoring backup"
-                mv "$backup_cfg" "$cfg"
-                rm -f "$cfg_tmp"
-                return 1
-            fi
-        else
-            echo -e "  ${CHECK_MARK} memory-extract extraction.apiKey SecretRef wired (provider=$secret_provider, id=$secret_id)"
-        fi
-    else
-        echo -e "  ${CROSS_MARK} Could not write updated OpenClaw config"
-        rm -f "$backup_cfg"
-        return 1
+    # D8: one shared commit path — backup, atomic move, OPENCLAW_CONFIG_PATH
+    # validation, restore-on-failure, backup deleted on success
+    # (_commit_staged_config).
+    if _commit_staged_config "$cfg" "$cfg_tmp"; then
+        echo -e "  ${CHECK_MARK} memory-extract extraction.apiKey SecretRef wired (provider=$secret_provider, id=$secret_id)"
+        return 0
     fi
-    rm -f "$backup_cfg"
-    return 0
+    return 1
 }
 
 # Helper: install the memory-extract plugin.  Builds in the source tree,
@@ -242,8 +282,11 @@ _install_memory_extract_plugin() {
             echo "      Then re-run agent-install.sh to wire the SecretRef automatically."
         fi
 
-        if jq --arg path "$MEMORY_EXTRACT_TARGET" '
+        if jq --arg path "$MEMORY_EXTRACT_TARGET" --arg name "memory-extract" '
             .plugins.load.paths = ((.plugins.load.paths // []) + [$path] | unique)
+            | (if ((.plugins.allow // null) | type) == "array"
+               then .plugins.allow = ((.plugins.allow) + [$name] | unique)
+               else . end)
             | .plugins.entries."memory-extract" = (.plugins.entries."memory-extract" // {}) * {
                 "enabled": true,
                 "hooks": {
@@ -353,13 +396,27 @@ _nova_mind_memory_config_edit() {
     cfg_proposed=$(mktemp "${TMPDIR:-/tmp}/nmm-config.XXXXXX")
     TMPFILES+=("$cfg_proposed")
 
-    if ! jq --arg path "$target_dir" --arg name "$plugin_name" --arg slot "$effective_slot" '
+    # D13b: seed the default agent entry (config.agentDatabases) when the
+    # resolved agent name and database name are both non-empty —
+    # `openclaw memory status` then works out of the box on staging/peer
+    # hosts without --agent.  Existing entries are preserved.
+    local seed_agent="${AGENT_NAME:-$(id -un)}"
+    local seed_db="$DB_NAME"
+    local seed_agent_active=false
+    if [ -n "$seed_agent" ] && [ -n "$seed_db" ]; then
+        seed_agent_active=true
+    fi
+
+    if ! jq --arg path "$target_dir" --arg name "$plugin_name" --arg slot "$effective_slot" \
+        --arg agentName "$seed_agent" --arg agentDb "$seed_db" --argjson seedAgentActive "$seed_agent_active" '
         . as $root
         | ($root.plugins.entries."nova-mind-memory" // {}) as $entry
         | ($entry.config // {}) as $cfgobj
         | (if (($cfgobj.dreaming | type) == "object" and ($cfgobj.dreaming | has("enabled")))
            then $cfgobj.dreaming.enabled else false end) as $dreamEnabled
         | ($entry.enabled // true) as $enabled
+        | (if (($entry.hooks | type) == "object" and ($entry.hooks | has("allowConversationAccess")))
+           then $entry.hooks.allowConversationAccess else true end) as $allowConv
         | $root
         | .plugins.load.paths = ((.plugins.load.paths // []) + [$path] | unique)
         | (if ((.plugins.allow // null) | type) == "array"
@@ -368,8 +425,14 @@ _nova_mind_memory_config_edit() {
         | .plugins.slots.memory = $slot
         | .plugins.entries."nova-mind-memory" = ($entry * {
             "enabled": $enabled,
+            "hooks": (($entry.hooks // {}) * {"allowConversationAccess": $allowConv}),
             "config": ($cfgobj * {"dreaming": {"enabled": $dreamEnabled}})
           })
+        | (if $seedAgentActive
+           then .plugins.entries."nova-mind-memory".config.agentDatabases[$agentName]
+                = (.plugins.entries."nova-mind-memory".config.agentDatabases[$agentName]
+                   // {"database": $agentDb})
+           else . end)
     ' "$cfg" >"$cfg_proposed" 2>/dev/null || ! jq -e . "$cfg_proposed" >/dev/null 2>&1; then
         echo -e "  ${CROSS_MARK} Could not stage nova-mind-memory config edit"
         rm -f "$cfg_proposed" "$cfg_backup"
@@ -381,7 +444,9 @@ _nova_mind_memory_config_edit() {
     # backup on any validation failure.
     cp "$cfg_proposed" "$cfg"
     if command -v openclaw &>/dev/null; then
-        if ! openclaw config validate >/dev/null 2>&1; then
+        # D13b / Gem polish #4 on #855: OPENCLAW_CONFIG_PATH so the CLI
+        # validates THIS config file, not whatever the live gateway runs.
+        if ! OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate >/dev/null 2>&1; then
             echo -e "  ${CROSS_MARK} openclaw config validate failed — restoring config backup"
             cp "$cfg_backup" "$cfg"
             rm -f "$cfg_proposed" "$cfg_backup"
@@ -3712,51 +3777,16 @@ if [ -d "$AGENT_CONFIG_SYNC_SOURCE" ]; then
             echo -e "  ${CHECK_MARK} maxSpawnDepth already set to $EXISTING_DEPTH"
         fi
 
-        # Configure agents.defaults.heartbeat so every heartbeat run/wake routes
-        # to #proactive-mode (Discord channel 1504054635231445112) and runs in
-        # an isolated session. Cadence defaults to 30m; TC-714-001 is pending so
-        # the live cadence is NOT changed to 20m yet (#714 Rev 2).
-        # Derivation: HEARTBEAT.md:66-67, motivation/README.md Configuration,
-        # OpenClaw 2026.9.6 HeartbeatSchema.isolatedSession (fork
-        # src/config/zod-schema.agent-runtime.ts:61).
-        EXISTING_HB_EVERY=$(jq -r '.agents.defaults.heartbeat.every // empty' "$OPENCLAW_CONFIG" 2>/dev/null)
-        if [ -z "$EXISTING_HB_EVERY" ]; then
-            jq '.agents.defaults.heartbeat.every = "30m"' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
-                echo -e "  ${CHECK_MARK} Set agents.defaults.heartbeat.every = 30m" || \
-                echo -e "  ${WARNING} Could not set heartbeat cadence"
-        else
-            echo -e "  ${CHECK_MARK} agents.defaults.heartbeat.every already set to $EXISTING_HB_EVERY"
-        fi
-
-        EXISTING_HB_TARGET=$(jq -r '.agents.defaults.heartbeat.target // empty' "$OPENCLAW_CONFIG" 2>/dev/null)
-        if [ -z "$EXISTING_HB_TARGET" ]; then
-            jq '.agents.defaults.heartbeat.target = "discord"' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
-                echo -e "  ${CHECK_MARK} Set agents.defaults.heartbeat.target = discord" || \
-                echo -e "  ${WARNING} Could not set heartbeat target"
-        else
-            echo -e "  ${CHECK_MARK} agents.defaults.heartbeat.target already set to $EXISTING_HB_TARGET"
-        fi
-
-        EXISTING_HB_TO=$(jq -r '.agents.defaults.heartbeat.to // empty' "$OPENCLAW_CONFIG" 2>/dev/null)
-        if [ -z "$EXISTING_HB_TO" ]; then
-            jq '.agents.defaults.heartbeat.to = "channel:1504054635231445112"' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
-                echo -e "  ${CHECK_MARK} Set agents.defaults.heartbeat.to = channel:1504054635231445112 (#proactive-mode)" || \
-                echo -e "  ${WARNING} Could not set heartbeat destination"
-        else
-            echo -e "  ${CHECK_MARK} agents.defaults.heartbeat.to already set to $EXISTING_HB_TO"
-        fi
-
-        EXISTING_HB_ISO=$(jq -r '.agents.defaults.heartbeat.isolatedSession // empty' "$OPENCLAW_CONFIG" 2>/dev/null)
-        if [ -z "$EXISTING_HB_ISO" ]; then
-            jq '.agents.defaults.heartbeat.isolatedSession = true' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
-                echo -e "  ${CHECK_MARK} Set agents.defaults.heartbeat.isolatedSession = true" || \
-                echo -e "  ${WARNING} Could not set heartbeat isolatedSession"
-        else
-            echo -e "  ${CHECK_MARK} agents.defaults.heartbeat.isolatedSession already set to $EXISTING_HB_ISO"
+        # D1 / nova-mind#841 / nova-mind#860 (TC-430-INST-002): the
+        # agents.defaults.heartbeat injection block is REMOVED — the key was
+        # retired on OpenClaw 2026.11.5 (#824/#1538: agent_config_sync moved
+        # heartbeats to automations jobs), and OpenClaw 2026.12.13 rejects it
+        # at gateway boot with status=78/CONFIG ("agents.defaults: Unrecognized
+        # key: heartbeat").  NEVER write .agents.defaults.heartbeat here.
+        # (Per-agent agents.json heartbeat entries are a DIFFERENT shape and
+        # remain valid on 12.13 — sync_initial_agents_json keeps its mapping.)
+        if jq -e '.agents.defaults.heartbeat' "$OPENCLAW_CONFIG" >/dev/null 2>&1; then
+            echo -e "  ${WARNING} openclaw.json still carries agents.defaults.heartbeat (retired 2026.11.5) — remove it or OpenClaw 2026.11.5+ will fail boot validation (nova-mind#841)"
         fi
     fi
 

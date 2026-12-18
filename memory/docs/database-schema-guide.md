@@ -654,15 +654,17 @@ WHERE status NOT IN ('active', 'paused', 'completed', 'blocked');
 
 ## Schema Management
 
-Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema). The root file `database/schema.sql` is the single source of truth. When you run `agent-install.sh`, it:
+Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema). The root file `database/schema.sql` is the single source of truth. When you run `agent-install.sh`, the schema pipeline executes strictly as `DB_USER` (`#756`):
 
-1. Runs any scripts in `pre-migrations/` (data transformations before the diff)
-2. Calls `pgschema plan` to diff `schema.sql` against the live DB
-3. Reorders the plan by dependency (`database/plan_reorder.py`, nova-mind#597) — a `pglast`-based topological sort so a `GRANT`/`COMMENT`/view statement never lands before the object it depends on
-4. Blocks destructive drops automatically
-5. Calls `pgschema apply` with the approved (reordered) plan
+1. Runs any scripts in `database/pre-migrations/` (data transformations before the diff) and declarative renames in `memory/database/renames.json` (Step 1.5)
+2. Detects peer-shadowed FDW views/foreign tables (`database/detect_peer_shadowed.py`, matching `schema.sql` `TABLE`s against target `relkind IN ('f','v')` and `schema.sql` `VIEW`s against target `relkind = 'f'` only, `#1231`/`#838`) and injects ignores into a scratch `.pgschemaignore` (`database/inject_peer_shadowed_ignores.py`, injecting `relkind = 'f'` into both `[tables]` and `[views]`)
+3. Calls `pgschema plan` (as `DB_USER`, `--plan-db "$DB_NAME"`) to diff `schema.sql` against the live DB
+4. Reorders the plan by dependency (`database/plan_reorder.py`, `#597`) — a `pglast`-based topological sort so a `GRANT`/`COMMENT`/view statement never lands before the object it depends on
+5. Strips destructive steps, peer-shadowed objects, and existing catalog objects not owned by `DB_USER` (`database/strip_destructive.py`, `#498`/`#765`/`#838`)
+6. Runs the fail-closed superuser and ownership gate (`database/plan_check_superuser.py`, `#743`/`#838`), halting on genuine superuser DDL (`CREATE EXTENSION`/`SERVER`/`USER MAPPING`/`EVENT TRIGGER`, `RETURNS event_trigger`, untrusted `LANGUAGE c`/`internal`, non-`sql`/`plpgsql` `SECURITY DEFINER`) or non-owned targets while allowing `DB_USER`-owned `sql`/`plpgsql` `SECURITY DEFINER` functions, `CREATE OR REPLACE FUNCTION|PROCEDURE|VIEW` on missing targets, and `CREATE [OR REPLACE] TRIGGER` on `DB_USER`-owned or same-plan relations
+7. Calls `pgschema apply` (as `DB_USER`) and reconciles hand-maintained `GRANT`/`REVOKE` statements via `database/filter_shadowed_grants.py` + `database/grant_reconcile_gate.py` (`#452`/`#756`)
 
-A failure at any of these stages now aborts the installer with a nonzero exit code (previously a failed `pgschema apply` only warned and the installer still exited 0). See `ARCHITECTURE.md`'s Declarative Schema section and the repo-root `CHANGELOG.md`'s `plan-dependency-ordering-597` entry for the full rationale and fix history.
+A failure at any of these stages aborts the installer with a nonzero exit code. See `ARCHITECTURE.md#installer-architecture` and `database/schema-reference.md` for full pipeline details.
 
 ### Adding or Changing Schema Objects
 
@@ -734,18 +736,24 @@ pgschema dump \
 
 The raw `pgschema dump` output contains pure DDL — no `OWNER TO`, `GRANT/REVOKE`, `\connect`, or `SET ROLE` directives — which keeps a freshly-generated dump clean and portable across user setups.
 
-**In practice, `database/schema.sql` also contains hand-maintained `GRANT`/`REVOKE` statements** for column- and table-level privileges (e.g., the `motivation_d100`/`d100_roll_log` grants added by issue #444) that are added directly to the file, not produced by `pgschema dump`. **`pgschema plan`/`pgschema apply` silently ignore these privilege statements** — they diff and apply only structural DDL. This means a fresh install running only `pgschema apply` would lose any hand-added grants. To close that gap, `agent-install.sh` runs a **post-apply grant reconciliation step** (issue #452): after a successful `pgschema apply`, it extracts every `GRANT`/`REVOKE` line from the staged `schema.sql` and re-applies them directly via the superuser connection. If you add a `GRANT`/`REVOKE` statement to `schema.sql`, it will take effect on install via this reconciliation step, not via `pgschema` itself.
+**In practice, `database/schema.sql` also contains hand-maintained `GRANT`/`REVOKE` statements** for column- and table-level privileges (e.g., the `motivation_d100`/`d100_roll_log` grants added by issue #444) that are added directly to the file, not produced by `pgschema dump`. **`pgschema plan`/`pgschema apply` silently ignore these privilege statements** — they diff and apply only structural DDL. This means a fresh install running only `pgschema apply` would lose any hand-added grants. To close that gap, `agent-install.sh` runs a **post-apply grant reconciliation step** (`#452`, `#756`, `#1231`): after a successful `pgschema apply`, it extracts every `GRANT`/`REVOKE` line from the staged `schema.sql`, filters out peer-shadowed relations/sequences, owner/self `REVOKE`s, and non-`DB_USER`-owned objects via `database/filter_shadowed_grants.py`, applies the remaining grants as `DB_USER`, and verifies privilege/protected-object invariants via `database/grant_reconcile_gate.py`. If you add a `GRANT`/`REVOKE` statement to `schema.sql`, it will take effect on install via this reconciliation step, not via `pgschema` itself.
 
 > **`ALTER DEFAULT PRIVILEGES` is stripped at dump time (nova-mind#659, phase 1).** `pgschema dump` used to emit `ALTER DEFAULT PRIVILEGES FOR ROLE nova ...` statements hardcoding the production owner role (`nova`) and NOVA's subagent roster as grantees — not portable to another install, and `FOR ROLE nova` requires the executing role to be a superuser or a member of role `nova`, a condition a fresh non-`nova` agent install never satisfies. `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) strips `ALTER DEFAULT PRIVILEGES` (`Type: DEFAULT_PRIVILEGE`) blocks from the in-memory dump buffer before writing `schema.sql`, running before the #624 manifest veto so the veto evaluates the same artifact that gets committed. Plain `GRANT`/`REVOKE` statements (the ones the reconciliation step above depends on) are **not** stripped — only the role-scoped default-privilege statements are removed. This is why most fresh installs no longer need a real PostgreSQL superuser at all; see `agent-install.sh`'s early `PG_SUPERUSER` superuser check (nova-mind#661) for the remaining cases (e.g. `CREATE EXTENSION`) where superuser privilege can still be required.
 
-### Ignoring Objects
+### Ignoring Objects (`database/.pgschemaignore` & `database/.pgschemaignore-peer`)
 
-Use `.pgschemaignore` (TOML format) to exclude objects from `pgschema` management:
+Use `database/.pgschemaignore` (and `database/.pgschemaignore-peer` on federation peers, `#608`/`#1231`/`#838`) to exclude unmanaged relations, functions, and triggers from `pgschema`:
+
+- At install time, `database/inject_peer_shadowed_ignores.py` dynamically appends detected peer-shadowed `relkind = 'v'` matches to `[views]` and `relkind = 'f'` (`FOREIGN TABLE`) matches to **both** `[tables]` and `[views]` (`#838`).
+- Both static ignore files exclude superuser-only `RETURNS event_trigger` functions (`"audit_soul_protect_*"` and `"notify_schema_change"`, with `notify_schema_change()` removed from `database/schema.sql`, `#838`) under `[functions]`.
 
 ```toml
-# .pgschemaignore
+# database/.pgschemaignore (excerpt)
 [tables]
-patterns = ["temp_*", "pgschema_tmp_*"]
+patterns = ["temp_*", "pgschema_tmp_*", "*_local"]
+
+[functions]
+patterns = ["audit_soul_protect_*", "notify_schema_change"]
 ```
 
 ## Performance Optimization

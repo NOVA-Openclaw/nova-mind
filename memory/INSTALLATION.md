@@ -64,6 +64,15 @@ The installer is **idempotent** — safe to run multiple times. Use `./agent-ins
 
 ## Recent Changes
 
+### 2026-12-18: Non-Superuser Installer Plan Gate, Peer-Shadowed View Detection & Event-Trigger Exclusions (#838)
+
+Hardens `agent-install.sh`'s `DB_USER`-executed `pgschema` pipeline across `database/plan_check_superuser.py`, `database/detect_peer_shadowed.py`, `database/inject_peer_shadowed_ignores.py`, `database/strip_destructive.py`, `database/.pgschemaignore*`, and `database/schema.sql`:
+
+- **Ownership-gated `SECURITY DEFINER` & literal/comment masking (`database/plan_check_superuser.py`, Defect 1):** Removed the unconditional `SECURITY DEFINER` regex halt. All superuser pattern checks now scan literal/comment-masked SQL (`_mask_sql_literals()`), halting unconditionally on `CREATE EXTENSION`, `CREATE SERVER`, `CREATE USER MAPPING`, `CREATE EVENT TRIGGER`, `RETURNS event_trigger`, untrusted `LANGUAGE c`/`internal`, and non-`sql`/`plpgsql` `SECURITY DEFINER`, while permitting trusted-language (`sql`/`plpgsql`) `SECURITY DEFINER` functions/procedures when `owners == []` (on `CREATE`/`CREATE OR REPLACE`) or all existing overloads are owned by `DB_USER` (failing closed when non-owned or offline).
+- **`CREATE OR REPLACE` on missing targets & table-scoped trigger ownership (`database/plan_check_superuser.py`, `database/strip_destructive.py`, Defect 2):** Allows `CREATE OR REPLACE FUNCTION | PROCEDURE | VIEW` when the target does not yet exist; adds `procedure`, `view.comment`, and `function.comment` resolution to both helpers; and ownership-gates every `CREATE [OR REPLACE] TRIGGER` via table-scoped `pg_trigger` `(schema, table, trigger)` and parent relation (`relkind IN ('r','p','v','m','f')`) or earlier same-plan `CREATE TABLE | VIEW | MATERIALIZED VIEW`.
+- **Peer-shadowed `schema.sql` `VIEW` detection & dual-section `relkind='f'` ignore injection (`database/detect_peer_shadowed.py`, `database/inject_peer_shadowed_ignores.py`, `agent-install.sh`, Defect 3):** Extracts top-level `CREATE [OR REPLACE] VIEW` alongside `CREATE TABLE` from literal-masked `schema.sql`; matches `schema.sql` `TABLE`s against target `relkind IN ('f','v')` and `schema.sql` `VIEW`s **only** against target `relkind = 'f'` (`FOREIGN TABLE`, e.g. `ai_model_param_issues` on federation peers, leaving normal local `relkind = 'v'` views managed); injects `relkind = 'f'` into **both** `[tables]` and `[views]` in the scratch `.pgschemaignore`; and defaults `PGHOST="${PGHOST:-/var/run/postgresql}"` in `_resolve_peer_shadowed_relations()`.
+- **Event-trigger exclusions & `notify_schema_change()` removal (`database/.pgschemaignore`, `database/.pgschemaignore-peer`, `database/schema.sql`, Scope Item 4):** Excluded superuser-only `RETURNS event_trigger` functions `"audit_soul_protect_*"` and `"notify_schema_change"` under `[functions]` in both ignore files and removed `notify_schema_change()` from `database/schema.sql` (`check_schema_manifest.py` 7/7 pass).
+
 ### 2026-12-18: `nova-mind-memory` Memory-Slot Plugin, Outbound Transcript Capture & 2026.12.13 Staging Hardening (#430, #748, #860, #841)
 
 Wires the `nova-mind-memory` OpenClaw memory-slot plugin (`kind: "memory"`), bilateral `memory-extract` `message_sent` transcript capture, standalone Focus-v3 pre-migration `010`, and OpenClaw v2026.12.13 config hardening into `agent-install.sh`:
@@ -87,7 +96,7 @@ Fixes a cluster of failures affecting a fresh `agent-install.sh` run where the e
 - **`agent-install.sh`** pre-migration step (#663) — each pre-migration file is now copied to a `mktemp`'d `/tmp` path before being handed to the superuser process, mirroring the schema step's existing pattern; needed because pre-migration files live under the agent's `0750` home directory, which a distinct superuser unix user cannot traverse.
 - **`agent-install.sh`** pgschema plan/reorder/apply cycle (#664) — intermediate JSON files now live in a dedicated `mktemp -d` scratch directory (mode 777, tracked in a new `TMPDIRS` cleanup array) instead of directly in `/tmp`, whose sticky bit blocked the agent user from renaming a file over one owned by the superuser role. The plan-output file is also no longer pre-created by the agent user, since `pgschema plan` writes it running as the superuser.
 
-**Historical follow-up (#667 → resolved by #612):** At the time of that batch, headless installs hit an unguarded `systemctl --user daemon-reload` inside `_install_pg_notify_listener()`. `_install_pg_notify_listener` and `pg-notify-listener.py` were subsequently removed from `nova-mind` and relocated to `nova-workspace` in `nova-mind#612`.
+**Historical follow-up (#667 → resolved by #612; superuser DDL superseded by #756):** At the time of that batch, headless installs hit an unguarded `systemctl --user daemon-reload` inside `_install_pg_notify_listener()` (subsequently relocated to `nova-workspace` in `nova-mind#612`), and schema stages still ran under `PG_SUPERUSER` (subsequently moved strictly to `DB_USER` in `nova-mind#756`, with `PG_SUPERUSER` retained only for first-run missing-role/DB bootstrap).
 
 See `CHANGELOG.md`'s `first-install-separate-superuser-624-664` batch entry for full detail and `database/schema-reference.md`'s "Schema Sync Safeguards" section for the manifest/veto mechanism.
 
@@ -344,46 +353,49 @@ Created `install.sh` - a fully idempotent installer that:
 
 ## What the Installer Does
 
-### Output Example
+### Output Example (Representative `agent-install.sh` Run)
 
 ```
 ═══════════════════════════════════════════
   nova-mind installer
 ═══════════════════════════════════════════
 
-Checking prerequisites...
-  ✅ PostgreSQL installed (16.11)
-  ✅ psql command available
-  ✅ PostgreSQL service running
-  ⚠️  ANTHROPIC_API_KEY not set (extraction will fail)
-  ✅ pgvector extension available
+Checking agent credentials...
+  ✅ Agent credentials verified for 'nova'
+  ✅ Agent role and database exist
 
-Database setup...
-  ✅ Database 'nova_memory' exists  (or 'argus_memory', 'nova_staging_memory', etc.)
-  ✅ Database connection verified
+Schema management (pgschema)...
+  Running pre-migrations (10 files)...
+  Processing renames.json (Step 1.5)...
+  ℹ️  Peer-shadowed relations detected: agent_bootstrap_context (view) ai_models (foreign table) ai_model_param_issues (foreign table)
+  Running pgschema plan (as DB_USER nova)...
+  Reordering plan by dependencies...
+  ✅ Plan reordered by dependencies
+  Stripping destructive and non-owned steps from plan...
+  Checking plan for superuser-only steps and object ownership...
   ✅ Schema applied successfully
-      Skipped 315 existing objects
-      Total tables in database: 55
+      Total tables in database: 98
+  Reconciling explicit schema grants...
+  ✅ DB_USER privilege gate passed
+  ✅ Protected-object ownership gate passed
+  ✅ All-grantee base-DML privilege gate passed
 
-Hooks installation...
-  ✅ memory-extract installed
-  ✅ session-init installed
+Plugins & hooks installation...
+  ✅ nova-mind-memory plugin built, migrated (090–098), and configured
+  ✅ memory-extract plugin built and SecretRef validated
   ✅ turn-context plugin installed
+  ✅ session-init & db-bootstrap-context hooks installed
 
-Scripts setup...
-  ✅ Made 13 scripts executable
-  ✅ Python3 available
-  ⚠️  Missing Python dependencies: anthropic openai
-      Install: pip3 install anthropic openai
+Python virtual environment (~/.local/share/nova/venv)...
+  ✅ Verified: psycopg2-binary requests json_repair pglast==6.16
 
-Verification...
-  ✅ Database connection OK
-  ✅ Test query OK (found 55 tables)
-  ✅ Installed hooks:
-      • memory-extract
-      • session-init
-  ✅ Installed plugins:
-      • turn-context
+Config verification...
+  ✅ Database connection works
+  ✅ memory-extract plugin configured
+  ✅ nova-mind-memory plugin artifacts present
+  ✅ nova-mind-memory plugin configured
+  ℹ️  plugins.slots.memory active: nova-mind-memory
+  ✅ Hook 'session-init' enabled
 
 ═══════════════════════════════════════════
   Installation complete!
@@ -513,25 +525,27 @@ openclaw hooks enable session-init
 
 ## Schema Management
 
-Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema) (pgplex/pgschema). The installer does not run `psql -f schema.sql` directly; instead, it:
+Nova-memory uses **declarative schema management** via [`pgschema`](https://github.com/pgplex/pgschema) (pgplex/pgschema). The installer never runs `psql -f schema.sql` directly and, since `#756`, executes the entire schema-management pipeline as **`DB_USER`** (`PG_SUPERUSER` is invoked only by `_bootstrap_role_and_database()` on first run if the agent role or database itself does not yet exist):
 
-1. **Ensures extensions** — attempts `CREATE EXTENSION IF NOT EXISTS` for each extension defined in `database/schema.sql`
-2. **Runs pre-migrations** — executes all `*.sql` files in **`database/pre-migrations/`** (repo root — read via `$SCRIPT_DIR/database/pre-migrations` in `agent-install.sh`) in filename order for any data transformations that must happen before the schema diff. Note: `memory/pre-migrations/` also exists but is empty (just `.gitkeep`) and is not read by the installer — do not confuse it with `database/pre-migrations/`. When `PG_SUPERUSER != DB_USER`, each pre-migration file is first copied to a `mktemp`'d `/tmp` path before being handed to the superuser process (nova-mind#663) — the agent's home directory (`0750`) is not traversable by a distinct superuser unix user. Schema-mutating pre-migrations that reference tables the base schema hasn't created yet must guard themselves with a `to_regclass('public.<table>') IS NOT NULL` existence check so they no-op cleanly on a genuinely fresh DB rather than failing with `relation does not exist` (nova-mind#662 — pre-migrations run *before* the base schema apply, so on first install their target tables may not exist yet).
-3. **Plans changes** — runs `pgschema plan` to diff `database/schema.sql` against the live database, using `--plan-db` pointing at the target DB for accurate extension type resolution (e.g., `vector` from pgvector). The plan/reorder/apply cycle's intermediate JSON files live in a dedicated `mktemp -d` scratch directory (nova-mind#664) rather than directly in `/tmp`, whose sticky bit blocks the agent user from renaming a file over one owned by a separate superuser role; the plan-output file itself is not pre-created by the agent user, since `pgschema plan` writes it running as the superuser.
-4. **Reorders the plan** (nova-mind#597) — runs the plan JSON through `database/plan_reorder.py`, which parses each statement with `pglast` and topologically sorts them by dependency so a `GRANT`/`COMMENT`/view statement never lands before the object it depends on. A reorder failure (malformed plan, unparseable SQL, or a true dependency cycle) aborts the install before apply is attempted.
-5. **Hazard check** — blocks destructive operations (DROP TABLE, DROP COLUMN) automatically; the plan is rejected if any are found
-6. **Applies changes** — calls `pgschema apply` with the approved (reordered) plan
+1. **Bootstraps role, database & `vector` extension (only when missing, `#756`)** — if `$DB_USER` or `$DB_NAME` does not exist yet, uses `PG_SUPERUSER` once to create them and run `CREATE EXTENSION IF NOT EXISTS "vector"` (or prints out-of-band DBA prep SQL if superuser credentials were not provided).
+2. **Runs pre-migrations & Step 1.5 renames (as `DB_USER`)** — executes all `*.sql` files in **`database/pre-migrations/`** (repo root; `memory/pre-migrations/` is empty and unused, and root `pre-migrations/` is historical manual SE #27 cleanup) staged via `/tmp` (`#663`), with `to_regclass('public.<table>') IS NOT NULL` guards for fresh DBs (`#662`), followed by declarative renames from `memory/database/renames.json`.
+3. **Detects peer-shadowed relations & injects scratch `.pgschemaignore` (`#1231`, `#838`)** — `_resolve_peer_shadowed_relations()` (`PGHOST="${PGHOST:-/var/run/postgresql}"`) runs `database/detect_peer_shadowed.py` against literal-masked `schema.sql`, matching `schema.sql` `TABLE`s against target `relkind IN ('f','v')` and `schema.sql` `VIEW`s **only** against target `relkind = 'f'` (`FOREIGN TABLE`, e.g. `ai_model_param_issues` on federation peers, leaving normal local `relkind = 'v'` views managed). `database/inject_peer_shadowed_ignores.py` copies `database/.pgschemaignore-peer` (when shadowed relations exist) or `database/.pgschemaignore` into a dedicated non-sticky `mktemp -d` scratch directory (`#664`), injecting `relkind = 'v'` into `[views]` and `relkind = 'f'` into **both** `[tables]` and `[views]`.
+4. **Plans changes (as `DB_USER`)** — runs `pgschema plan` from the scratch directory with `--plan-db "$DB_NAME"` for accurate extension type resolution (e.g., `vector` from pgvector).
+5. **Reorders the plan (`#597`)** — runs `database/plan_reorder.py` (`pglast` topological sort) so `GRANT`/`COMMENT`/view statements never land ahead of the object/column they depend on, aborting on malformed plans, unparseable SQL, or cycles.
+6. **Strips destructive & non-owned steps (`#498`, `#765`, `#838`)** — runs `database/strip_destructive.py` to remove `DROP` steps, ADP `REVOKE`s / foreign-role ADPs, peer-shadowed objects (`--ignore-objects`), and steps targeting existing catalog objects not owned by `DB_USER` (including table-scoped trigger lookups and `procedure` / `view.comment` / `function.comment` categories).
+7. **Superuser & ownership plan gate (`#743`, `#838`)** — runs `database/plan_check_superuser.py`, failing closed if any remaining step requires superuser (`CREATE EXTENSION`/`SERVER`/`USER MAPPING`/`EVENT TRIGGER`, `RETURNS event_trigger`, untrusted `LANGUAGE c`/`internal`, or non-`sql`/`plpgsql` `SECURITY DEFINER` on literal/comment-masked SQL) or targets a non-`DB_USER`-owned object. Permits trusted-language (`sql`/`plpgsql`) `SECURITY DEFINER` functions/procedures owned by `DB_USER` (or newly created), `CREATE OR REPLACE FUNCTION | PROCEDURE | VIEW` on missing targets, and `CREATE [OR REPLACE] TRIGGER` on `DB_USER`-owned or same-plan relations.
+8. **Applies changes & reconciles grants (as `DB_USER`, `#452`, `#756`, `#1231`)** — calls `pgschema apply`, filters explicit `GRANT`/`REVOKE` statements from `schema.sql` via `database/filter_shadowed_grants.py`, executes remaining grants as `DB_USER`, and verifies pre/post privilege and protected-object snapshots via `database/grant_reconcile_gate.py`.
 
 ### Key properties
 
 | Property | Details |
 |---|---|
-| **No SUPERUSER required for most fresh installs (as of nova-mind#659)** | The installer works with a regular, non-superuser database user for the great majority of DDL — `schema.sql` no longer contains the `ALTER DEFAULT PRIVILEGES FOR ROLE nova` statements that used to require the executing role to be a superuser or a member of role `nova` (those were stripped at dump time in #659 phase 1). A superuser may still be needed for extension installation on hosts where the extension isn't already present. `agent-install.sh` runs an early, non-fatal check (nova-mind#661) that warns if the resolved `PG_SUPERUSER` role is not a real PostgreSQL superuser, so a genuine requirement surfaces immediately rather than as a DDL failure many stages later. |
-| **`pgschema` itself does not manage privileges** | `pgschema plan`/`pgschema apply` diff and apply structural DDL only — they silently ignore any `GRANT`/`REVOKE` lines present in `schema.sql`. However, `schema.sql` *does* contain hand-maintained `GRANT`/`REVOKE` statements (column- and table-level privileges), and the installer applies those separately: after a successful `pgschema apply`, a post-apply grant-reconciliation step (issue #452) extracts `GRANT`/`REVOKE` lines from the staged schema file and applies them via the superuser connection. So privileges declared in `schema.sql` **are** enforced on install — just not by `pgschema`. |
-| **No ownership management** | No `ALTER TABLE ... OWNER TO` — avoids permission conflicts in multi-user setups |
+| **Non-superuser `DB_USER` schema execution (`#659`, `#756`, `#838`)** | Once the agent role and database exist, the entire schema pipeline executes strictly as `DB_USER`. `schema.sql` strips `ALTER DEFAULT PRIVILEGES FOR ROLE nova` at dump time (`#659`) and omits superuser-only `notify_schema_change()` (`#838`); `plan_check_superuser.py` allows `DB_USER`-owned `sql`/`plpgsql` `SECURITY DEFINER` functions while failing closed on true superuser DDL or objects owned by another role. `PG_SUPERUSER` is used only if `_bootstrap_role_and_database()` needs to create a missing role, database, or `vector` extension on first install. |
+| **`pgschema` itself does not manage privileges** | `pgschema plan`/`pgschema apply` diff and apply structural DDL only — they silently ignore any `GRANT`/`REVOKE` lines present in `schema.sql`. After `pgschema apply`, `agent-install.sh` extracts `GRANT`/`REVOKE` lines from `schema.sql`, filters out peer-shadowed relations/sequences, self/owner `REVOKE`s, and non-`DB_USER`-owned targets via `database/filter_shadowed_grants.py`, applies the remainder as `DB_USER`, and verifies privilege/protected-object invariants via `database/grant_reconcile_gate.py` (`#452`, `#590`, `#666`, `#756`). |
+| **No ownership management** | No `ALTER TABLE ... OWNER TO` in `pgschema` plans — non-owned objects are stripped/gated cleanly in multi-role setups (`#765`, `#838`). |
 | **Idempotent** | Re-running on an up-to-date DB is a no-op (`pgschema plan` reports no changes) |
-| **Schema file format** | Generated by `pgschema dump`, not `pg_dump` — pure DDL with no `\connect`, `SET ROLE`, or privilege directives |
-| **Anti-clobber manifest (nova-mind#624)** | `database/.schema-manifest.toml` lists hand-authored schema objects (currently `append_run_note(integer, text)`) that the automated `pgschema dump` → GitHub sync path (`nova-workspace/scripts/pg-notify-listener.py`, relocated from `cognition/scripts/` in `nova-mind#612`) plus CI `database/check_schema_manifest.py` must never silently remove. See `database/schema-reference.md`'s "Schema Sync Safeguards" section. |
+| **Schema file format** | Generated by `pgschema dump`, not `pg_dump` — pure DDL with no `\connect`, `SET ROLE`, or privilege directives (plus hand-maintained `GRANT`/`REVOKE` lines reconciled post-apply) |
+| **Anti-clobber manifest (nova-mind#624)** | `database/.schema-manifest.toml` protects `append_run_note(integer, text)` and `roll_d100()` (`[functions]` + `[function_security]` `SECURITY DEFINER` / `SET search_path = public`) plus `motivation_d100`'s `weight` column (`[columns]` — 7 checks total), enforced by `nova-workspace/scripts/pg-notify-listener.py` (relocated from `cognition/scripts/` in `nova-mind#612`) and CI `database/check_schema_manifest.py`. See `database/schema-reference.md`'s "Schema Sync Safeguards" section. |
 | **Post-schema plugin migrations (`#430`, `#860`)** | After `pgschema apply` and grant reconciliation, `_install_nova_mind_memory_plugin` runs `memory/plugins/nova-mind-memory/database/migrations/090..098.sql` in autocommit `psql -f` mode. |
 
 ### Updating the schema
@@ -588,14 +602,20 @@ Files are executed in filename order. After the pre-migration completes, `pgsche
 > migration scripts (SE Run #27 portfolio schema cleanup) that `agent-install.sh` does
 > **not** execute. Only `database/pre-migrations/` is read by the installer.
 
-### Ignoring objects
+### Ignoring objects (`database/.pgschemaignore` & `database/.pgschemaignore-peer`)
 
-The `.pgschemaignore` file (TOML format) lists objects that `pgschema` should ignore — useful for temporary tables or objects managed outside this repo:
+`database/.pgschemaignore` (default installs) and `database/.pgschemaignore-peer` (federation peers with FDW views/foreign tables, `#608` / `#1231` / `#838`) exclude unmanaged tables, views, functions, and triggers from `pgschema` planning:
+
+- **Dynamic peer-shadowed injection (`#1231`, `#838`):** Before planning, `agent-install.sh` copies the selected base file into the scratch directory and runs `database/inject_peer_shadowed_ignores.py`, injecting target `relkind = 'v'` matches into `[views]` and target `relkind = 'f'` (`FOREIGN TABLE`) matches into **both** `[tables]` and `[views]` (covering peer `FOREIGN TABLE`s that shadow either a `schema.sql` `TABLE` like `ai_models` or a `schema.sql` `VIEW` like `ai_model_param_issues`).
+- **Superuser event-trigger function exclusions (`#838`):** Both static files exclude `"audit_soul_protect_*"` (DBA-installed out-of-band event-trigger functions) and `"notify_schema_change"` (`nova_memory`-local schema-dumper helper, removed from `database/schema.sql`) under `[functions]` so `pgschema` never plans changes to `RETURNS event_trigger` functions that a non-superuser `DB_USER` cannot create or drop.
 
 ```toml
-# .pgschemaignore
+# database/.pgschemaignore (excerpt)
 [tables]
-patterns = ["temp_*"]
+patterns = ["temp_*", "*_local"]
+
+[functions]
+patterns = ["audit_soul_protect_*", "notify_schema_change"]
 ```
 
 ## Manual Installation (Old Method)

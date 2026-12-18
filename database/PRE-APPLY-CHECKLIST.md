@@ -3,7 +3,7 @@
 Created from SE #866 canary rollout (2026-09-21, newhart gateway).
 These are **pre-existing data state issues**, not schema bugs. Each gateway may hit a different subset depending on its data history. **Check before blind-applying.**
 
-Status reviewed 2026-12-18 against SE #1509 (`nova-mind#430` / `#860`) (items 1-2 resolved; 3-5 remain for older databases; items 6-7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
+Status reviewed 2026-12-18 against SE #1509 (`nova-mind#430` / `#860`) and SE #1657 (`nova-mind#838`) (items 1–2 and 8 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
 
 ---
 
@@ -115,9 +115,19 @@ REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
 
 ---
 
+## 8. Non-Superuser Plan Gate, Peer-Shadowed Views & Event-Trigger Exclusions (`#838`, SE #1657)
+
+**FIXED IN INSTALLER.** Earlier non-superuser `DB_USER` installs could halt before `pgschema apply` on false-positive plan-gate or peer-FDW checks:
+
+- **Ownership-gated `SECURITY DEFINER` & `CREATE OR REPLACE` / trigger checks (`database/plan_check_superuser.py`):** Trusted-language (`sql`/`plpgsql`) `SECURITY DEFINER` functions/procedures owned by `DB_USER` (or newly created), `CREATE OR REPLACE FUNCTION | PROCEDURE | VIEW` on missing targets, and `CREATE [OR REPLACE] TRIGGER` on `DB_USER`-owned or same-plan relations are now allowed on literal/comment-masked SQL. If `plan_check_superuser.py` halts on a current install, the flagged step is either a genuine superuser-only statement (`CREATE EXTENSION`/`SERVER`/`USER MAPPING`/`EVENT TRIGGER`, `RETURNS event_trigger`, untrusted `LANGUAGE c`/`internal`, non-`sql`/`plpgsql` `SECURITY DEFINER`) or targets an existing object owned by another role (e.g. `postgres`) that a DBA must apply out of band.
+- **Peer `FOREIGN TABLE` shadowing a `schema.sql` `VIEW` (`database/detect_peer_shadowed.py`, `database/inject_peer_shadowed_ignores.py`):** Peers carrying a `schema.sql` `VIEW` (such as `ai_model_param_issues`) as an FDW `FOREIGN TABLE` (`relkind = 'f'`) are now detected automatically and injected into **both** `[tables]` and `[views]` in the scratch `.pgschemaignore` (while normal local `relkind = 'v'` views remain managed). `_resolve_peer_shadowed_relations()` also defaults `PGHOST="${PGHOST:-/var/run/postgresql}"` under `set -u`.
+- **Event-trigger functions (`database/.pgschemaignore`, `database/.pgschemaignore-peer`, `database/schema.sql`):** `notify_schema_change()` (`RETURNS event_trigger`) has been removed from `database/schema.sql`, and both `"audit_soul_protect_*"` and `"notify_schema_change"` are excluded under `[functions]` in both ignore files.
+
+---
+
 ## Apply Sequence
 
-1. Run `agent-install.sh` (pre-migrations `001..010` run first, `pgschema` applies `database/schema.sql`, and `_install_nova_mind_memory_plugin` applies migrations `090..098` in autocommit `psql -f` mode)
+1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`)
 2. Work through items 3–5 above as needed (check each, don't blind-apply)
 3. Run `pgschema plan` → `pgschema apply` with `--auto-approve`
 4. If any group fails, fix the data issue, regenerate the plan (fingerprint changes), re-apply

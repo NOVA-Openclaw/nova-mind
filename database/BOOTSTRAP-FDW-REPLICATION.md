@@ -56,6 +56,17 @@ Peer databases were built at different times and have diverged slightly in schem
 
 `UNIVERSAL`, `GLOBAL`, and `DOMAIN` are replicated via FDW from `shared_memory` (as of the 2026-12-05 topology correction). `AGENT` and `SYSTEM` remain local to each peer database, stored in `agent_bootstrap_context_local`; a peer may also still hold a local `DOMAIN` row for a `file_key` not present in the shared set.
 
+## Installer & `pgschema` Coexistence on Federation Peers (`#608`, `#1231`, `#838`)
+
+Because `database/schema.sql` declares canonical objects locally (e.g. `agent_bootstrap_context` and `ai_models` as `CREATE TABLE`, `ai_model_param_issues` as `CREATE VIEW`) while federation peers expose federated objects as `VIEW`s or `FOREIGN TABLE`s (`relkind IN ('f','v')`), running `pgschema` directly without exclusions would attempt to drop/recreate them and fail with `SQLSTATE 42809`. `agent-install.sh` prevents this automatically before planning:
+
+1. **Dynamic peer-shadowed detection (`database/detect_peer_shadowed.py`, `#1231` + `#838`):** Extracts literal-masked `CREATE TABLE` and `CREATE [OR REPLACE] VIEW` declarations from `database/schema.sql` (with `PGHOST` defaulting to `/var/run/postgresql` in `_resolve_peer_shadowed_relations()`) and queries the target database's `public` schema using an asymmetrical decision rule:
+   - `schema.sql` **`TABLE`** × target `relkind IN ('f', 'v')` → **shadowed** (e.g. `agent_bootstrap_context` `VIEW`, `ai_models` `FOREIGN TABLE`).
+   - `schema.sql` **`VIEW`** × target `relkind = 'f'` (`FOREIGN TABLE`) → **shadowed** (`#838` Defect 3, e.g. `ai_model_param_issues` federated as a `FOREIGN TABLE` on peers).
+   - `schema.sql` **`VIEW`** × target `relkind = 'v'` → **not shadowed** (normal local views stay managed by `pgschema`).
+2. **Scratch `.pgschemaignore` selection & dual-section injection (`database/inject_peer_shadowed_ignores.py`, `#838`):** When shadowed relations are detected, `agent-install.sh` seeds the scratch ignore file from `database/.pgschemaignore-peer` (otherwise `database/.pgschemaignore`) and injects `relkind = 'v'` matches into `[views]` only and `relkind = 'f'` matches into **both** `[tables]` and `[views]` (so `pgschema` ignores a peer `FOREIGN TABLE` whether `schema.sql` declares it as a `TABLE` or a `VIEW`). Both static ignore files also exclude DBA-installed superuser event-trigger functions (`"audit_soul_protect_*"`) and the removed `nova_memory`-local helper (`"notify_schema_change"`) under `[functions]`.
+3. **Post-plan & grant filtering (`database/strip_destructive.py`, `database/filter_shadowed_grants.py`):** `strip_destructive.py --ignore-objects` strips any residual plan steps referencing shadowed relations or non-`DB_USER`-owned objects before `database/plan_check_superuser.py` runs, and `filter_shadowed_grants.py` skips `GRANT`/`REVOKE` lines targeting shadowed relations (and their `<name>_id_seq` sequences) during post-apply grant reconciliation.
+
 ## Maintenance
 
 - **Adding or updating a `UNIVERSAL`, `GLOBAL`, or federated `DOMAIN` record:** Edit it in `shared_memory` only. All peer databases, including `nova_memory`, see the change immediately — there is no propagation delay and no sync step to run.

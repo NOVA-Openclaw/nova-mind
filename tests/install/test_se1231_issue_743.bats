@@ -530,6 +530,53 @@ JSON
     rm -f "$plan_file"
 }
 
+@test "TC-743-041b: db_user-owned SECURITY DEFINER passes; postgres-owned flags (#838)" {
+    # Companion to TC-743-041 added by #838: SECURITY DEFINER is now
+    # ownership-gated instead of unconditional.  With a catalog resolver
+    # proving the function is owned by DB_USER the step must PASS (exit 0,
+    # no output); with a postgres-owned catalog entry the same step must
+    # FLAG with the owner on stderr.
+    local plan_file catalog
+    plan_file="$(mktemp)"
+    catalog="$(mktemp)"
+    cat >"$plan_file" <<'JSON'
+{
+  "version": "1.0.0",
+  "pgschema_version": "stub",
+  "source_fingerprint": {"hash": "x"},
+  "groups": [
+    {
+      "steps": [
+        {
+          "sql": "CREATE OR REPLACE FUNCTION secdef_fn() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;",
+          "type": "function",
+          "operation": "create",
+          "path": "public.secdef_fn"
+        }
+      ]
+    }
+  ]
+}
+JSON
+
+    # Owned by testuser -> passes the ownership-gated check.
+    printf '%s\n' '[{"name":"secdef_fn","schema":"public","kind":"function","owner":"testuser"}]' >"$catalog"
+    run python3 "$REPO_ROOT/database/plan_check_superuser.py" \
+        --plan "$plan_file" --catalog-stub "$catalog" --db-user testuser
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+
+    # Owned by postgres -> flagged with the owner listed.
+    printf '%s\n' '[{"name":"secdef_fn","schema":"public","kind":"function","owner":"postgres"}]' >"$catalog"
+    run python3 "$REPO_ROOT/database/plan_check_superuser.py" \
+        --plan "$plan_file" --catalog-stub "$catalog" --db-user testuser
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"owned by postgres"* ]]
+    [[ "$output" == *"owner=postgres"* ]]
+
+    rm -f "$plan_file" "$catalog"
+}
+
 @test "TC-743-042: new install via DBA prep gets the schema applied" {
     source_installer_functions
     _setup_schema_test_env

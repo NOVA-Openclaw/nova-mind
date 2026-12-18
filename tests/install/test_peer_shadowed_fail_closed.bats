@@ -40,7 +40,17 @@ _source_installer_peer_functions() {
     mkdir -p "$fake_repo/database"
     cp "$REPO_ROOT/database/schema.sql" "$fake_repo/database/schema.sql"
     cp "$REPO_ROOT/database/detect_peer_shadowed.py" "$fake_repo/database/detect_peer_shadowed.py"
+    # detect_peer_shadowed.py imports _mask_sql_literals from
+    # plan_check_superuser.py (#838); the harness must ship both together,
+    # exactly as the installer does.
+    cp "$REPO_ROOT/database/plan_check_superuser.py" "$fake_repo/database/plan_check_superuser.py"
 
+    # A sourced script sees the SOURCING shell's "$@"; this function's own
+    # arguments (fake_home/fake_repo paths) would otherwise be parsed by
+    # agent-install.sh's top-level argument loop as installer options
+    # ("Unknown option: <tmp path>" + exit 1, killing the test process), so
+    # clear the positional parameters before sourcing.
+    set --
     HOME="$fake_home" AGENT_INSTALL_TEST_MODE=1 source "$fake_repo/agent-install.sh"
 }
 

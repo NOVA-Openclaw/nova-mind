@@ -46,6 +46,11 @@ SQL
 @test "TC-1231h: grant reconciliation surfaces psql errors" {
     FAKE_HOME="$(mktemp -d)"
     FAKE_REPO="$(mktemp -d)"
+    # Synthetic postgres.json (dummy values): agent-install.sh hard-exits
+    # when ~/.openclaw/postgres.json is missing, killing the test process
+    # mid-body before this test's own stubs take over.
+    mkdir -p "$FAKE_HOME/.openclaw"
+    printf '%s\n' '{' '  "host": "localhost",' '  "port": 5432,' '  "database": "test_memory",' '  "user": "testuser",' '  "password": ""' '}' >"$FAKE_HOME/.openclaw/postgres.json"
     mkdir -p "$FAKE_REPO/database"
     cp "$REPO_ROOT/agent-install.sh" "$FAKE_REPO/agent-install.sh"
     cp "$REPO_ROOT/database/schema.sql" "$FAKE_REPO/database/schema.sql"

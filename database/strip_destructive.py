@@ -45,6 +45,15 @@ _NONOWNED_TYPE_CATEGORY: dict[str, tuple[str, tuple[str, ...]]] = {
     "table.trigger": ("trigger", ()),
     "view": ("relation", _RELKIND_ANY_RELATION),
     "function": ("function", ()),
+    # #838 parity with plan_check_superuser's _TYPE_CATEGORY: pgschema may
+    # type CREATE OR REPLACE PROCEDURE steps as "procedure" or "function",
+    # and COMMENT ON VIEW/FUNCTION steps arrive as view.comment/
+    # function.comment.  Without these entries the pre-gate strip would let
+    # non-owned procedure/comment steps through, only for the gate to halt
+    # on them — strip and gate must agree on what is resolvable.
+    "procedure": ("function", ()),
+    "view.comment": ("relation", _RELKIND_ANY_RELATION),
+    "function.comment": ("function", ()),
     "type": ("type", ()),
     "trigger": ("trigger", ()),
     "event_trigger": ("event_trigger", ()),
@@ -159,13 +168,20 @@ def _resolve_step_owners(step: dict[str, Any], resolver: Any) -> list[str] | Non
     parts = path.split(".")
     schema = "public"
     name: str | None = None
+    # #838 TC-838-026: table scope for trigger lookups (None keeps the
+    # historical unscoped behavior for 2-part trigger paths).
+    trigger_table: str | None = None
 
     if stype == "table.index" and len(parts) == 3:
         schema, _table, name = parts
     elif category == "relation" and stype.startswith("table.") and len(parts) >= 3:
         schema, name = parts[0], parts[1]
     elif category == "trigger" and len(parts) == 3:
+        # #838 TC-838-026: scope trigger ownership to (schema, table, name) —
+        # trigger names are table-scoped and an unscoped lookup inherits
+        # ownership from a same-named trigger on another table.
         schema, _table, name = parts
+        trigger_table = _table
     elif len(parts) == 2:
         schema, name = parts
     elif category in (
@@ -183,7 +199,7 @@ def _resolve_step_owners(step: dict[str, Any], resolver: Any) -> list[str] | Non
         schema = None
 
     try:
-        return resolver.owners(schema, name, category, relkinds)
+        return resolver.owners(schema, name, category, relkinds, table=trigger_table)
     except Exception:
         return None
 

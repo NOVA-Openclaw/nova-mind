@@ -1,12 +1,14 @@
 # Peer-only pgschema ignore file (nova-mind#608 / #1231).
 #
-# On federation peers some objects declared as TABLEs by schema.sql exist as
-# VIEWs or FOREIGN TABLEs (e.g. agent_bootstrap_context as a VIEW, ai_models as
-# a FOREIGN TABLE).  The installer now detects these dynamically before planning
-# by querying the target DB for public relations with relkind IN ('f','v')
-# whose names match a table that schema.sql CREATEs (#1231).  Detected names are
-# injected into [tables]/[views] at plan time and stripped from the post-plan
-# filter by database/strip_destructive.py --ignore-objects.
+# On federation peers some objects declared by schema.sql exist as VIEWs or
+# FOREIGN TABLEs (e.g. agent_bootstrap_context as a VIEW, ai_models as a
+# FOREIGN TABLE, and — since #838 — ai_model_param_issues, a schema.sql VIEW
+# that peers carry as a FOREIGN TABLE).  The installer detects these
+# dynamically before planning: schema.sql TABLEs are matched against target
+# relkind IN ('f','v'), and schema.sql VIEWs against target relkind = 'f'
+# only (#1231 + #838).  Detected names are injected into [tables]/[views] at
+# plan time (a relkind='f' match goes into BOTH sections) and stripped from
+# the post-plan filter by database/strip_destructive.py --ignore-objects.
 #
 # This static file is therefore kept ONLY for objects and patterns that cannot
 # be derived from that query: functions, triggers, and the nova_bootstrap_context
@@ -45,7 +47,13 @@ patterns = [
 [functions]
 patterns = [
   "bootstrap_context_view_*",  # peer INSTEAD OF trigger functions (where present)
-  "protect_bootstrap_context_writes_v2"
+  "protect_bootstrap_context_writes_v2",
+  # #838: superuser-only event-trigger functions installed out-of-band by
+  # the DBA (audit_soul_protect_*) and the nova-local schema-dumper helper
+  # (notify_schema_change, removed from schema.sql so peers never receive
+  # it).  Kept in sync with database/.pgschemaignore.
+  "audit_soul_protect_*",
+  "notify_schema_change"
 ]
 
 [triggers]

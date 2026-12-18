@@ -1405,7 +1405,12 @@ _resolve_peer_shadowed_relations() {
     detect_rc=0
     # #743: detect_peer_shadowed.py reads agent connection params from PG*
     # env vars; do not pass the superuser password on the command line.
-    shadowed_json=$(PGHOST="$PGHOST" PGPORT="${PGPORT:-5432}" PGDATABASE="$DB_NAME" \
+    # PGHOST defaults to the local socket dir: agent-install.sh runs under
+    # `set -u`, so a bare $PGHOST crashes this subprocess with "unbound
+    # variable" on hosts that do not export PGHOST (this mirrors the
+    # /var/run/postgresql fallback detect_peer_shadowed.py's _dsn applies
+    # when the var is absent).
+    shadowed_json=$(PGHOST="${PGHOST:-/var/run/postgresql}" PGPORT="${PGPORT:-5432}" PGDATABASE="$DB_NAME" \
         PGUSER="$DB_USER" PGPASSWORD="${PGPASSWORD:-}" \
         "$VENV_PYTHON" "$SCRIPT_DIR/database/detect_peer_shadowed.py" \
         --schema-file "$SCHEMA_FILE" --dbname "$DB_NAME" 2>"$stderr_tmp") || detect_rc=$?

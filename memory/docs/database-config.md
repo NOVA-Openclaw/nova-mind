@@ -220,9 +220,9 @@ hooks & scripts
   └─ source ~/.openclaw/lib/pg-env.sh (or import equivalent) → PG* vars set → use psql/psycopg2/pg natively
 ```
 
-## Superuser Credentials for DDL (PG_SUPERUSER)
+## Superuser Credentials for First-Run Bootstrap (`PG_SUPERUSER`, `#756` / `#838`)
 
-Some install-time DDL operations (creating databases/roles, running `pgschema plan/apply`, applying pre-migrations) need a PostgreSQL superuser or a role with sufficient privileges. These credentials are resolved **session-only** by `lib/pg-env.sh`'s `load_pg_superuser_env()` and are **not** written to `~/.openclaw/postgres.json`:
+As of `nova-mind#756`, `agent-install.sh` **never runs schema management as a PostgreSQL superuser**: pre-migrations, `renames.json`, peer-shadowed detection, `pgschema plan/apply`, `strip_destructive.py`, `plan_check_superuser.py` (`#743`/`#838`), and post-apply grant reconciliation all execute strictly as `DB_USER`. `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on a first-time install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to run `CREATE ROLE`, `CREATE DATABASE`, and `CREATE EXTENSION IF NOT EXISTS "vector"`). These credentials are resolved **session-only** by `lib/pg-env.sh`'s `load_pg_superuser_env()` and are **not** written to `~/.openclaw/postgres.json`:
 
 | Variable | Resolution | Default |
 |----------|------------|---------|
@@ -230,7 +230,7 @@ Some install-time DDL operations (creating databases/roles, running `pgschema pl
 | `PG_SUPERUSER_PASSWORD` | `PG_SUPERUSER_PASSWORD` → `PGPASSWORD` | empty (peer auth) |
 | `PG_SUPERUSER_HOST` | `PG_SUPERUSER_HOST` | `/var/run/postgresql` |
 
-`shell-install.sh` interactively prompts for a superuser when it detects it is running as a non-superuser OS user. In unattended/standalone `agent-install.sh` runs (no `shell-install.sh` prompt), `PG_SUPERUSER` falls back to the agent's own `DB_USER`, which is usually **not** a real PostgreSQL superuser. As of nova-mind#661, `agent-install.sh` warns non-fatally when the resolved `PG_SUPERUSER` is not `rolsuper`, so the installer fails early and loudly rather than mid-DDL. Most fresh installs no longer require a real superuser (nova-mind#659), but `CREATE EXTENSION` and similar operations may still need one — this warning surfaces that residual case.
+`shell-install.sh` interactively prompts for superuser credentials when bootstrapping a new host. In unattended/standalone `agent-install.sh` runs where `$DB_USER` and `$DB_NAME` already exist, `PG_SUPERUSER` is not used at all; if the role or database is missing and `PG_SUPERUSER`/`PG_SUPERUSER_PASSWORD` were not supplied, `agent-install.sh` prints the exact out-of-band DBA prep SQL (without passwords) and exits cleanly with status `1`. During subsequent upgrades, `database/plan_check_superuser.py` (`#743`/`#838`) fails closed if a schema plan ever introduces a superuser-only statement (`CREATE EXTENSION`/`SERVER`/`USER MAPPING`/`EVENT TRIGGER`, `RETURNS event_trigger`, untrusted `LANGUAGE c`/`internal`, or non-`sql`/`plpgsql` `SECURITY DEFINER`) or targets an existing object owned by another role.
 
 ## Error Handling
 

@@ -46,6 +46,17 @@ teardown() {
 source_installer_functions() {
     # shellcheck disable=SC1090
     source "$FAKE_REPO/agent-install.sh"
+    # agent-install.sh installs `trap cleanup_tmp EXIT` at top level, which
+    # REPLACES bats' own per-test EXIT trap (bats-exec-test installs `trap
+    # "bats_teardown_trap as-exit-trap" EXIT`). A failing test then never
+    # reports a result and silently disappears from the run ("Executed N-1
+    # instead of expected N"), which is how a stale stub below went unnoticed.
+    # Restore bats' trap so failures surface again. cleanup_tmp is a no-op
+    # here: TMPFILES/TMPDIRS stay empty in the test shell because
+    # _run_schema_management always runs under `run` (a subshell).
+    if declare -F bats_teardown_trap >/dev/null; then
+        trap "bats_teardown_trap as-exit-trap" EXIT
+    fi
     export -f _superuser_psql _superuser_createdb
     export -f _schema_ddl_psql _schema_pgschema _run_schema_management
     export -f _check_agent_credentials _run_credential_and_superuser_checks
@@ -346,6 +357,14 @@ ap.add_argument('--plan')
 ap.add_argument('--output')
 ap.add_argument('--ignore-objects', default='')
 ap.add_argument('--log-exclusions', action='store_true')
+# The real strip_destructive.py accepts connection options (--db-user,
+# --dbname, --host, --port) since #765; agent-install.sh always passes them
+# in STRIP_ARGS, so the stub must accept (and ignore) them too, or every
+# _run_schema_management test fails at the strip step.
+ap.add_argument('--db-user', default='')
+ap.add_argument('--dbname', default='')
+ap.add_argument('--host', default='')
+ap.add_argument('--port', default='')
 args = ap.parse_args()
 shutil.copy(args.plan, args.output)
 print(0)
@@ -509,6 +528,53 @@ JSON
     [[ "$output" == *"SECURITY DEFINER function"* ]]
     [[ "$output" == *"secdef_fn"* ]]
     rm -f "$plan_file"
+}
+
+@test "TC-743-041b: db_user-owned SECURITY DEFINER passes; postgres-owned flags (#838)" {
+    # Companion to TC-743-041 added by #838: SECURITY DEFINER is now
+    # ownership-gated instead of unconditional.  With a catalog resolver
+    # proving the function is owned by DB_USER the step must PASS (exit 0,
+    # no output); with a postgres-owned catalog entry the same step must
+    # FLAG with the owner on stderr.
+    local plan_file catalog
+    plan_file="$(mktemp)"
+    catalog="$(mktemp)"
+    cat >"$plan_file" <<'JSON'
+{
+  "version": "1.0.0",
+  "pgschema_version": "stub",
+  "source_fingerprint": {"hash": "x"},
+  "groups": [
+    {
+      "steps": [
+        {
+          "sql": "CREATE OR REPLACE FUNCTION secdef_fn() RETURNS int LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1 $$;",
+          "type": "function",
+          "operation": "create",
+          "path": "public.secdef_fn"
+        }
+      ]
+    }
+  ]
+}
+JSON
+
+    # Owned by testuser -> passes the ownership-gated check.
+    printf '%s\n' '[{"name":"secdef_fn","schema":"public","kind":"function","owner":"testuser"}]' >"$catalog"
+    run python3 "$REPO_ROOT/database/plan_check_superuser.py" \
+        --plan "$plan_file" --catalog-stub "$catalog" --db-user testuser
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+
+    # Owned by postgres -> flagged with the owner listed.
+    printf '%s\n' '[{"name":"secdef_fn","schema":"public","kind":"function","owner":"postgres"}]' >"$catalog"
+    run python3 "$REPO_ROOT/database/plan_check_superuser.py" \
+        --plan "$plan_file" --catalog-stub "$catalog" --db-user testuser
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"owned by postgres"* ]]
+    [[ "$output" == *"owner=postgres"* ]]
+
+    rm -f "$plan_file" "$catalog"
 }
 
 @test "TC-743-042: new install via DBA prep gets the schema applied" {
@@ -675,7 +741,7 @@ import re
 with open("$REPO_ROOT/database/plan_check_superuser.py", "r", encoding="utf-8") as fh:
     src = fh.read()
 # Replace _check_step's body with regex/create-only checks and no ownership lookup.
-replacement = '''def _check_step(step: dict[str, Any], db_user: str, resolver: Any) -> tuple[str, str | None] | None:
+replacement = '''def _check_step(step: dict[str, Any], db_user: str, resolver: Any, created_before: frozenset = frozenset()) -> tuple[str, str | None] | None:
     regex_reason = _step_requires_superuser(step)
     if regex_reason:
         return regex_reason, None

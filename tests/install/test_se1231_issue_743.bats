@@ -46,6 +46,17 @@ teardown() {
 source_installer_functions() {
     # shellcheck disable=SC1090
     source "$FAKE_REPO/agent-install.sh"
+    # agent-install.sh installs `trap cleanup_tmp EXIT` at top level, which
+    # REPLACES bats' own per-test EXIT trap (bats-exec-test installs `trap
+    # "bats_teardown_trap as-exit-trap" EXIT`). A failing test then never
+    # reports a result and silently disappears from the run ("Executed N-1
+    # instead of expected N"), which is how a stale stub below went unnoticed.
+    # Restore bats' trap so failures surface again. cleanup_tmp is a no-op
+    # here: TMPFILES/TMPDIRS stay empty in the test shell because
+    # _run_schema_management always runs under `run` (a subshell).
+    if declare -F bats_teardown_trap >/dev/null; then
+        trap "bats_teardown_trap as-exit-trap" EXIT
+    fi
     export -f _superuser_psql _superuser_createdb
     export -f _schema_ddl_psql _schema_pgschema _run_schema_management
     export -f _check_agent_credentials _run_credential_and_superuser_checks
@@ -346,6 +357,14 @@ ap.add_argument('--plan')
 ap.add_argument('--output')
 ap.add_argument('--ignore-objects', default='')
 ap.add_argument('--log-exclusions', action='store_true')
+# The real strip_destructive.py accepts connection options (--db-user,
+# --dbname, --host, --port) since #765; agent-install.sh always passes them
+# in STRIP_ARGS, so the stub must accept (and ignore) them too, or every
+# _run_schema_management test fails at the strip step.
+ap.add_argument('--db-user', default='')
+ap.add_argument('--dbname', default='')
+ap.add_argument('--host', default='')
+ap.add_argument('--port', default='')
 args = ap.parse_args()
 shutil.copy(args.plan, args.output)
 print(0)
@@ -675,7 +694,7 @@ import re
 with open("$REPO_ROOT/database/plan_check_superuser.py", "r", encoding="utf-8") as fh:
     src = fh.read()
 # Replace _check_step's body with regex/create-only checks and no ownership lookup.
-replacement = '''def _check_step(step: dict[str, Any], db_user: str, resolver: Any) -> tuple[str, str | None] | None:
+replacement = '''def _check_step(step: dict[str, Any], db_user: str, resolver: Any, created_before: frozenset = frozenset()) -> tuple[str, str | None] | None:
     regex_reason = _step_requires_superuser(step)
     if regex_reason:
         return regex_reason, None

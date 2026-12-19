@@ -1268,7 +1268,6 @@ def test_tc864_041_stage3_graybeard_repro_full_pipeline():
             _psql(dbname, "SELECT * FROM get_next_coder_issue();")
 
 
-@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL/pgschema not available")
 def test_tc864_041a_sql_ident_helper_quotes_hyphenated_users():
     """Harness guard (QA staging Step 7): the SQL-identifier helper renders
     hyphenated role names (e.g. the peer QA unix user ``nova-staging``) as
@@ -1290,6 +1289,7 @@ def test_tc864_041a_sql_ident_helper_quotes_hyphenated_users():
     pglast.parse_sql(grant)  # raises ParseError if the quoting is wrong
 
 
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL/pgschema not available")
 def test_tc864_042_live_plpgsql_and_mixed_cycles_apply():
     """TC-864-042: PostgreSQL 16 accepts the reordered output for a target
     schema containing a mutual plpgsql recursion (fn_a <-> fn_b) and a mixed

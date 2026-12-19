@@ -108,7 +108,16 @@ def test_invariant_holds_for_real_staging_plan():
     EXECUTE ON FUNCTION statements remained in group 0 while the CREATE FUNCTION
     moved to group 3.
     """
-    if not STAGING_PLAN.exists():
+    # Harness guard (lesson 788 disclosure — QA staging Step 7 portability
+    # fix): /home/nova is mode 0750, so a non-nova unix user (e.g. the peer
+    # QA user nova-staging) gets PermissionError from Path.exists() under
+    # Python 3.12 instead of False.  Treating that as "not present" keeps
+    # the skip clean; every assertion below is untouched.
+    try:
+        staging_plan_present = STAGING_PLAN.exists()
+    except PermissionError:
+        staging_plan_present = False
+    if not staging_plan_present:
         pytest.skip("staging plan fixture not present")
     plan = load_plan(STAGING_PLAN)
     out = reorder_plan(plan)

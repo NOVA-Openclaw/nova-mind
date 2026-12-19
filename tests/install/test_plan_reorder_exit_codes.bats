@@ -329,20 +329,30 @@ SQL
 # Live-PostgreSQL integration helpers
 # ---------------------------------------------------------------------------
 
+# Derivation: ${PGUSER:-$(whoami)} — live tests run as the invoking unix
+# user (with PGUSER override), not a hardcoded 'nova': peer QA users like
+# 'nova-staging' have their own PG role and .pgpass entry (QA staging Step
+# 7 portability fix, lesson 788 harness edit — all assertions untouched).
+TEST_PGUSER="${PGUSER:-$(whoami)}"
+
 _pg_available() {
     command -v psql >/dev/null 2>&1 && command -v pgschema >/dev/null 2>&1 && \
-        pg_isready -h /var/run/postgresql >/dev/null 2>&1
+        pg_isready -h /var/run/postgresql >/dev/null 2>&1 && \
+        psql -w -U "$TEST_PGUSER" -h /var/run/postgresql -d postgres \
+            -tAc "SELECT 1" >/dev/null 2>&1
 }
 
 _make_test_db() {
     local dbname="nova_mind_tc_${BATS_TEST_NUMBER}_$$_${RANDOM}"
-    createdb -U nova "$dbname" >/dev/null 2>&1
+    # -w (never prompt) keeps a missing .pgpass entry from hanging the
+    # suite on a /dev/tty Password: prompt (QA staging Step 7 fix).
+    createdb -w -U "$TEST_PGUSER" "$dbname" >/dev/null 2>&1
     echo "$dbname"
 }
 
 _drop_test_db() {
     local dbname="$1"
-    dropdb -U nova "$dbname" >/dev/null 2>&1 || true
+    dropdb -w -U "$TEST_PGUSER" "$dbname" >/dev/null 2>&1 || true
 }
 
 # ---------------------------------------------------------------------------
@@ -364,7 +374,7 @@ SQL
 
     pgschema plan \
         --host /var/run/postgresql \
-        --user nova \
+        --user "$TEST_PGUSER" \
         --db "$DB" \
         --schema public \
         --file "$SCHEMA" \
@@ -391,7 +401,7 @@ PY
 
     run pgschema apply \
         --host /var/run/postgresql \
-        --user nova \
+        --user "$TEST_PGUSER" \
         --db "$DB" \
         --schema public \
         --plan "$BROKEN_PLAN" \
@@ -401,8 +411,8 @@ PY
 
     # Atomic rollback: neither t1 nor v1 should have been created.
     local table_count view_count
-    table_count=$(psql -U nova -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='t1';")
-    view_count=$(psql -U nova -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.views WHERE table_schema='public' AND table_name='v1';")
+    table_count=$(psql -w -U "$TEST_PGUSER" -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public' AND table_name='t1';")
+    view_count=$(psql -w -U "$TEST_PGUSER" -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.views WHERE table_schema='public' AND table_name='v1';")
     [ "$table_count" -eq 0 ]
     [ "$view_count" -eq 0 ]
 
@@ -432,7 +442,7 @@ SQL
 
     pgschema plan \
         --host /var/run/postgresql \
-        --user nova \
+        --user "$TEST_PGUSER" \
         --db "$DB" \
         --schema public \
         --file "$SCHEMA" \
@@ -442,7 +452,7 @@ SQL
     "$VENV_PYTHON" "$REORDERER" --plan "$PLAN" --output "$REORDERED" >/dev/null 2>&1
     pgschema apply \
         --host /var/run/postgresql \
-        --user nova \
+        --user "$TEST_PGUSER" \
         --db "$DB" \
         --schema public \
         --plan "$REORDERED" \
@@ -451,7 +461,7 @@ SQL
 
     pgschema plan \
         --host /var/run/postgresql \
-        --user nova \
+        --user "$TEST_PGUSER" \
         --db "$DB" \
         --schema public \
         --file "$SCHEMA" \
@@ -490,7 +500,7 @@ JSON
     [ "$status" -ne 0 ]
 
     local table_count
-    table_count=$(psql -U nova -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';")
+    table_count=$(psql -w -U "$TEST_PGUSER" -d "$DB" -tAc "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='public';")
     [ "$table_count" -eq 0 ]
 
     rm -f "$PLAN"

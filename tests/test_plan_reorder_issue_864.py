@@ -63,6 +63,20 @@ PGHOST = os.environ.get("PGHOST", "localhost")
 PGPORT = os.environ.get("PGPORT", "5432")
 
 
+def _sql_ident(name: str) -> str:
+    """Render ``name`` as a double-quoted SQL identifier.
+
+    WHY: PostgreSQL role names may contain hyphens (e.g. the peer QA unix
+    user ``nova-staging``), but an unquoted hyphenated identifier is a
+    syntax error (``syntax error at or near "-"``).  Double-quoted
+    identifiers admit hyphens; embedded double quotes are escaped by
+    doubling, per the SQL standard.  Inputs: the raw identifier.
+    Returns: the quoted identifier text.  Side effects: none.
+    (QA staging Step 7 portability fix, SE Run #1661 fix loop #2.)
+    """
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _make_plan(steps: list[dict]) -> dict:
     """Build a minimal valid v1.0.0 pgschema plan around the given steps."""
     return {
@@ -1246,12 +1260,36 @@ def test_tc864_041_stage3_graybeard_repro_full_pipeline():
             # agents (production hardening), so the caller path needs a
             # temporary grant on the four tables the two functions read.
             # The grants live only on this scratch DB and die with it.
-            _psql(dbname, "GRANT SELECT ON TABLE agents, skills, agent_domains, git_issue_queue TO " + DBUSER + ";")
+            # DBUSER is double-quoted: hyphenated peer users (nova-staging)
+            # are legal role names only as quoted identifiers
+            # (QA staging Step 7 portability fix).
+            _psql(dbname, "GRANT SELECT ON TABLE agents, skills, agent_domains, git_issue_queue TO " + _sql_ident(DBUSER) + ";")
             _psql(dbname, "SELECT build_skills_xml('gem');")
             _psql(dbname, "SELECT * FROM get_next_coder_issue();")
 
 
 @pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL/pgschema not available")
+def test_tc864_041a_sql_ident_helper_quotes_hyphenated_users():
+    """Harness guard (QA staging Step 7): the SQL-identifier helper renders
+    hyphenated role names (e.g. the peer QA unix user ``nova-staging``) as
+    double-quoted identifiers and escapes embedded quotes by doubling, so
+    interpolated role names can never produce invalid SQL."""
+    assert _sql_ident("nova-staging") == '"nova-staging"'
+    assert _sql_ident("nova") == '"nova"'
+    assert _sql_ident('we"ird') == '"we""ird"'
+    # The scaffold GRANT in TC-864-041 interpolates the helper output:
+    # as nova-staging the statement must parse (quoting fixes the
+    # "syntax error at or near -" staging failure).
+    grant = (
+        "GRANT SELECT ON TABLE agents, skills, agent_domains, git_issue_queue TO "
+        + _sql_ident("nova-staging")
+        + ";"
+    )
+    import pglast
+
+    pglast.parse_sql(grant)  # raises ParseError if the quoting is wrong
+
+
 def test_tc864_042_live_plpgsql_and_mixed_cycles_apply():
     """TC-864-042: PostgreSQL 16 accepts the reordered output for a target
     schema containing a mutual plpgsql recursion (fn_a <-> fn_b) and a mixed

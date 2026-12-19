@@ -781,8 +781,72 @@ def test_tc864_031_mutual_plpgsql_recursion_deterministic():
     assert i_table < i_a and i_table < i_b
     assert i_a < i_c and i_b < i_c
     assert i_a < i_v and i_b < i_v
+    # ADDITIVE strengthening (QA Step 6, Defect 1 — disclosed in the
+    # completion report): prove the plan builds a GENUINE 2-cycle
+    # fn_a <-> fn_b. pglast.parse_plpgsql compares the LANGUAGE option
+    # case-sensitively, so fn_b's LANGUAGE "PLPGSQL" previously slipped
+    # through as a contentless parse — only a 1-way fn_b -> fn_a edge
+    # existed and this test passed even with soft-edge relaxation
+    # disabled (kill-check 4b(iv) gate blocker).
+    fn_a_sql = next(s["sql"] for s in steps if "CREATE FUNCTION fn_a()" in s["sql"])
+    fn_b_sql = next(s["sql"] for s in steps if "CREATE FUNCTION fn_b()" in s["sql"])
+    assert "function:fn_a" in analyze_statement(fn_b_sql)["refs"]
+    assert "function:fn_b" in analyze_statement(fn_a_sql)["refs"]
     out = reorder_plan(_make_plan(list(steps)))
     validate_plan_invariants(out)
+
+
+def test_tc864_031a_plpgsql_datum_shadowed_by_real_table_alias():
+    """QA Step 6, Defect 2(a) regression: a DECLAREd record used as a
+    real-table alias (``FROM skills s``) rebinds the qualifier for that
+    SELECT scope, extracting ``column:skills.new_col``; datum-typed
+    references (``s.some_col`` outside a matching FROM) stay suppressed.
+
+    Before the fix, ``_visit_range_var`` registered ``table_aliases['s']
+    = 'skills'`` without discarding the datum name 's' from
+    ``non_table_aliases``, so ``_visit_column_ref`` suppressed
+    ``s.new_col`` and silently dropped the column edge.
+    """
+    fn_sql = (
+        "CREATE OR REPLACE FUNCTION f_shadow_a() RETURNS void "
+        "LANGUAGE plpgsql AS $fn$ "
+        "DECLARE s record; "
+        "BEGIN "
+        "IF s.some_col IS NULL THEN RETURN; END IF; "
+        "SELECT s.new_col INTO s FROM skills s LIMIT 1; "
+        "END; $fn$;"
+    )
+    refs = analyze_statement(fn_sql)["refs"]
+    assert "column:skills.new_col" in refs
+    assert "table:skills" in refs
+    # The datum qualifier stays suppressed OUTSIDE the FROM-rebinding scope:
+    # no fabricated table:s or column:s.* refs anywhere.
+    assert "table:s" not in refs
+    assert "column:s.some_col" not in refs
+
+
+def test_tc864_031b_non_table_alias_shadowed_by_inner_table_alias():
+    """QA Step 6, Defect 2(b) regression: an outer RangeFunction alias
+    ``s`` suppresses ``column:s.*`` in the outer query, while an inner
+    subquery binding the real table ``skills`` to the same alias ``s``
+    still extracts ``column:skills.new_col``.
+
+    Before the fix, the outer non-table registration of 's' leaked into the
+    inner scope (never discarded by ``_visit_range_var``), suppressing the
+    inner ``s.new_col`` and silently dropping the column edge.
+    """
+    sql = (
+        "SELECT s.skill_name FROM get_agent_skills('gem') s "
+        "WHERE EXISTS (SELECT 1 FROM skills s WHERE s.new_col = 'x');"
+    )
+    refs = analyze_statement(sql)["refs"]
+    assert "function:get_agent_skills" in refs
+    assert "column:skills.new_col" in refs
+    assert "table:skills" in refs
+    # Outer non-table alias binding survives the inner scope: no fabricated
+    # table:s / column:s.* refs from the outer query.
+    assert "table:s" not in refs
+    assert "column:s.skill_name" not in refs
 
 
 def test_tc864_032_scc_scoped_relaxation_guard():

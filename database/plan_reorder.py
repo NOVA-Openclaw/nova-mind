@@ -409,6 +409,9 @@ class _ReferenceExtractor:
             alias_name = self._alias_name_of(node)
             if alias_name:
                 self.non_table_aliases.add(alias_name)
+                # A non-table binding cleanly shadows any outer real-table
+                # alias of the same name (nova-mind#864 QA Defect 2).
+                self.table_aliases.pop(alias_name, None)
             self.table_stack.append(None)
             return
         if name:
@@ -419,6 +422,19 @@ class _ReferenceExtractor:
                 # where ``ef`` aliases ``entity_facts`` records
                 # ``column:entity_facts.col``.
                 self.table_aliases[alias_name] = name
+                # A real table rebinds the alias: it must stop being a
+                # non-table qualifier in this scope, or a PL/pgSQL datum /
+                # outer lateral alias of the same name would shadow the
+                # table and silently drop its column refs
+                # (nova-mind#864 QA Step 6, Defect 2).
+                self.non_table_aliases.discard(alias_name)
+            else:
+                # Unaliased real table: an identically named outer non-table
+                # alias no longer applies, and a stale same-name table
+                # alias (e.g. FROM other_tbl skills) must not misresolve
+                # the bare qualifier to the wrong table.
+                self.non_table_aliases.discard(name)
+                self.table_aliases.pop(name, None)
             self.table_stack.append(name)
             return
         # External/catalog reference (pg_catalog.*, information_schema.*):
@@ -495,6 +511,9 @@ class _ReferenceExtractor:
         alias_name = self._alias_name_of(node)
         if alias_name:
             self.non_table_aliases.add(alias_name)
+            # A non-table binding cleanly shadows any outer real-table
+            # alias of the same name (nova-mind#864 QA Defect 2).
+            self.table_aliases.pop(alias_name, None)
         for entry in getattr(node, "functions", []) or []:
             # Each entry is a (FuncCall/expr, coldeflist) pair; coldeflist
             # ColumnDefs carry only result-column types, which the ColumnDef
@@ -516,6 +535,9 @@ class _ReferenceExtractor:
         alias_name = self._alias_name_of(node)
         if alias_name:
             self.non_table_aliases.add(alias_name)
+            # A non-table binding cleanly shadows any outer real-table
+            # alias of the same name (nova-mind#864 QA Defect 2).
+            self.table_aliases.pop(alias_name, None)
         self.visit(getattr(node, "subquery", None))
         self.table_stack.append(None)
 
@@ -725,8 +747,11 @@ def _extract_sql_refs(
     return extractor.refs
 
 
-def _extract_plpgsql_refs(sql: str) -> set[str]:
+def _extract_plpgsql_refs(sql: str, stmt: Any = None) -> set[str]:
     """Extract references from a plpgsql CREATE FUNCTION statement.
+
+    ``stmt`` is the raw-parsed ``CreateFunctionStmt`` for ``sql``; it is
+    only needed for the non-lowercase-LANGUAGE fallback below.
 
     Re-parses every static ``PLpgSQL_expr`` embedded in the body:
 
@@ -743,18 +768,175 @@ def _extract_plpgsql_refs(sql: str) -> set[str]:
     is a function-call expression, not parseable SQL (nova-mind#597 TC-58).
     PL/pgSQL datum refnames (parameters, NEW/OLD, FOUND, DECLAREd variables
     and records) are collected first and suppressed as non-table aliases.
+
+    WHY the ``stmt`` fallback (nova-mind#864 QA Step 6, Defect 1): the C
+    ``pglast.parse_plpgsql`` compares the ``CreateFunctionStmt`` language
+    option case-sensitively against lowercase ``'plpgsql'`` and silently
+    yields a contentless tree (empty datums, zero ``PLpgSQL_expr`` nodes —
+    no error!) for ``LANGUAGE "PLPGSQL"`` / ``LANGUAGE PLPGSQL``.  When
+    the primary parse is unusable and ``stmt`` is available, the body is
+    re-parsed via ``_plpgsql_probe`` on a synthetic wrapper that differs
+    from the original only in the LANGUAGE spelling.
+
     Failures in inner re-parsing are swallowed; the function is ordered
     using whatever static refs can be extracted (best-effort by design).
     """
     refs: set[str] = set()
+    plpgsql: Any = None
     try:
         plpgsql = pglast.parse_plpgsql(sql)
     except Exception:
+        plpgsql = None
+    if not _plpgsql_tree_usable(plpgsql) and stmt is not None:
+        probed = _plpgsql_probe(stmt)
+        if _plpgsql_tree_usable(probed):
+            plpgsql = probed
+    if plpgsql is None:
         return refs
     datum_names = _plpgsql_datum_names(plpgsql)
     for query, mode in _iter_plpgsql_exprs(plpgsql):
         refs.update(_plpgsql_expr_refs(query, mode, datum_names))
     return refs
+
+
+def _plpgsql_tree_usable(plpgsql: Any) -> bool:
+    """Return True when a parse_plpgsql result actually parsed a body.
+
+    WHY: a language-option mismatch (see ``_extract_plpgsql_refs``) makes
+    ``pglast.parse_plpgsql`` return a contentless tree instead of raising,
+    so success must be detected structurally.  A usable parse has at least
+    one datum (``PLpgSQL_var``/``PLpgSQL_rec``/``PLpgSQL_row`` with a real
+    refname) or one embedded ``PLpgSQL_expr`` node.  Inputs: the
+    parse_plpgsql return value (list of nested dicts).  Returns: bool.
+    Side effects: none.
+    """
+    if not isinstance(plpgsql, (list, tuple)):
+        return False
+    nodes: list[Any] = list(plpgsql)
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "PLpgSQL_expr":
+                    return True
+                if key in ("PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row") and isinstance(value, dict):
+                    refname = value.get("refname")
+                    # '(unnamed row)' is a synthetic parser datum, not a
+                    # referenceable identifier.
+                    if refname and refname != "(unnamed row)":
+                        return True
+                if isinstance(value, (dict, list, tuple)):
+                    nodes.append(value)
+        elif isinstance(node, (list, tuple)):
+            nodes.extend(node)
+    return False
+
+
+def _plpgsql_probe(stmt: Any) -> Any:
+    """Re-parse a plpgsql body whose LANGUAGE spelling broke parse_plpgsql.
+
+    Rebuilds the function as ``CREATE FUNCTION _plpgsql_probe(...)`` with a
+    lowercase ``LANGUAGE plpgsql`` option and runs ``pglast.parse_plpgsql``
+    on the wrapper; only the language spelling and the function name differ
+    from the original, so body datum resolution is faithful.  Two attempts:
+    first with the reconstructed IN-ish parameter list (so parameter
+    refnames resolve as datums exactly as in the real function), then — if
+    that fails to parse — a parameterless ``RETURNS void`` wrapper, which
+    still resolves DECLAREd variables and FROM-clause tables.
+
+    Inputs: ``stmt`` — the raw-parsed ``CreateFunctionStmt``.  Returns: the
+    ``pglast.parse_plpgsql`` result, or None when no attempt parses.
+    Side effects: none (pure re-parse).
+    """
+    body_parts: list[str] = []
+    for option in getattr(stmt, "options", []) or []:
+        if getattr(option, "defname", None) != "as":
+            continue
+        arg = getattr(option, "arg", None)
+        if isinstance(arg, (list, tuple)):
+            for item in arg:
+                sval = getattr(item, "sval", None)
+                if isinstance(sval, str):
+                    body_parts.append(sval)
+        else:
+            sval = getattr(arg, "sval", None)
+            if isinstance(sval, str):
+                body_parts.append(sval)
+    body = "\n".join(body_parts)
+    if not body.strip():
+        return None
+    params = _function_probe_params(stmt)
+    # Pick a dollar-quote tag that cannot collide with tags used in the body.
+    tag = "probe"
+    while f"${tag}$" in body:
+        tag += "_x"
+    wrappers: list[str] = []
+    if params:
+        wrappers.append(
+            f"CREATE FUNCTION _plpgsql_probe({params}) RETURNS record "
+            f"LANGUAGE plpgsql AS ${tag}${body}${tag}$;"
+        )
+    wrappers.append(
+        f"CREATE FUNCTION _plpgsql_probe() RETURNS void "
+        f"LANGUAGE plpgsql AS ${tag}${body}${tag}$;"
+    )
+    for wrapper in wrappers:
+        try:
+            return pglast.parse_plpgsql(wrapper)
+        except Exception:
+            continue
+    return None
+
+
+def _function_probe_params(stmt: Any) -> str:
+    """Rebuild the IN-ish parameter declaration list for _plpgsql_probe.
+
+    Renders each ``FunctionParameter`` back to ``[IN|INOUT|VARIADIC] name
+    type`` SQL text.  OUT/TABLE parameters are dropped: they are return
+    columns, not body inputs, and keeping them out avoids RETURNS-clause
+    conflicts.  Returns "" when the function has no usable parameters, or
+    None when a parameter type cannot be rendered (caller then falls back
+    to the parameterless probe).  Side effects: none.
+    """
+    mode_kw = {"i": "IN", "b": "INOUT", "v": "VARIADIC", "d": ""}
+    decls: list[str] = []
+    for param in getattr(stmt, "parameters", []) or []:
+        mode = getattr(param, "mode", None)
+        mode_str = str(getattr(mode, "value", mode) or "")
+        if mode_str in ("o", "t"):
+            continue  # OUT/TABLE: return columns, not body inputs
+        type_text = _render_type_name(getattr(param, "argType", None))
+        if type_text is None:
+            return None
+        parts: list[str] = []
+        kw = mode_kw.get(mode_str, "")
+        if kw:
+            parts.append(kw)
+        name = getattr(param, "name", None)
+        if name:
+            parts.append(name)
+        parts.append(type_text)
+        decls.append(" ".join(parts))
+    return ", ".join(decls)
+
+
+def _render_type_name(type_node: Any) -> str | None:
+    """Render a pglast TypeName back to SQL text (best-effort).
+
+    Joins the (possibly schema-qualified) name parts and appends one
+    ``[]`` per array bound.  Returns None when the node carries no name
+    parts (caller treats that as unrenderable).  Side effects: none.
+    """
+    if type_node is None:
+        return None
+    names = [getattr(p, "sval", None) for p in getattr(type_node, "names", []) or []]
+    names = [n for n in names if n]
+    if not names:
+        return None
+    rendered = ".".join(names)
+    for _ in getattr(type_node, "arrayBounds", []) or []:
+        rendered += "[]"
+    return rendered
 
 
 def _plpgsql_datum_names(plpgsql: Any) -> set[str]:
@@ -1132,7 +1314,9 @@ def analyze_statement(sql: str) -> dict[str, Any]:
         # creates a hard edge.
         result["func_language"] = normalized_language
         if normalized_language == "plpgsql":
-            result["refs"].update(_extract_plpgsql_refs(sql))
+            # stmt is passed for the non-lowercase-LANGUAGE fallback probe
+            # (nova-mind#864 QA Step 6, Defect 1).
+            result["refs"].update(_extract_plpgsql_refs(sql, stmt))
         else:
             # SQL-language body parsed from the DefElem 'as' string.
             result["refs"].update(_extract_sql_function_refs(stmt, params))

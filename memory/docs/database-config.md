@@ -222,7 +222,7 @@ hooks & scripts
 
 ## Superuser Credentials for First-Run Bootstrap (`PG_SUPERUSER`, `#756` / `#838`)
 
-As of `nova-mind#756`, `agent-install.sh` **never runs schema management as a PostgreSQL superuser**: pre-migrations, `renames.json`, peer-shadowed detection, `pgschema plan/apply`, `strip_destructive.py`, `plan_check_superuser.py` (`#743`/`#838`), and post-apply grant reconciliation all execute strictly as `DB_USER`. `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on a first-time install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to run `CREATE ROLE`, `CREATE DATABASE`, and `CREATE EXTENSION IF NOT EXISTS "vector"`). These credentials are resolved **session-only** by `lib/pg-env.sh`'s `load_pg_superuser_env()` and are **not** written to `~/.openclaw/postgres.json`:
+As of `nova-mind#756`, `agent-install.sh` **never runs schema management as a PostgreSQL superuser**: pre-migrations, `renames.json`, peer-shadowed detection, `pgschema plan/apply`, `plan_reorder.py` (`#597`/`#864`), `strip_destructive.py`, `plan_check_superuser.py` (`#743`/`#838`), and post-apply grant reconciliation all execute strictly as `DB_USER`. `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on a first-time install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to run `CREATE ROLE`, `CREATE DATABASE`, and `CREATE EXTENSION IF NOT EXISTS "vector"`). These credentials are resolved **session-only** by `lib/pg-env.sh`'s `load_pg_superuser_env()` and are **not** written to `~/.openclaw/postgres.json`:
 
 | Variable | Resolution | Default |
 |----------|------------|---------|

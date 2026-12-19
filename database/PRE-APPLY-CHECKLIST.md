@@ -3,7 +3,7 @@
 Created from SE #866 canary rollout (2026-09-21, newhart gateway).
 These are **pre-existing data state issues**, not schema bugs. Each gateway may hit a different subset depending on its data history. **Check before blind-applying.**
 
-Status reviewed 2026-12-18 against SE #1509 (`nova-mind#430` / `#860`) and SE #1657 (`nova-mind#838`) (items 1–2 and 8 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
+Status reviewed 2026-12-19 against SE #1509 (`nova-mind#430` / `#860`), SE #1657 (`nova-mind#838`), and SE #1661 (`nova-mind#864` / `#862`) (items 1–2 and 8–9 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
 
 ---
 
@@ -125,9 +125,19 @@ REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
 
 ---
 
+## 9. SQL/PLpgSQL Function Dependencies, `RETURNS TABLE` Signatures, Multi-Overload Ordering & PL/pgSQL Soft Cycle-Breaking (`#864`, SE #1661)
+
+**FIXED IN INSTALLER.** Earlier partial-state peer upgrades (such as the SE #1657 Stage 3 `graybeard_memory` rollout) could fail during `pgschema apply` when `pgschema plan` emitted SQL/PLpgSQL callers alphabetically ahead of their callees (e.g. `build_skills_xml(text)` ahead of `get_agent_skills(text)` in a `FROM` `RangeFunction`, or `get_next_coder_issue()` ahead of `should_skip_issue(text[])` inside `WHERE NOT ...`), mismatched `RETURNS TABLE(...)` signatures against `COMMENT`/`GRANT`/`DROP`, dropped edges on overloaded functions, or hit mutually-recursive `LANGUAGE plpgsql` functions:
+
+- **Full SQL & `PLpgSQL` dependency extraction (`database/plan_reorder.py`):** Generic `pglast.ast.Node` traversal with query-scope isolation extracts table, column, type, and function dependencies across `RangeFunction` / `CROSS JOIN LATERAL`, `WITH` / `WITH RECURSIVE` CTEs (on `SELECT` and DML), `UNION` / `INTERSECT` / `EXCEPT` set operations, `SubLink` / `RangeSubselect` subqueries, and every `PLpgSQL_expr` mode (`execsql`, `PERFORM`, `RETURN QUERY`, `FOR-in`, `RETURN`/`IF`/`EXIT WHEN`, and `:=` assignments, including a fallback probe for uppercase/quoted `LANGUAGE "PLPGSQL"`).
+- **Input-only `RETURNS TABLE` / `OUT` signatures & multi-overload fan-out:** `_function_identity_from_create` excludes `OUT` and `RETURNS TABLE` columns so `CREATE FUNCTION` matches `ObjectWithArgs` in `COMMENT`/`GRANT`/`ALTER OWNER`/`DROP`, while bare `function:<name>` call sites fan out across all plan overloads.
+- **Tarjan SCC soft cycle-breaking:** Mutually-recursive `LANGUAGE plpgsql` function cycles (and mixed cycles whose `plpgsql -> function` soft edges break the loop) are ordered deterministically without manual intervention, whereas genuine hard cycles (`LANGUAGE sql` mutual recursion, circular views, or circular FKs) still abort cleanly with `CycleError` (exit `4`).
+
+---
+
 ## Apply Sequence
 
-1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`)
+1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` (`#597`/`#864`) → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`)
 2. Work through items 3–5 above as needed (check each, don't blind-apply)
 3. Run `pgschema plan` → `pgschema apply` with `--auto-approve`
 4. If any group fails, fix the data issue, regenerate the plan (fingerprint changes), re-apply

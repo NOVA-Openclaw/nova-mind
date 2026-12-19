@@ -262,13 +262,37 @@ def test_tc41_regression_597_staging_retest2_view_after_add_column():
 
 
 def test_tc42_validate_invariants_catches_stranded_view():
-    """TC-42: invariant validator flags the staging retest 2 defective plan."""
-    plan = load_plan(
-        Path("/home/nova/.openclaw/workspace/se-runs/se709/staging-fail2")
-        / "pgschema-debug-plan-r2-reordered.json"
-    )
+    """TC-42: invariant validator flags the staging retest 2 defective plan.
+
+    Fixture-source disclosure (lesson 788, nova-mind#862 / TC-864-050): this
+    test previously loaded the SE-709 staging-fail2 reordered plan from an
+    external host path
+    (``/home/nova/.openclaw/workspace/se-runs/se709/...``) that no longer
+    exists.  It is now fully self-contained: the checked-in input fixture
+    ``fixtures/plan_reorder/pgschema-debug-plan-r2.json`` is reordered with
+    the (fixed) reorderer, then the ``CREATE OR REPLACE VIEW v_fact_grades``
+    step is relocated from its post-reorder group back to the end of group 0
+    — reproducing the exact SE-709 staging-fail2 stranded-view defective
+    plan (view in group 0, ahead of ``ALTER TABLE entity_facts ADD COLUMN
+    assertion_intent`` in a later group) with zero external host paths, so
+    the suite is portable across every machine.
+    """
+    plan = load_plan(FIXTURES / "pgschema-debug-plan-r2.json")
+    out = reorder_plan(plan)
+    # Locate the view step in the reordered output and strand it at the end
+    # of group 0, reproducing the defective SE-709 plan shape.
+    view_step = None
+    for group in out["groups"]:
+        for sidx, step in enumerate(group["steps"]):
+            if step["sql"].startswith("CREATE OR REPLACE VIEW v_fact_grades"):
+                view_step = group["steps"].pop(sidx)
+                break
+        if view_step is not None:
+            break
+    assert view_step is not None, "v_fact_grades step not found in reordered plan"
+    out["groups"][0]["steps"].append(view_step)
     with pytest.raises(PlanReorderError) as exc_info:
-        validate_plan_invariants(plan)
+        validate_plan_invariants(out)
     assert "Invariant violation" in exc_info.value.message
     # The violation must involve v_fact_grades referencing a column.
     sqls = {s["sql"] for s in exc_info.value.statements}

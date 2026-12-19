@@ -15,10 +15,25 @@ Design constraints (nova-mind#597 batch):
   when a valid total order exists.
 * DROP-type operations use reverse dependency direction: dependents must be
   dropped before the objects they depend on.
-* CREATE FUNCTION bodies are inspected recursively: ``parse_sql`` outer →
   ``parse_plpgsql`` body → ``parse_sql`` on each ``PLpgSQL_stmt_return`` or
   ``PLpgSQL_stmt_execsql`` ``.query`` string.  ``PLpgSQL_stmt_dynexecute``
   holds a function-call expression, not SQL, and is intentionally skipped.
+* CREATE FUNCTION bodies are inspected recursively: ``parse_sql`` outer →
+  ``parse_plpgsql`` body → ``parse_sql`` on every embedded ``PLpgSQL_expr``
+  (execsql, PERFORM, RETURN QUERY, FOR-in, IF/EXIT conditions, assignment
+  RHS), honoring each fragment's ``parseMode``.  ``PLpgSQL_stmt_dynexecute``
+  holds a function-call expression, not SQL, and is intentionally skipped.
+* Function identity follows PostgreSQL input-argument semantics: ``OUT``
+  parameters and ``RETURNS TABLE`` columns are excluded from the signature
+  (nova-mind#864), so ``RETURNS TABLE(...)`` functions match the
+  ``ObjectWithArgs`` identity used by COMMENT/GRANT/ALTER OWNER/DROP.
+* Bare ``function:<name>`` call sites fan out to every overload defined in
+  the plan; a plan-wide single-signature assumption is never made.
+* Edges backed solely by a ``LANGUAGE plpgsql`` body calling
+  ``function:<name>`` are *soft* (plpgsql bodies are late-bound): a cycle
+  made only of such edges is broken deterministically inside its strongly
+  connected component, while ``LANGUAGE sql`` / view / FK / type cycles
+  remain hard failures.
 * Schema-qualified references to ``pg_catalog`` / ``information_schema`` and
   references to objects not mentioned anywhere in the plan are treated as
   externally satisfied; they do not generate dependency edges.
@@ -46,7 +61,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import pglast
-from pglast.enums import ObjectType
+from pglast.ast import Node as _PGNode
+from pglast.enums import FunctionParameterMode, ObjectType
 
 SUPPORTED_PLAN_VERSIONS = {"1.0.0"}
 
@@ -67,6 +83,49 @@ OBJECT_KIND_MAP: dict[int, str] = {
     ObjectType.OBJECT_TRIGGER: "trigger",
     ObjectType.OBJECT_COLUMN: "column",
 }
+
+# Built-in and common-extension column type names that must NOT become
+# ``type:`` refs when they appear in a ``ColumnDef`` (nova-mind#864).
+#
+# WHY a list at all: in the raw parse tree most built-ins are *unqualified*
+# (``text``, ``serial``, ``vector``) and only some are catalog-qualified
+# (``pg_catalog.int4``), so ``_type_name`` cannot filter them by itself.  A
+# generic AST traversal reaches ``ColumnDef.typeName``, and without this
+# filter every plain column would pollute refs (breaking TC-04/TC-59).
+# Custom enum/domain column types still emit ``type:<name>`` so their
+# ``CREATE TYPE`` orders ahead of the table.  An unknown name is a
+# false-but-harmless ref: it only creates an edge if the plan itself defines
+# an object with that name, which no plan does for built-ins.
+_BUILTIN_COLUMN_TYPE_NAMES: frozenset[str] = frozenset({
+    # integers / floats / numeric
+    "int", "int2", "int4", "int8", "integer", "smallint", "bigint",
+    "real", "float4", "float8", "double precision", "numeric", "decimal",
+    "money",
+    # booleans / characters / text
+    "bool", "boolean", "char", "character", "varchar", "text", "name",
+    "bytea", "bit", "varbit",
+    # date/time
+    "date", "time", "timetz", "timestamp", "timestamptz", "interval",
+    # pseudo / polymorphic
+    "void", "record", "anyarray", "anyelement", "anyenum", "anynonarray",
+    "anyrange", "anymultirange", "trigger", "internal", "language_handler",
+    "fdw_handler", "table_am_handler", "index_am_handler", "tsm_handler",
+    "event_trigger", "pg_lsn", "pg_snapshot",
+    # OIDs / registry / system
+    "oid", "xid", "xid8", "cid", "tid", "int2vector", "oidvector",
+    "aclitem", "regclass", "regtype", "regproc", "regprocedure", "regoper",
+    "regoperator", "regnamespace", "regconfig", "regdictionary", "regrole",
+    # full-text / xml / json
+    "tsvector", "tsquery", "xml", "json", "jsonb", "jsonpath",
+    # network / geometric / uuid
+    "inet", "cidr", "macaddr", "macaddr8", "point", "line", "lseg", "box",
+    "path", "polygon", "circle", "uuid",
+    # serial pseudotypes (raw parse keeps these unqualified, unlike int4)
+    "serial", "serial2", "serial4", "serial8", "smallserial", "bigserial",
+    # common extension types (pgvector, PostGIS)
+    "vector", "halfvec", "sparsevec", "geometry", "geography",
+    "refcursor",
+})
 
 
 # ---------------------------------------------------------------------------
@@ -165,12 +224,32 @@ def _function_identity(name: str, arg_types: list[str]) -> str:
 
 
 def _function_identity_from_create(stmt: Any) -> str | None:
-    """Build a function identity from a CreateFunctionStmt."""
+    """Build a function identity from a CreateFunctionStmt.
+
+    Only *input* arguments participate in a PostgreSQL function identity.
+    ``OUT`` parameters and ``RETURNS TABLE`` columns — both carried as
+    ``FunctionParameter`` rows with FUNC_PARAM_OUT ('o') / FUNC_PARAM_TABLE
+    ('t') modes — do not distinguish overloads, so including them produced
+    15-arg identities that never matched the 1-arg ``ObjectWithArgs``
+    identity in COMMENT ON FUNCTION / GRANT / ALTER OWNER / DROP
+    (nova-mind#864).  Plain ('d' DEFAULT), IN ('i'), INOUT ('b') and
+    VARIADIC ('v') parameters are the callable signature and are kept.
+
+    Returns ``function:<name>(<sig>)`` / ``function:<name>()``, or None when
+    no function name can be extracted.  Side effects: none.
+    """
     name = _function_name(getattr(stmt, "funcname", []))
     if not name:
         return None
     arg_types: list[str] = []
     for param in getattr(stmt, "parameters", []) or []:
+        mode = getattr(param, "mode", None)
+        # WHY: 'o' (OUT) and 't' (RETURNS TABLE column) parameters are not
+        # part of the input-argument identity PostgreSQL uses to resolve
+        # COMMENT/GRANT/DROP ObjectWithArgs references.
+        if mode in (FunctionParameterMode.FUNC_PARAM_OUT,
+                    FunctionParameterMode.FUNC_PARAM_TABLE):
+            continue
         arg_type = getattr(param, "argType", None)
         if arg_type is None:
             continue
@@ -230,38 +309,87 @@ def _object_name_from_strings(parts: Iterable[Any], kind: str | None = None) -> 
 class _ReferenceExtractor:
     """Walk pglast AST nodes and collect referenced objects.
 
-    Maintains a context of table aliases so that unqualified columns can be
-    resolved to ``table.column`` when the table set is unambiguous.  The
-    visitor uses stack discipline so nested subqueries do not leak context.
+    Maintains query-scope context so unqualified columns resolve to
+    ``table.column`` only when exactly one real table is in scope.  Scope
+    rules (nova-mind#864):
+
+    * Every non-set-operation ``SelectStmt`` starts with an empty
+      ``table_stack`` (outer scope restored on exit), so nested/correlated
+      ``SubLink`` subqueries resolve unqualified columns against their own
+      FROM clause rather than outer tables; outer aliases stay visible for
+      qualified correlated references.
+    * Non-table range sources — CTE ``RangeVar``s, ``RangeFunction``
+      (lateral/table functions) and ``RangeSubselect`` — push a ``None``
+      sentinel onto ``table_stack`` and register their aliases as non-table
+      aliases, so ``<alias>.col`` never fabricates ``table:<alias>`` or
+      ``column:<alias>.*`` refs.
+    * ``WITH``/``WITH RECURSIVE`` CTE names are registered *before* any CTE
+      body or main query is visited (on SelectStmt and on DML statements),
+      so recursive self-references and multi-CTE chains never emit fake
+      ``table:<cte>`` refs.
     """
 
     def __init__(self) -> None:
         self.refs: set[str] = set()
         self.table_aliases: dict[str, str] = {}
-        self.table_stack: list[str] = []
+        self.table_stack: list[str | None] = []
+        # Qualifiers that never resolve to plan objects: aliases of CTEs,
+        # lateral function results, subselects, and PL/pgSQL datums.
+        self.non_table_aliases: set[str] = set()
+        # CTE names currently in scope (WITH / WITH RECURSIVE).
+        self.cte_names: set[str] = set()
+
+    def _alias_name_of(self, node) -> str | None:
+        """Return the aliasname of an Alias-bearing node, or None.
+
+        Handles both plain-str aliasname (current pglast) and String-node
+        wrapping (older versions).  Side effects: none.
+        """
+        alias = getattr(node, "alias", None)
+        if alias is None:
+            return None
+        alias_name = getattr(alias, "aliasname", None)
+        if alias_name is not None and hasattr(alias_name, "sval"):
+            alias_name = alias_name.sval
+        return alias_name or None
 
     def _resolve_column(self, column: str, *, explicit_table: str | None = None) -> None:
         # Wildcards do not name a specific column; rely on table-level deps.
         if column == "*":
             if explicit_table is not None:
-                self.refs.add(_obj("table", explicit_table))
+                self._add_table_ref(explicit_table)
             return
         if explicit_table is not None:
-            # Resolve aliases to the underlying table so that ``ef.col`` where
-            # ``ef`` aliases ``entity_facts`` records ``column:entity_facts.col``.
+            if explicit_table in self.non_table_aliases or explicit_table in self.cte_names:
+                # Qualifier names a CTE or non-table source: suppressed.
+                return
             table = self.table_aliases.get(explicit_table, explicit_table)
             self.refs.add(_obj("table", table))
             self.refs.add(_obj("column", f"{table}.{column}"))
             return
-        if len(self.table_stack) == 1:
+        # WHY the None check: a non-table range source (CTE, lateral
+        # function, subselect) pushes None; a lone None must not resolve
+        # unqualified columns to a fabricated table.
+        if len(self.table_stack) == 1 and self.table_stack[0] is not None:
             table = self.table_stack[0]
             self.refs.add(_obj("table", table))
             self.refs.add(_obj("column", f"{table}.{column}"))
             return
-        # Ambiguous unqualified column reference (0 or >1 tables in scope).
+        # Ambiguous unqualified column reference (0 or >1 range sources).
         # Do NOT emit speculative column: edges: a missing edge is preferable
         # to a wrong edge.  Table-level dependencies are already recorded by
         # the range vars in the FROM clause.
+
+    def _add_table_ref(self, qualifier: str) -> None:
+        """Record a table-level ref for a (possibly aliased) qualifier.
+
+        Suppresses CTE names and non-table aliases so ``<cte>.*`` /
+        ``<alias>.*`` never fabricate refs.  Side effects: mutates refs.
+        """
+        if qualifier in self.non_table_aliases or qualifier in self.cte_names:
+            return
+        table = self.table_aliases.get(qualifier, qualifier)
+        self.refs.add(_obj("table", table))
 
     def _range_var_name(self, node) -> str | None:
         """Return the normalized table/view name, or None for catalog refs."""
@@ -275,18 +403,44 @@ class _ReferenceExtractor:
 
     def _visit_range_var(self, node) -> None:
         name = self._range_var_name(node)
+        if name is not None and name in self.cte_names:
+            # CTE reference: defined inline by the same statement, so it is
+            # not a plan object.  Its alias is a non-table alias.
+            alias_name = self._alias_name_of(node)
+            if alias_name:
+                self.non_table_aliases.add(alias_name)
+                # A non-table binding cleanly shadows any outer real-table
+                # alias of the same name (nova-mind#864 QA Defect 2).
+                self.table_aliases.pop(alias_name, None)
+            self.table_stack.append(None)
+            return
         if name:
             self.refs.add(_obj("table", name))
-            alias = getattr(node, "alias", None)
-            if alias:
-                # In current pglast versions aliasname is a plain str; older
-                # versions may wrap it in a String node.  Accept both.
-                alias_name = getattr(alias, "aliasname", None)
-                if alias_name is not None and hasattr(alias_name, "sval"):
-                    alias_name = alias_name.sval
-                if alias_name:
-                    self.table_aliases[alias_name] = name
+            alias_name = self._alias_name_of(node)
+            if alias_name:
+                # Resolve aliases to the underlying table so that ``ef.col``
+                # where ``ef`` aliases ``entity_facts`` records
+                # ``column:entity_facts.col``.
+                self.table_aliases[alias_name] = name
+                # A real table rebinds the alias: it must stop being a
+                # non-table qualifier in this scope, or a PL/pgSQL datum /
+                # outer lateral alias of the same name would shadow the
+                # table and silently drop its column refs
+                # (nova-mind#864 QA Step 6, Defect 2).
+                self.non_table_aliases.discard(alias_name)
+            else:
+                # Unaliased real table: an identically named outer non-table
+                # alias no longer applies, and a stale same-name table
+                # alias (e.g. FROM other_tbl skills) must not misresolve
+                # the bare qualifier to the wrong table.
+                self.non_table_aliases.discard(name)
+                self.table_aliases.pop(name, None)
             self.table_stack.append(name)
+            return
+        # External/catalog reference (pg_catalog.*, information_schema.*):
+        # emit nothing, but push the None sentinel so unqualified columns in
+        # this scope cannot resolve to a nonexistent single real table.
+        self.table_stack.append(None)
 
     def _visit_column_ref(self, node) -> None:
         fields = list(getattr(node, "fields", []))
@@ -295,6 +449,9 @@ class _ReferenceExtractor:
         if len(names) >= 2:
             table_or_alias = names[-2]
             column = names[-1]
+            if table_or_alias in self.non_table_aliases or table_or_alias in self.cte_names:
+                # Qualifier names a CTE or non-table source: suppressed.
+                return
             table = self.table_aliases.get(table_or_alias, table_or_alias)
             self._resolve_column(column, explicit_table=table)
         elif len(names) == 1:
@@ -322,22 +479,176 @@ class _ReferenceExtractor:
         if tname:
             self.refs.add(_obj("type", tname))
 
+    def _visit_with_clause(self, node) -> None:
+        """Visit a WithClause: register every CTE name BEFORE any CTE body.
+
+        WHY two passes: a WITH RECURSIVE body references its own CTE name
+        (``tag_tree``), and later CTEs reference earlier ones (roll_d100's
+        pop -> counts -> admit -> eligible -> target).  Registering all names
+        first guarantees every CTE-body RangeVar is recognized as a CTE and
+        suppressed instead of fabricating ``table:<cte>`` refs.  Side
+        effects: mutates cte_names and refs via the visited bodies.
+        """
+        ctes = list(getattr(node, "ctes", []) or [])
+        for cte in ctes:
+            ctename = getattr(cte, "ctename", None)
+            if ctename:
+                self.cte_names.add(ctename)
+        for cte in ctes:
+            self.visit(getattr(cte, "ctequery", None))
+            # SEARCH/CYCLE clauses (PG14+) carry column expressions.
+            self.visit(getattr(cte, "search_clause", None))
+            self.visit(getattr(cte, "cycle_clause", None))
+
+    def _visit_range_function(self, node) -> None:
+        """Visit a RangeFunction (FROM fn(...) [WITH ORDINALITY] [alias]).
+
+        The function expressions are real dependency edges; the alias and
+        the inline column-definition list are not plan objects.  A None
+        sentinel is pushed so unqualified columns sharing the scope cannot
+        resolve to a nonexistent single table (nova-mind#864 TC-864-002).
+        """
+        alias_name = self._alias_name_of(node)
+        if alias_name:
+            self.non_table_aliases.add(alias_name)
+            # A non-table binding cleanly shadows any outer real-table
+            # alias of the same name (nova-mind#864 QA Defect 2).
+            self.table_aliases.pop(alias_name, None)
+        for entry in getattr(node, "functions", []) or []:
+            # Each entry is a (FuncCall/expr, coldeflist) pair; coldeflist
+            # ColumnDefs carry only result-column types, which the ColumnDef
+            # handler filters from refs anyway.
+            if isinstance(entry, (list, tuple)):
+                for item in entry:
+                    self.visit(item)
+            else:
+                self.visit(entry)
+        self.table_stack.append(None)
+
+    def _visit_range_subselect(self, node) -> None:
+        """Visit a RangeSubselect (FROM (SELECT ...) [alias]).
+
+        The subquery is its own scope (SelectStmt handling resets the table
+        stack); the alias is registered as a non-table alias and a None
+        sentinel keeps outer unqualified-column resolution honest.
+        """
+        alias_name = self._alias_name_of(node)
+        if alias_name:
+            self.non_table_aliases.add(alias_name)
+            # A non-table binding cleanly shadows any outer real-table
+            # alias of the same name (nova-mind#864 QA Defect 2).
+            self.table_aliases.pop(alias_name, None)
+        self.visit(getattr(node, "subquery", None))
+        self.table_stack.append(None)
+
+    def _visit_dml(self, node) -> None:
+        """Visit InsertStmt/UpdateStmt/DeleteStmt/MergeStmt.
+
+        WHY withClause goes first: pglast slot order puts ``selectStmt``
+        (which may contain ``FROM <cte>``) ahead of ``withClause``, so a
+        generic attribute walk would visit the CTE usage before the CTE
+        name is registered.  Registering first keeps ``WITH src AS (...)
+        UPDATE ... FROM src`` free of fake ``table:src`` refs
+        (nova-mind#864 TC-864-005d).
+        """
+        with_clause = getattr(node, "withClause", None)
+        if with_clause is not None:
+            self._visit_with_clause(with_clause)
+        for attr in node:
+            if attr == "withClause":
+                continue  # already handled above
+            self.visit(getattr(node, attr))
+
+    def _visit_column_def(self, node) -> None:
+        """Visit a ColumnDef, emitting a type ref only for non-builtin types.
+
+        WHY the special case: raw-parse names for most built-in/extension
+        column types are unqualified (``text``, ``serial``, ``vector``) while
+        others are catalog-qualified (``pg_catalog.int4``); ``_type_name``
+        filters only the latter.  A generic traversal reaches
+        ``ColumnDef.typeName``, so without this filter every plain column
+        would pollute refs with ``type:text`` / ``type:serial`` /
+        ``type:vector`` (breaking TC-04 / TC-59).  Custom enum/domain column
+        types still emit ``type:<name>`` so their ``CREATE TYPE`` orders
+        ahead of the table (nova-mind#864 TC-864-007c).
+        """
+        type_name_node = getattr(node, "typeName", None)
+        if type_name_node is not None:
+            tname = _type_name(getattr(type_name_node, "names", []))
+            if tname and tname not in _BUILTIN_COLUMN_TYPE_NAMES:
+                self.refs.add(_obj("type", tname))
+        for attr in node:
+            if attr == "typeName":
+                continue  # handled above; do not double-visit
+            self.visit(getattr(node, attr))
+
     def _visit_select(self, node) -> None:
-        """Visit SELECT with fromClause before targetList to establish context."""
+        """Visit a SelectStmt with correct scope handling.
+
+        For a simple (non-set-operation) SELECT the table stack is reset to
+        empty and the FROM clause is visited before everything else, so
+        unqualified columns resolve only against this query's own tables
+        (outer scope restored on exit; correlated subqueries still see
+        outer aliases for qualified references).  Set operations visit both
+        branches; each branch is itself a SelectStmt with fresh scope.
+        """
         saved_stack = list(self.table_stack)
         saved_aliases = dict(self.table_aliases)
-        for from_item in getattr(node, "fromClause", []) or []:
-            self.visit(from_item)
-        for attr in ("targetList", "whereClause", "groupClause", "havingClause",
-                     "sortClause", "limitCount", "limitOffset"):
-            self._visit_children(getattr(node, attr, None))
-        self.table_stack = saved_stack
-        self.table_aliases = saved_aliases
+        saved_non_table_aliases = set(self.non_table_aliases)
+        saved_cte_names = set(self.cte_names)
+        try:
+            with_clause = getattr(node, "withClause", None)
+            if with_clause is not None:
+                self._visit_with_clause(with_clause)
+
+            op = getattr(node, "op", None)
+            is_setop = op is not None and int(op) != 0  # SETOP_NONE == 0
+            if is_setop:
+                # UNION/INTERSECT/EXCEPT: dependencies live in the branches;
+                # the set-op node itself normally carries only sort/limit.
+                self.visit(getattr(node, "larg", None))
+                self.visit(getattr(node, "rarg", None))
+                for attr in ("targetList", "whereClause", "groupClause",
+                             "havingClause", "sortClause", "limitCount",
+                             "limitOffset"):
+                    self._visit_children(getattr(node, attr, None))
+            else:
+                self.table_stack = []
+                for from_item in getattr(node, "fromClause", []) or []:
+                    self.visit(from_item)
+                for attr in ("distinctClause", "targetList", "whereClause",
+                             "groupClause", "havingClause", "windowClause",
+                             "valuesLists", "sortClause", "limitCount",
+                             "limitOffset"):
+                    self._visit_children(getattr(node, attr, None))
+                # WHY lockingClause is isolated: `FOR UPDATE OF t` re-visits
+                # the table's RangeVar; pushing it onto the scope stack a
+                # second time would make unqualified columns look ambiguous.
+                saved_lock_stack = list(self.table_stack)
+                self.table_stack = []
+                self._visit_children(getattr(node, "lockingClause", None))
+                self.table_stack = saved_lock_stack
+                # intoClause is deliberately NOT visited: SELECT ... INTO
+                # targets are not dependencies of the select, and in plpgsql
+                # fragments the target is a local variable (the parser strips
+                # INTO from the re-parsed query text anyway).
+        finally:
+            self.table_stack = saved_stack
+            self.table_aliases = saved_aliases
+            self.non_table_aliases = saved_non_table_aliases
+            self.cte_names = saved_cte_names
 
     def visit(self, node) -> None:
-        if node is None:
+        """Dispatch on AST node class name; scalars/lists are ignored."""
+        if node is None or isinstance(node, (str, int, float, bool)):
             return
-        if isinstance(node, (str, int, float, bool)):
+        if isinstance(node, (list, tuple)):
+            for c in node:
+                self.visit(c)
+            return
+        if not isinstance(node, _PGNode):
+            # pglast enum members (str/int subclasses) and other non-AST
+            # values carry no traversable children.
             return
 
         name = node.__class__.__name__
@@ -368,57 +679,348 @@ class _ReferenceExtractor:
             self._visit_select(node)
             return
 
+        if name == "WithClause":
+            self._visit_with_clause(node)
+            return
+
+        if name == "RangeFunction":
+            self._visit_range_function(node)
+            return
+
+        if name == "RangeSubselect":
+            self._visit_range_subselect(node)
+            return
+
+        if name in ("InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt"):
+            self._visit_dml(node)
+            return
+
+        if name == "ColumnDef":
+            self._visit_column_def(node)
+            return
+
         self._visit_children(node)
 
     def _visit_children(self, node) -> None:
+        """Generic traversal over every attribute of a pglast AST node.
+
+        Replaces the former hardcoded attribute tuple (nova-mind#864): any
+        ``pglast.ast.Node`` yields its set attribute names under iteration,
+        so expression nodes previously missed (RangeFunction.functions,
+        RangeSubselect.subquery, SubLink.subselect, CaseExpr/CaseWhen,
+        CoalesceExpr, BoolExpr, NullTest, windowClause, ...) are all covered.
+        Scalar leaves (strings, ints, enums) terminate recursion.
+        """
         if node is None:
             return
         if isinstance(node, (list, tuple)):
             for c in node:
                 self.visit(c)
             return
-        for attr in ("query", "stmt", "targetList", "fromClause", "whereClause",
-                     "args", "arg", "raw_expr", "def_", "constraints", "tableElts",
-                     "indexParams", "pktable", "fk_attrs", "pk_attrs", "body",
-                     "expr", "val", "left", "right", "lexpr", "rexpr",
-                     "larg", "rarg", "quals"):
-            child = getattr(node, attr, None)
-            if child is None:
-                continue
-            if isinstance(child, (list, tuple)):
-                for c in child:
-                    self.visit(c)
-            else:
-                self.visit(child)
-
+        if not isinstance(node, _PGNode):
+            return
+        for attr in node:
+            self.visit(getattr(node, attr))
 
 # ---------------------------------------------------------------------------
 # Statement-level analysis
 # ---------------------------------------------------------------------------
 
 
-def _extract_sql_refs(sql: str) -> set[str]:
-    """Extract references from a SQL-language string."""
+def _extract_sql_refs(
+    sql: str,
+    *,
+    non_table_aliases: Iterable[str] = (),
+) -> set[str]:
+    """Extract references from a SQL-language string.
+
+    ``non_table_aliases`` names qualifiers that must never resolve to plan
+    objects — PL/pgSQL datums (NEW/OLD/FOUND/parameters/DECLAREd variables)
+    or CTE / non-table aliases established by the caller.  Qualified
+    references through them are suppressed so ``NEW.col`` / ``rec.id``
+    never fabricate ``table:`` refs.
+    """
     extractor = _ReferenceExtractor()
+    extractor.non_table_aliases.update(non_table_aliases)
     for raw_stmt in pglast.parse_sql(sql):
         extractor.visit(raw_stmt.stmt)
     return extractor.refs
 
 
-def _extract_plpgsql_refs(sql: str) -> set[str]:
+def _extract_plpgsql_refs(sql: str, stmt: Any = None) -> set[str]:
     """Extract references from a plpgsql CREATE FUNCTION statement.
 
-    Best-effort: re-parse static query strings inside return/execsql nodes.
-    Dynamic EXECUTE expressions are skipped.  Failures in inner re-parsing are
-    swallowed; the function is ordered using whatever static refs we can find.
+    ``stmt`` is the raw-parsed ``CreateFunctionStmt`` for ``sql``; it is
+    only needed for the non-lowercase-LANGUAGE fallback below.
+
+    Re-parses every static ``PLpgSQL_expr`` embedded in the body:
+
+    * ``parseMode == 0`` — raw SQL text (``PLpgSQL_stmt_execsql``,
+      ``PLpgSQL_stmt_perform`` [the parser rewrites PERFORM to ``SELECT
+      ...``], ``PLpgSQL_stmt_return_query``, ``PLpgSQL_stmt_fors``);
+    * ``parseMode == 2`` — an expression re-parsed as ``SELECT <expr>``
+      (``RETURN expr``, ``IF cond``, ``EXIT WHEN cond``);
+    * ``parseMode in (3, 4)`` — an assignment whose text still carries the
+      ``<target> :=`` prefix; only the RHS is kept and re-parsed as
+      ``SELECT <rhs>``.
+
+    ``PLpgSQL_stmt_dynexecute`` subtrees are skipped entirely: dynamic SQL
+    is a function-call expression, not parseable SQL (nova-mind#597 TC-58).
+    PL/pgSQL datum refnames (parameters, NEW/OLD, FOUND, DECLAREd variables
+    and records) are collected first and suppressed as non-table aliases.
+
+    WHY the ``stmt`` fallback (nova-mind#864 QA Step 6, Defect 1): the C
+    ``pglast.parse_plpgsql`` compares the ``CreateFunctionStmt`` language
+    option case-sensitively against lowercase ``'plpgsql'`` and silently
+    yields a contentless tree (empty datums, zero ``PLpgSQL_expr`` nodes —
+    no error!) for ``LANGUAGE "PLPGSQL"`` / ``LANGUAGE PLPGSQL``.  When
+    the primary parse is unusable and ``stmt`` is available, the body is
+    re-parsed via ``_plpgsql_probe`` on a synthetic wrapper that differs
+    from the original only in the LANGUAGE spelling.
+
+    Failures in inner re-parsing are swallowed; the function is ordered
+    using whatever static refs can be extracted (best-effort by design).
     """
     refs: set[str] = set()
+    plpgsql: Any = None
     try:
         plpgsql = pglast.parse_plpgsql(sql)
     except Exception:
+        plpgsql = None
+    if not _plpgsql_tree_usable(plpgsql) and stmt is not None:
+        probed = _plpgsql_probe(stmt)
+        if _plpgsql_tree_usable(probed):
+            plpgsql = probed
+    if plpgsql is None:
         return refs
-    refs.update(_walk_plpgsql_statements(plpgsql))
+    datum_names = _plpgsql_datum_names(plpgsql)
+    for query, mode in _iter_plpgsql_exprs(plpgsql):
+        refs.update(_plpgsql_expr_refs(query, mode, datum_names))
     return refs
+
+
+def _plpgsql_tree_usable(plpgsql: Any) -> bool:
+    """Return True when a parse_plpgsql result actually parsed a body.
+
+    WHY: a language-option mismatch (see ``_extract_plpgsql_refs``) makes
+    ``pglast.parse_plpgsql`` return a contentless tree instead of raising,
+    so success must be detected structurally.  A usable parse has at least
+    one datum (``PLpgSQL_var``/``PLpgSQL_rec``/``PLpgSQL_row`` with a real
+    refname) or one embedded ``PLpgSQL_expr`` node.  Inputs: the
+    parse_plpgsql return value (list of nested dicts).  Returns: bool.
+    Side effects: none.
+    """
+    if not isinstance(plpgsql, (list, tuple)):
+        return False
+    nodes: list[Any] = list(plpgsql)
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "PLpgSQL_expr":
+                    return True
+                if key in ("PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row") and isinstance(value, dict):
+                    refname = value.get("refname")
+                    # '(unnamed row)' is a synthetic parser datum, not a
+                    # referenceable identifier.
+                    if refname and refname != "(unnamed row)":
+                        return True
+                if isinstance(value, (dict, list, tuple)):
+                    nodes.append(value)
+        elif isinstance(node, (list, tuple)):
+            nodes.extend(node)
+    return False
+
+
+def _plpgsql_probe(stmt: Any) -> Any:
+    """Re-parse a plpgsql body whose LANGUAGE spelling broke parse_plpgsql.
+
+    Rebuilds the function as ``CREATE FUNCTION _plpgsql_probe(...)`` with a
+    lowercase ``LANGUAGE plpgsql`` option and runs ``pglast.parse_plpgsql``
+    on the wrapper; only the language spelling and the function name differ
+    from the original, so body datum resolution is faithful.  Two attempts:
+    first with the reconstructed IN-ish parameter list (so parameter
+    refnames resolve as datums exactly as in the real function), then — if
+    that fails to parse — a parameterless ``RETURNS void`` wrapper, which
+    still resolves DECLAREd variables and FROM-clause tables.
+
+    Inputs: ``stmt`` — the raw-parsed ``CreateFunctionStmt``.  Returns: the
+    ``pglast.parse_plpgsql`` result, or None when no attempt parses.
+    Side effects: none (pure re-parse).
+    """
+    body_parts: list[str] = []
+    for option in getattr(stmt, "options", []) or []:
+        if getattr(option, "defname", None) != "as":
+            continue
+        arg = getattr(option, "arg", None)
+        if isinstance(arg, (list, tuple)):
+            for item in arg:
+                sval = getattr(item, "sval", None)
+                if isinstance(sval, str):
+                    body_parts.append(sval)
+        else:
+            sval = getattr(arg, "sval", None)
+            if isinstance(sval, str):
+                body_parts.append(sval)
+    body = "\n".join(body_parts)
+    if not body.strip():
+        return None
+    params = _function_probe_params(stmt)
+    # Pick a dollar-quote tag that cannot collide with tags used in the body.
+    tag = "probe"
+    while f"${tag}$" in body:
+        tag += "_x"
+    wrappers: list[str] = []
+    if params:
+        wrappers.append(
+            f"CREATE FUNCTION _plpgsql_probe({params}) RETURNS record "
+            f"LANGUAGE plpgsql AS ${tag}${body}${tag}$;"
+        )
+    wrappers.append(
+        f"CREATE FUNCTION _plpgsql_probe() RETURNS void "
+        f"LANGUAGE plpgsql AS ${tag}${body}${tag}$;"
+    )
+    for wrapper in wrappers:
+        try:
+            return pglast.parse_plpgsql(wrapper)
+        except Exception:
+            continue
+    return None
+
+
+def _function_probe_params(stmt: Any) -> str:
+    """Rebuild the IN-ish parameter declaration list for _plpgsql_probe.
+
+    Renders each ``FunctionParameter`` back to ``[IN|INOUT|VARIADIC] name
+    type`` SQL text.  OUT/TABLE parameters are dropped: they are return
+    columns, not body inputs, and keeping them out avoids RETURNS-clause
+    conflicts.  Returns "" when the function has no usable parameters, or
+    None when a parameter type cannot be rendered (caller then falls back
+    to the parameterless probe).  Side effects: none.
+    """
+    mode_kw = {"i": "IN", "b": "INOUT", "v": "VARIADIC", "d": ""}
+    decls: list[str] = []
+    for param in getattr(stmt, "parameters", []) or []:
+        mode = getattr(param, "mode", None)
+        mode_str = str(getattr(mode, "value", mode) or "")
+        if mode_str in ("o", "t"):
+            continue  # OUT/TABLE: return columns, not body inputs
+        type_text = _render_type_name(getattr(param, "argType", None))
+        if type_text is None:
+            return None
+        parts: list[str] = []
+        kw = mode_kw.get(mode_str, "")
+        if kw:
+            parts.append(kw)
+        name = getattr(param, "name", None)
+        if name:
+            parts.append(name)
+        parts.append(type_text)
+        decls.append(" ".join(parts))
+    return ", ".join(decls)
+
+
+def _render_type_name(type_node: Any) -> str | None:
+    """Render a pglast TypeName back to SQL text (best-effort).
+
+    Joins the (possibly schema-qualified) name parts and appends one
+    ``[]`` per array bound.  Returns None when the node carries no name
+    parts (caller treats that as unrenderable).  Side effects: none.
+    """
+    if type_node is None:
+        return None
+    names = [getattr(p, "sval", None) for p in getattr(type_node, "names", []) or []]
+    names = [n for n in names if n]
+    if not names:
+        return None
+    rendered = ".".join(names)
+    for _ in getattr(type_node, "arrayBounds", []) or []:
+        rendered += "[]"
+    return rendered
+
+
+def _plpgsql_datum_names(plpgsql: Any) -> set[str]:
+    """Collect PL/pgSQL datum refnames from a parsed body tree.
+
+    The plpgsql parser resolves every variable reference to a datum, so the
+    refnames are exactly the identifiers a body may qualify columns with
+    (NEW, OLD, FOUND, parameters, DECLAREd variables/records).  Walks the
+    whole tree (datums are declared at the top level but referenced inline
+    in statement targets).  Returns lowercase names; side effects: none.
+    """
+    names: set[str] = set()
+    nodes: list[Any] = list(plpgsql) if isinstance(plpgsql, (list, tuple)) else [plpgsql]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("PLpgSQL_var", "PLpgSQL_rec", "PLpgSQL_row") and isinstance(value, dict):
+                    refname = value.get("refname")
+                    # '(unnamed row)' is a synthetic parser datum, not a
+                    # referenceable identifier.
+                    if refname and refname != "(unnamed row)":
+                        names.add(refname.lower())
+                if isinstance(value, (dict, list, tuple)):
+                    nodes.append(value)
+        elif isinstance(node, (list, tuple)):
+            nodes.extend(node)
+    return names
+
+
+def _iter_plpgsql_exprs(plpgsql: Any) -> Iterable[tuple[str, Any]]:
+    """Yield (query, parseMode) for every PLpgSQL_expr outside dynexecute.
+
+    Skips any subtree rooted at ``PLpgSQL_stmt_dynexecute``: its ``query``
+    holds a function-call expression (e.g. ``format(...)``), not SQL.
+    Side effects: none (generator).
+    """
+    nodes: list[Any] = list(plpgsql) if isinstance(plpgsql, (list, tuple)) else [plpgsql]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "PLpgSQL_stmt_dynexecute":
+                    # Function-call expression, not SQL; do NOT re-parse
+                    # (nova-mind#597 TC-58).
+                    continue
+                if key == "PLpgSQL_expr" and isinstance(value, dict):
+                    query = value.get("query")
+                    if isinstance(query, str) and query.strip():
+                        yield query, value.get("parseMode", 0)
+                    continue
+                if isinstance(value, (dict, list, tuple)):
+                    nodes.append(value)
+        elif isinstance(node, (list, tuple)):
+            nodes.extend(node)
+
+
+def _plpgsql_expr_refs(
+    query: str,
+    mode: Any,
+    datum_names: set[str],
+) -> set[str]:
+    """Re-parse one plpgsql expression fragment into object refs.
+
+    parseMode 0 is raw SQL; modes 2/3/4 are expressions re-parsed with a
+    ``SELECT `` prefix.  Mode 3/4 text is an assignment
+    (``'<target> := <rhs>'``), so only the RHS is kept.  Returns an empty
+    set when the fragment does not parse (best-effort static analysis).
+    """
+    try:
+        try:
+            mode_num = int(mode) if mode is not None else 0
+        except (TypeError, ValueError):
+            mode_num = 0
+        if mode_num == 0:
+            return _extract_sql_refs(query, non_table_aliases=datum_names)
+        if mode_num in (3, 4):
+            # WHY split on ':=': the assignment expr text is
+            # '<target> := <rhs>'; the target is a datum, not a dependency.
+            parts = query.split(":=", 1)
+            query = parts[1] if len(parts) == 2 else parts[0]
+        return _extract_sql_refs("SELECT " + query, non_table_aliases=datum_names)
+    except Exception:
+        return set()
 
 
 def _extract_sql_function_refs(create_stmt: Any, params: set[str]) -> set[str]:
@@ -448,47 +1050,6 @@ def _extract_sql_function_refs(create_stmt: Any, params: set[str]) -> set[str]:
                         continue
             filtered.add(ref)
         refs.update(filtered)
-    return refs
-
-
-def _walk_plpgsql_statements(plpgsql: Any) -> set[str]:
-    """Recursively walk parsed plpgsql and re-parse static SQL fragments."""
-    refs: set[str] = set()
-    nodes = list(plpgsql) if isinstance(plpgsql, (list, tuple)) else [plpgsql]
-    while nodes:
-        node = nodes.pop()
-        if not isinstance(node, dict):
-            continue
-        for key, value in node.items():
-            if key == "PLpgSQL_stmt_dynexecute":
-                # Function-call expression, not SQL; do NOT re-parse.
-                continue
-            if key in {"PLpgSQL_stmt_return", "PLpgSQL_stmt_execsql"}:
-                # The query lives either under .query.PLpgSQL_expr.query
-                # (execsql) or .expr.PLpgSQL_expr.query (return).
-                query = None
-                for path in (
-                    ("query", "PLpgSQL_expr", "query"),
-                    ("expr", "PLpgSQL_expr", "query"),
-                ):
-                    cur = value
-                    for p in path:
-                        cur = cur.get(p) if isinstance(cur, dict) else None
-                        if cur is None:
-                            break
-                    if cur is not None:
-                        query = cur
-                        break
-                if query:
-                    try:
-                        refs.update(_extract_sql_refs(query))
-                    except Exception:
-                        pass
-                continue
-            if isinstance(value, dict):
-                nodes.append(value)
-            elif isinstance(value, list):
-                nodes.extend(value)
     return refs
 
 
@@ -743,8 +1304,19 @@ def analyze_statement(sql: str) -> dict[str, Any]:
         for option in getattr(stmt, "options", []) or []:
             if getattr(option, "defname", None) == "language":
                 language = getattr(getattr(option, "arg", None), "sval", None)
-        if language == "plpgsql":
-            result["refs"].update(_extract_plpgsql_refs(sql))
+        # WHY normalize: LANGUAGE PLPGSQL / LANGUAGE "PLPGSQL" parse to
+        # uppercase identifiers; soft-edge classification and body parsing
+        # compare against lowercase 'plpgsql'.
+        normalized_language = (language or "").lower() or None
+        # Exposed for soft-edge classification in the graph builder: only a
+        # LANGUAGE plpgsql consumer's function:* references are late-bound
+        # (relaxable); everything else (views, SQL functions, COMMENT/GRANT)
+        # creates a hard edge.
+        result["func_language"] = normalized_language
+        if normalized_language == "plpgsql":
+            # stmt is passed for the non-lowercase-LANGUAGE fallback probe
+            # (nova-mind#864 QA Step 6, Defect 1).
+            result["refs"].update(_extract_plpgsql_refs(sql, stmt))
         else:
             # SQL-language body parsed from the DefElem 'as' string.
             result["refs"].update(_extract_sql_function_refs(stmt, params))
@@ -913,6 +1485,11 @@ def _validate_plan(data: Any) -> None:
     ``groups`` may be absent, ``null``, or an array; all three are treated as
     a valid empty plan (no statements to reorder).  Any other type for
     ``groups`` is still a structural error.
+
+    Every step must be an object carrying a string ``sql`` field: a
+    ``sql: null`` / ``sql: 123`` / missing-``sql`` step would otherwise
+    crash later analysis with an unhandled TypeError/KeyError instead of a
+    clean PlanFormatError (exit 2) — nova-mind#864 TC-864-051.
     """
     if not isinstance(data, dict):
         raise PlanFormatError("Plan JSON must be an object")
@@ -940,6 +1517,16 @@ def _validate_plan(data: Any) -> None:
             raise PlanFormatError(
                 f"Malformed plan JSON: groups[{gidx}] must be an object with a 'steps' array"
             )
+        for sidx, step in enumerate(group["steps"]):
+            if not isinstance(step, dict):
+                raise PlanFormatError(
+                    f"Malformed plan JSON: groups[{gidx}].steps[{sidx}] must be an object"
+                )
+            if not isinstance(step.get("sql"), str):
+                raise PlanFormatError(
+                    f"Malformed plan JSON: groups[{gidx}].steps[{sidx}] "
+                    "must have a string 'sql' field"
+                )
 
 
 def load_plan(path: Path | str) -> dict[str, Any]:
@@ -989,8 +1576,20 @@ def _object_dependency_map(analyses: list[dict[str, Any]]) -> dict[str, set[str]
 def _build_statement_graph(
     steps: list[dict[str, Any]],
     analyses: list[dict[str, Any]],
-) -> tuple[dict[int, set[int]], dict[int, int]]:
-    """Build statement-level dependency graph and in-degree counts."""
+) -> tuple[dict[int, set[int]], dict[int, int], set[tuple[int, int]]]:
+    """Build statement-level dependency graph, in-degrees, and soft edges.
+
+    Returns ``(graph, in_degree, soft_edges)`` where ``graph[u]`` is the
+    set of statements that must run after ``u``.
+
+    Soft edges (nova-mind#864): an edge (u, v) is soft exactly when *every*
+    reference backing it is a ``function:*`` call made from a
+    ``LANGUAGE plpgsql`` statement (v) — plpgsql bodies are late-bound, so
+    the call does not have to resolve at CREATE time.  Any other backing
+    (table/column/type/view/FK reference, a function call from a view, a
+    SQL-language function, COMMENT/GRANT/ALTER OWNER, or a DROP ordering
+    edge) makes the edge hard, and hard edges are never relaxed.
+    """
     obj_deps = _object_dependency_map(analyses)
 
     # Map each defined object to the earliest statement that defines it, plus
@@ -1005,32 +1604,28 @@ def _build_statement_graph(
             if analysis["is_drop"] and obj not in object_to_drop_statement:
                 object_to_drop_statement[obj] = idx
 
-    # Function calls in views/bodies/triggers are recorded by simple name only
-    # (the AST does not carry argument type information for a call site).  When
-    # the plan contains exactly one signature-aware identity for that name,
-    # resolve the simple-name reference to it.
-    simple_func_to_identity: dict[str, str] = {}
-    for obj in object_to_statement:
-        if obj.startswith("function:") and "(" not in obj:
-            continue
-        if obj.startswith("function:"):
-            simple_name = obj.split("(", 1)[0]
-            if simple_name not in simple_func_to_identity:
-                simple_func_to_identity[simple_name] = obj
-            else:
-                simple_func_to_identity[simple_name] = ""
+    # Multi-overload resolution (nova-mind#864): bare ``function:<name>``
+    # call sites carry no argument types, so they fan out to EVERY
+    # statement defining an overload of that name.  The former
+    # single-signature map collapsed to "" whenever 2+ overloads existed,
+    # silently dropping all call-site edges for overloaded functions.
+    simple_func_to_statements: dict[str, set[int]] = defaultdict(set)
+    for obj, idx in object_to_statement.items():
+        if obj.startswith("function:") and "(" in obj:
+            simple_func_to_statements[obj.split("(", 1)[0]].add(idx)
 
-    def _resolve_ref(ref: str) -> int | None:
+    def _resolve_providers(ref: str) -> list[int]:
+        """Map a ref to the statement(s) that define its target object."""
         if ref in object_to_statement:
-            return object_to_statement[ref]
+            return [object_to_statement[ref]]
         if ref.startswith("function:") and "(" not in ref:
-            identity = simple_func_to_identity.get(ref)
-            if identity:
-                return object_to_statement.get(identity)
-        return None
+            return sorted(simple_func_to_statements.get(ref, ()))
+        return []
 
     n = len(steps)
     graph: dict[int, set[int]] = {i: set() for i in range(n)}
+    hard_edges: set[tuple[int, int]] = set()
+    soft_candidates: set[tuple[int, int]] = set()
 
     for idx, analysis in enumerate(analyses):
         if analysis["is_drop"]:
@@ -1038,11 +1633,19 @@ def _build_statement_graph(
             # drops an object depending on O must run first, so O's drop must
             # come after the dependent's drop: edge dependent_drop -> this_drop.
             for obj in analysis["defines"]:
+                # WHY the bare-name match: callers reference functions by
+                # simple name in their bodies (``obj_deps`` holds
+                # ``function:<name>``), while DROP carries signatures.  A
+                # DROP FUNCTION f(sig) must therefore also match dependents
+                # whose deps contain bare ``function:f``
+                # (nova-mind#864 TC-864-023).
+                bare = obj.split("(", 1)[0]
                 for dependent_obj, deps in obj_deps.items():
-                    if obj in deps:
+                    if obj in deps or bare in deps:
                         other_idx = object_to_drop_statement.get(dependent_obj)
-                        if other_idx is not None:
+                        if other_idx is not None and other_idx != idx:
                             graph[other_idx].add(idx)
+                            hard_edges.add((other_idx, idx))
             # DROP-and-recreate: a non-DROP statement defining the same object
             # must run after the DROP.
             for obj in analysis["defines"]:
@@ -1051,60 +1654,233 @@ def _build_statement_graph(
                         continue
                     if not other_analysis["is_drop"] and obj in other_analysis["defines"]:
                         graph[idx].add(other_idx)
+                        hard_edges.add((idx, other_idx))
         else:
             # Non-DROP statement depends on non-DROP statements that define
             # objects it references.  Dependencies on objects being dropped in
             # the same plan are a user conflict; we do not try to order them.
             for ref in analysis["refs"]:
-                provider_idx = _resolve_ref(ref)
-                if provider_idx is not None and provider_idx != idx:
-                    if not analyses[provider_idx]["is_drop"]:
-                        # T defines O, S references O => T must come before S.
-                        graph[provider_idx].add(idx)
+                is_soft_ref = (
+                    ref.startswith("function:")
+                    and analyses[idx].get("func_language") == "plpgsql"
+                )
+                for provider_idx in _resolve_providers(ref):
+                    if provider_idx == idx:
+                        # Self-edge (recursive body calling its own overload
+                        # family, or an overload chain): never an edge.
+                        continue
+                    if analyses[provider_idx]["is_drop"]:
+                        continue
+                    # T defines O, S references O => T must come before S.
+                    graph[provider_idx].add(idx)
+                    if is_soft_ref:
+                        soft_candidates.add((provider_idx, idx))
+                    else:
+                        hard_edges.add((provider_idx, idx))
+
+    soft_edges = soft_candidates - hard_edges
 
     in_degree = {i: 0 for i in range(n)}
     for src, targets in graph.items():
         for target in targets:
             in_degree[target] += 1
 
-    return graph, in_degree
+    return graph, in_degree, soft_edges
+
+
+def _tarjan_sccs(adjacency: dict[int, list[int]], nodes: list[int]) -> list[list[int]]:
+    """Compute strongly connected components with an iterative Tarjan pass.
+
+    ``adjacency`` maps node -> successor list and must only reference nodes
+    inside ``nodes`` (the caller filters).  Iterative by design: plan graphs
+    can hold thousands of statements and a deep chain would blow Python's
+    recursion limit.  Returns a list of SCCs, each a sorted node list;
+    SCCs are disjoint and together cover ``nodes``.  Side effects: none.
+    """
+    index: dict[int, int] = {}
+    lowlink: dict[int, int] = {}
+    on_stack: set[int] = set()
+    stack: list[int] = []
+    sccs: list[list[int]] = []
+    counter = 0
+    for root in nodes:
+        if root in index:
+            continue
+        index[root] = lowlink[root] = counter
+        counter += 1
+        stack.append(root)
+        on_stack.add(root)
+        work: list[tuple[int, Any]] = [(root, iter(adjacency.get(root, ())))]
+        while work:
+            v, successors = work[-1]
+            pushed = False
+            for w in successors:
+                if w not in index:
+                    index[w] = lowlink[w] = counter
+                    counter += 1
+                    stack.append(w)
+                    on_stack.add(w)
+                    work.append((w, iter(adjacency.get(w, ()))))
+                    pushed = True
+                    break
+                if w in on_stack and index[w] < lowlink[v]:
+                    lowlink[v] = index[w]
+            if pushed:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                if lowlink[v] < lowlink[parent]:
+                    lowlink[parent] = lowlink[v]
+            if lowlink[v] == index[v]:
+                scc: list[int] = []
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    scc.append(w)
+                    if w == v:
+                        break
+                sccs.append(sorted(scc))
+    return sccs
+
+
+def _is_acyclic_with(nodes: Iterable[int], edges: list[tuple[int, int]]) -> bool:
+    """Kahn check: True iff the directed graph (nodes, edges) is acyclic."""
+    node_set = set(nodes)
+    successors: dict[int, list[int]] = {v: [] for v in node_set}
+    in_degree: dict[int, int] = {v: 0 for v in node_set}
+    for u, v in edges:
+        if u in node_set and v in node_set:
+            successors[u].append(v)
+            in_degree[v] += 1
+    ready = [v for v in sorted(node_set) if in_degree[v] == 0]
+    seen = 0
+    while ready:
+        v = ready.pop()
+        seen += 1
+        for w in successors[v]:
+            in_degree[w] -= 1
+            if in_degree[w] == 0:
+                ready.append(w)
+    return seen == len(node_set)
 
 
 def _topological_sort(
     steps: list[dict[str, Any]],
     analyses: list[dict[str, Any]],
 ) -> list[int]:
-    """Kahn's algorithm with stable tie-breaking preserving input order.
+    """Kahn's algorithm with stable tie-breaking plus SCC soft-cycle relief.
 
     The input order is the original step order across all groups flattened.
     At each iteration the ready node with the smallest original index is
     chosen, which keeps independent statements in their original relative
     position whenever dependencies allow.
+
+    When Kahn stalls (nova-mind#864), the remaining subgraph is decomposed
+    into SCCs (Tarjan).  Each nontrivial SCC is handled in isolation:
+
+    * hard internal edges are always kept;
+    * internal soft edges are accepted greedily in priority order — edges
+      into SCC nodes that still have dependents *outside* the SCC come
+      first, so the whole cycle lands before those external dependents —
+      each only if it keeps the internal graph acyclic; every other
+      internal soft edge is relaxed (removed);
+    * an SCC whose hard internal edges alone form a cycle cannot be
+      relieved and is fatal (CycleError), reported with only its own
+      statements so a hard cycle is never masked by an unrelated,
+      relaxable plpgsql cycle in the same plan.
+
+    Relaxation is SCC-scoped by construction: acyclic soft edges and hard
+    edges elsewhere in the graph are never touched, so an acyclic plpgsql
+    caller downstream of a cycle still orders after the entire cycle
+    (nova-mind#864 TC-864-032).
     """
-    graph, in_degree = _build_statement_graph(steps, analyses)
+    graph, in_degree, soft_edges = _build_statement_graph(steps, analyses)
     n = len(steps)
-
-    ready = sorted(i for i in range(n) if in_degree[i] == 0)
     order: list[int] = []
+    emitted = [False] * n
+    ready = sorted(i for i in range(n) if in_degree[i] == 0)
 
-    while ready:
-        node = ready.pop(0)
-        order.append(node)
-        for target in sorted(graph[node]):
-            in_degree[target] -= 1
-            if in_degree[target] == 0:
-                ready.append(target)
-                ready.sort()
+    while True:
+        while ready:
+            node = ready.pop(0)
+            order.append(node)
+            emitted[node] = True
+            for target in sorted(graph[node]):
+                in_degree[target] -= 1
+                if in_degree[target] == 0:
+                    ready.append(target)
+            ready.sort()
+        if len(order) == n:
+            return order
 
-    if len(order) != n:
-        # Cycle detected: collect remaining nodes for the diagnostic.
-        remaining = [i for i in range(n) if i not in order]
-        raise CycleError(
-            "Dependency cycle detected between statements",
-            statements=[{"sql": steps[i]["sql"], "index": i} for i in remaining],
+        # Kahn stalled on a subgraph that still has edges: find the cycles.
+        remaining = [i for i in range(n) if not emitted[i]]
+        remaining_set = set(remaining)
+        sub_adj = {
+            v: [w for w in graph[v] if w in remaining_set]
+            for v in remaining
+        }
+        sccs = _tarjan_sccs(sub_adj, remaining)
+        fatal_nodes: list[int] = []
+        relaxed_any = False
+        for scc in sccs:
+            if len(scc) <= 1:
+                continue
+            scc_set = set(scc)
+            internal_all = sorted(
+                (u, v)
+                for u in scc_set
+                for v in sub_adj[u]
+                if v in scc_set
+            )
+            internal_soft = [e for e in internal_all if e in soft_edges]
+            if not internal_soft:
+                # Cycle made purely of hard edges: cannot be relieved.
+                fatal_nodes.extend(scc)
+                continue
+            kept = [e for e in internal_all if e not in soft_edges]
+            if not _is_acyclic_with(scc_set, kept):
+                # Hard edges alone close a loop inside the SCC: fatal even
+                # though soft edges are present (nova-mind#864 TC-864-035).
+                fatal_nodes.extend(scc)
+                continue
+            # SCC nodes with dependents outside the SCC: keeping internal
+            # edges INTO them first means the whole cycle is ordered before
+            # those external dependents (TC-864-032).
+            exit_nodes = {
+                v for v in scc_set
+                if any(w not in scc_set for w in sub_adj[v])
+            }
+            for edge in sorted(
+                internal_soft,
+                key=lambda e: (e[1] not in exit_nodes, e[1], e[0]),
+            ):
+                if _is_acyclic_with(scc_set, kept + [edge]):
+                    kept.append(edge)
+            for edge in internal_soft:
+                if edge in kept:
+                    continue
+                u, v = edge
+                graph[u].discard(v)
+                in_degree[v] -= 1
+                relaxed_any = True
+
+        if fatal_nodes or not relaxed_any:
+            # WHY report only fatal SCC members: a hard cycle elsewhere in
+            # the plan must not be masked by statements merely blocked
+            # downstream of it, and an unrelated relaxable plpgsql cycle is
+            # not the defect (TC-864-034/035).
+            report = sorted(set(fatal_nodes)) or remaining
+            raise CycleError(
+                "Dependency cycle detected between statements",
+                statements=[{"sql": steps[i]["sql"], "index": i} for i in report],
+            )
+
+        ready = sorted(
+            i for i in range(n)
+            if not emitted[i] and in_degree[i] == 0
         )
-
-    return order
 
 
 # ---------------------------------------------------------------------------
@@ -1222,14 +1998,45 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
     references ``table.column`` must not appear before the (non-DROP)
     statement that creates that column.  This catches missing view->column
     edges even if the main graph builder has a subtle identity mismatch.
+
+    Soft-edge parity (nova-mind#864): edges backed solely by a
+    ``LANGUAGE plpgsql`` body calling ``function:*`` are exempt from the
+    ordering check exactly when both endpoints share a strongly connected
+    component of this plan's graph — those are the edges the reorderer is
+    allowed to relax when breaking a pure-plpgsql cycle.  Acyclic soft edges
+    and every hard edge remain mandatory, so the validator never accepts a
+    plan that simply dropped a real ordering requirement.
     """
+    _validate_plan(plan)
     flat = _flatten_steps(plan)
     analyses = [analyze_statement(step["sql"]) for step in flat]
+    n = len(flat)
 
     # Graph invariant: every edge's source must precede its target.
-    graph, _ = _build_statement_graph(flat, analyses)
+    graph, _, soft_edges = _build_statement_graph(flat, analyses)
+    sccs = _tarjan_sccs(
+        {v: sorted(graph[v]) for v in range(n)},
+        list(range(n)),
+    )
+    scc_of: dict[int, int] = {}
+    scc_size: dict[int, int] = {}
+    for scc_idx, scc in enumerate(sccs):
+        scc_size[scc_idx] = len(scc)
+        for v in scc:
+            scc_of[v] = scc_idx
+
     for src, targets in graph.items():
         for dst in targets:
+            if (src, dst) in soft_edges:
+                same_scc = (
+                    scc_of.get(src) is not None
+                    and scc_of.get(src) == scc_of.get(dst)
+                    and scc_size.get(scc_of[src], 0) > 1
+                )
+                if same_scc:
+                    # Exempt: this edge participated in a cycle the
+                    # reorderer was allowed to break (relaxation parity).
+                    continue
             if src >= dst:
                 raise PlanReorderError(
                     f"Invariant violation: statement {src} must precede statement {dst}",

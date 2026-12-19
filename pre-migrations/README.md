@@ -20,7 +20,7 @@ psql -U nova -d nova_memory -h localhost -f pre-migrations/005-fix-snapshots-ind
 
 # Phase 2: Apply schema (actual installer invocation: pgschema plan writes a
 # plan JSON, then agent-install.sh runs database/plan_reorder.py against it
-# (dependency-aware reorder, nova-mind#597) before pgschema apply consumes
+# (dependency-aware reorder, nova-mind#597/#864) before pgschema apply consumes
 # the (reordered) plan — there is no --hazards flag; hazard/destructive-drop
 # detection is done by the installer via jq against the plan JSON before
 # calling apply, not by a pgschema flag; see the repo-root agent-install.sh

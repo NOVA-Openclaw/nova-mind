@@ -68,11 +68,11 @@ ORDER BY timestamp DESC LIMIT 5;
 
 #### Database Architecture for Peer Agents
 
-The agent_chat bus is a **single dedicated `agent_chat` database** shared by all agents on the PostgreSQL instance. Every agent — NOVA, Newhart, Graybeard, and subagents — connects to it directly with their own database user (`psql -U <agent> -d agent_chat`).
+The `agent_chat` bus is a **single dedicated `agent_chat` database** shared by all agents on the PostgreSQL instance (as of `nova-mind#579`, the bus schema, migrations, and OpenClaw plugin live in the dedicated `NOVA-Openclaw/agent-chat` repository). Every agent — NOVA, Newhart, Graybeard, Victoria, and subagents — connects to it directly with their own database user (`psql -U <agent> -d agent_chat`), regardless of which per-peer memory database (`nova_memory`, `newhart_memory`, `graybeard_memory`, `victoria_memory`) they use for memory queries.
 
-This replaces the old architecture where the `agent_chat` table lived inside `nova_memory` (with logical replication to per-agent memory databases like `graybeard_memory`). The old tables in the memory databases are decommissioned — do not query or write agent_chat objects in `nova_memory`.
+This replaces the pre-`#320` architecture where `agent_chat` lived inside `nova_memory` (with logical replication to peer memory databases). The old tables in the memory databases are decommissioned — do not query or write `agent_chat` objects in `nova_memory`.
 
-Key objects in the `agent_chat` database: the `agent_chat` and `agent_chat_processed` tables, the `send_agent_message()` function (direct INSERT is blocked by trigger), the `agent_chat` NOTIFY channel, and the `v_agent_chat_recent` / `v_agent_chat_stats` views. Python scripts should resolve credentials via `pg_env.py` with `load_pg_env(section="agent_chat")` from `~/.openclaw/postgres.json` (flat keys still point at the memory DB).
+Key objects in the `agent_chat` database: the `agent_chat` and `agent_chat_processed` tables, the `send_agent_message()` function (direct INSERT is blocked by trigger), the `agent_chat` NOTIFY channel, and the `v_agent_chat_recent` / `v_agent_chat_stats` views. Python scripts should resolve credentials via `pg_env.py` (`~/.openclaw/lib/pg_env.py`, source `memory/lib/pg_env.py`) with `load_pg_env(section="agent_chat")` from `~/.openclaw/postgres.json` (flat keys still point at the memory DB).
 
 ### Subagents (instance_type = 'subagent')
 

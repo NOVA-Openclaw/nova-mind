@@ -208,7 +208,7 @@ pgschema plan --host localhost --db nova_memory --user nova \
   --schema public --file database/schema.sql \
   --plan-db nova_memory
 
-# 3. Apply via the installer (plans, hazard-checks, and applies)
+# 3. Apply via the installer (plans, reorders via plan_reorder.py, strips/gates non-owned or superuser steps, applies, and reconciles grants)
 ./agent-install.sh
 
 # 4. Update documentation

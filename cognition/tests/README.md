@@ -2,14 +2,11 @@
 
 Point-in-time test-design docs, fix summaries, and pytest suites for `cognition/` bug fixes and features. These are historical/audit artifacts (out of scope for documentation-accuracy edits — see `cognition/CHANGELOG.md` for the current, maintained record of fixes) except where noted.
 
-## Active pytest suites
+## Active test scripts in `cognition/tests/`
 
-- `test_pg_notify_listener_issue_399.py` — regression suite for `pg-notify-listener.py`'s direct-push/retry/backoff/alerting behavior (#399).
-- `test_pg_notify_listener_issue_506.py` — regression suite for the `_ensure_on_main()` branch-safety check (#506). Shares fixtures with the #399 suite via `conftest.py`.
-- `test_pg_notify_listener_issue_508.py` — regression suite for PGUSER-based alert sender binding and self-safe recipient resolution (#508).
-- `test_pg_notify_listener_issue_624.py` — regression suite for the schema-manifest anti-clobber veto and fail-closed manifest parsing (#624). Shares fixtures with the #399/#506/#508 suites via `conftest.py`.
-- `conftest.py` — shared fixtures/helpers extracted from the #399 suite so the #506, #508, and #624 suites can reuse them without duplication.
 - `test-issue-64.ts` / `verify-issue-64-fix.sh` — verification script and TypeScript test for the #64 fallback-directory fix.
+
+> **Relocated suites (`nova-mind#612`):** `test_pg_notify_listener_issue_{399,506,508,624}.py` and `conftest.py` were removed from `nova-mind` and relocated alongside `pg-notify-listener.py` to `nova-workspace` (see `ARCHITECTURE.md#postmortem-2026-08-17-schema-sync-listener-breach-nova-mind612`). Active repository-level Python pytest suites live under repo-root `tests/` (including the 6 `tests/test_plan_reorder*.py` suites [`189 passed, 1 skipped`] + `tests/install/test_plan_reorder_exit_codes.bats` [`19/19`], `tests/test_issue_838_plan_gate.py`, `tests/test_strip_destructive.py`, `tests/test_focus_bootstrap.py`, `tests/test_completion_log_reconcile.py`, and `database/tests/test_check_schema_manifest.py`).
 
 ## Historical/point-in-time artifacts (not maintained, kept for audit trail)
 

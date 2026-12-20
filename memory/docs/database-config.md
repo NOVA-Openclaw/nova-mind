@@ -92,9 +92,9 @@ instead of `agent-install.sh`.
 
 ## Resolution Order
 
-**As of nova-mind#403, Python and TypeScript share the same per-field resolution order.** (Python got there first via #405; #403 ported the identical contract to the TypeScript `loadPgEnv()` copies in `lib/pg-env.ts` and `memory/lib/pg-env.ts`. The agent_chat plugin's copy now lives in the `NOVA-Openclaw/agent-chat` repo at `plugin/lib/pg-env.ts`.) Bash remains the odd one out — see below.
+**As of nova-mind#403 and #789, Python and TypeScript share the same per-field resolution order from a single canonical source directory (`memory/lib/`, deployed to `~/.openclaw/lib/`).** (Python got there first via #405; #403 ported the identical contract to TypeScript `loadPgEnv()`; #789 removed the duplicate root `lib/pg-env.*` / `lib/pg_env.py` copies so `memory/lib/` is sole canonical source. The agent_chat plugin's copy lives in the `NOVA-Openclaw/agent-chat` repo at `plugin/lib/pg-env.ts`.) Bash remains the odd one out — see below.
 
-### Python (`lib/pg_env.py` / `memory/lib/pg_env.py`) and TypeScript (`lib/pg-env.ts` / `memory/lib/pg-env.ts` / `NOVA-Openclaw/agent-chat/plugin/lib/pg-env.ts`) — per-field precedence
+### Python (`memory/lib/pg_env.py`) and TypeScript (`memory/lib/pg-env.ts` / `NOVA-Openclaw/agent-chat/plugin/lib/pg-env.ts`) — per-field precedence
 
 Resolution happens **per field**, not once for the whole config:
 
@@ -117,7 +117,7 @@ Empty environment strings are treated as unset (fall through to the next applica
 Null/missing JSON values are treated as absent (fall through to the next step).  
 If a `section` value exists but is not a JSON object, a warning is printed and
 the loader falls back to the top-level flat keys.  
-`PGDATABASE` and `PGPASSWORD` have no built-in defaults.
+`PGDATABASE` and `PGPASSWORD` have no built-in defaults inside `load_pg_env()` / `loadPgEnv()`. Callers that need a per-agent fallback database name when neither `postgres.json` nor `PGDATABASE` specifies one call `resolve_agent_db()` (`memory/lib/pg-env.sh`) or `resolveAgentDatabase()` (`memory/lib/pg-env.ts`), which derives `<normalized_username>_memory` with hyphens normalized to underscores (`nova-mind#775`, `#778`).
 
 ## Loader Functions
 
@@ -222,7 +222,7 @@ hooks & scripts
 
 ## Superuser Credentials for First-Run Bootstrap (`PG_SUPERUSER`, `#756` / `#838`)
 
-As of `nova-mind#756`, `agent-install.sh` **never runs schema management as a PostgreSQL superuser**: pre-migrations, `renames.json`, peer-shadowed detection, `pgschema plan/apply`, `plan_reorder.py` (`#597`/`#864`), `strip_destructive.py`, `plan_check_superuser.py` (`#743`/`#838`), and post-apply grant reconciliation all execute strictly as `DB_USER`. `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on a first-time install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to run `CREATE ROLE`, `CREATE DATABASE`, and `CREATE EXTENSION IF NOT EXISTS "vector"`). These credentials are resolved **session-only** by `lib/pg-env.sh`'s `load_pg_superuser_env()` and are **not** written to `~/.openclaw/postgres.json`:
+As of `nova-mind#756`, `agent-install.sh` **never runs schema management as a PostgreSQL superuser**: pre-migrations, `renames.json`, peer-shadowed detection, `pgschema plan/apply`, `plan_reorder.py` (`#597`/`#864`/`#866`), `strip_destructive.py`, `plan_check_superuser.py` (`#743`/`#838`), and post-apply grant reconciliation all execute strictly as `DB_USER`. `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on a first-time install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to run `CREATE ROLE`, `CREATE DATABASE`, and `CREATE EXTENSION IF NOT EXISTS "vector"`). These credentials are resolved **session-only** by `memory/lib/pg-env.sh`'s `load_pg_superuser_env()` (`#789`) and are **not** written to `~/.openclaw/postgres.json`:
 
 | Variable | Resolution | Default |
 |----------|------------|---------|

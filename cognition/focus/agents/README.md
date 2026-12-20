@@ -128,4 +128,4 @@ Feature needs implementation
 
 ---
 
-*See [models.md](../docs/models.md) for model selection guidance.*
+*See [models.md](../../docs/models.md) for model selection guidance.*

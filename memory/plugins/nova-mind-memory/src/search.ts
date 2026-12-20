@@ -479,6 +479,22 @@ export async function searchMemory(params: {
     assertCurrent();
   }
 
+  // ── #869 Area 3 (TC-869-012..014): live DB-backed per-type weights,
+  //    merged UNDER the config overrides (config wins: the operator's
+  //    explicit openclaw.json setting beats the DB row — D3 in the
+  //    decision table).  Loaded ONLY when the memory corpus is ranked —
+  //    both the agent-wide hybrid path AND the conversation public-facts
+  //    path rank memory source types — so a sessions-only search never
+  //    queries memory_type_priorities (TC-869-014 step 5), and the
+  //    per-agent TTL cache keeps the cost ~1 load/min (TC-869-014 step 2).
+  let effectivePriorities = params.config.memoryTypePriorities;
+  if (wantsMemory) {
+    const dbPriorities = await registry.typePrioritiesFor(agentId);
+    // Merge order is load-bearing: { ...db, ...config } — config overrides.
+    effectivePriorities = { ...dbPriorities, ...params.config.memoryTypePriorities };
+    assertCurrent();
+  }
+
   // ── Rank, filter, shape (TC-430-092) ──
   const scored = corpusRows
     .map((row) => ({
@@ -487,7 +503,8 @@ export async function searchMemory(params: {
         vectorSimilarity: row.vec_sim === null ? null : Number(row.vec_sim),
         keywordRank: row.kw_rank === null ? null : Number(row.kw_rank),
         memoryType: row.source_type,
-        priorities: params.config.memoryTypePriorities,
+        // #869: the DB-backed weights with config overrides merged on top.
+        priorities: effectivePriorities,
       }),
     }))
     .filter((entry) => entry.score > 0)

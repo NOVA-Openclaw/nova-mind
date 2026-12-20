@@ -126,10 +126,10 @@ CREATE TABLE memory_embeddings (
     source_id TEXT,
     content TEXT NOT NULL,
     embedding vector(1024),
+    embedding_model TEXT, -- 'snowflake-arctic-embed2' provenance (migration 090)
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
-    embedding_model TEXT -- 'snowflake-arctic-embed2' provenance (migration 090)
 -- Declarative indexes in database/schema.sql:
 -- idx_memory_embeddings_vector (ivfflat cosine; guarded by nova-mind-memory TC-430-137 empty-table canary)
 -- idx_memory_embeddings_content_fts (GIN to_tsvector('english', content), migration 096)
@@ -146,14 +146,14 @@ To use in an OpenClaw installation:
 
 > **Note:** The old `semantic-recall` hook has been removed. Use the `turn-context` plugin instead (see #182).
 
-## OpenClaw Memory-Slot Unification (`nova-mind-memory`, #430)
+## OpenClaw Memory-Slot Unification (`nova-mind-memory`, #430, #869)
 
-As of `nova-mind#430` (SE `#1509`), OpenClaw's `memory_search` and `memory_get` tools are no longer backed by `memory-core`'s separate SQLite file index. Instead, `agent-install.sh` installs **`nova-mind-memory`** (`memory/plugins/nova-mind-memory/`) as the `plugins.slots.memory` owner (with `dreaming.enabled: false` and `hooks.allowConversationAccess: true`), unifying tool-driven recall and session-transcript search onto the per-agent `<agent>_memory` PostgreSQL database:
+As of `nova-mind#430` / `nova-mind#869` (SE `#1509` & `#1668`), OpenClaw's `memory_search` and `memory_get` tools are no longer backed by `memory-core`'s separate SQLite file index. Instead, `agent-install.sh` installs **`nova-mind-memory`** (`memory/plugins/nova-mind-memory/`) as the `plugins.slots.memory` owner (with `dreaming.enabled: false` and `hooks.allowConversationAccess: true`), wrapping every tool return in OpenClaw `2026.12.13`'s `AgentToolResult` `{ content, details }` envelope (Code Mode & Zod activity-recorder safe) and unifying tool-driven recall and session-transcript search onto the per-agent `<agent>_memory` PostgreSQL database:
 
 | Surface | Plugin | Backend Tables & Scope |
 |---------|--------|------------------------|
 | Automatic per-turn recall | `turn-context` (`before_prompt_build`) | `proactive-recall.py` over `memory_embeddings` (`memory_type_priorities` weighted; group channels restricted to `entity_facts.visibility = 'public'`, `#168`) |
-| `memory_search` / `memory_get` (`corpus="memory"`) | `nova-mind-memory` (`plugins.slots.memory`) | Owner-private/operator: KNN-split `ivfflat` + GIN FTS over `memory_embeddings` + `nova_flush_notes`. Conversation audiences (F1): `entity_facts` with `visibility = 'public'` (plus opt-in `conversation.admitTrustedFacts`), `memory_get` denied on unmarked corpora |
+| `memory_search` / `memory_get` (`corpus="memory"`) | `nova-mind-memory` (`plugins.slots.memory`) | Owner-private/operator: KNN-split `ivfflat` + GIN FTS over `memory_embeddings` + `nova_flush_notes`, weighted by per-agent PostgreSQL `memory_type_priorities` (60s TTL cache, merged under `openclaw.json` `memory_type_priorities` overrides, `#869`). Conversation audiences (F1): `entity_facts` with `visibility = 'public'` (plus opt-in `conversation.admitTrustedFacts`), `memory_get` denied on unmarked corpora |
 | `memory_search` / `memory_get` (`corpus="sessions"`) | `nova-mind-memory` + `memory-extract` (`#748`) | Bilateral `channel_transcripts` (`role='user'` + `role='assistant'`) joined to `channel_sessions` (agent-wide for owner/operator; own-session only for conversation audiences) |
 
 **Rollback:** Setting `plugins.slots.memory` back to `"memory-core"` in `openclaw.json` restores the legacy SQLite `memory-core` backend without uninstalling `nova-mind-memory` (`TC-430-074/075`). See [`../plugins/nova-mind-memory/README.md`](../plugins/nova-mind-memory/README.md) for full configuration and CLI (`openclaw memory status|search|index`) documentation.

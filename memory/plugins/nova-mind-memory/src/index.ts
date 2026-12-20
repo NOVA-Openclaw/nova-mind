@@ -31,7 +31,8 @@ import { homedir, userInfo } from "node:os";
 // cycle with `require is not defined` (the package is "type": "module").
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import type { PluginApi } from "./plugin-types.js";
+import type { AgentToolResult, PluginApi } from "./plugin-types.js";
+import { jsonToolResult } from "./tool-result.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
 import { AgentDbRegistry } from "./agent-db.js";
@@ -110,15 +111,15 @@ export default function register(api: PluginApi): void {
     },
   });
 
-  // Background bootstrap for the explicitly configured agents.  Fire and
-  // forget: connection failures land in registry statuses, never in the
-  // gateway boot path (TC-430-080/086 — the gateway always finishes
-  // booting; other agents/plugins are unaffected).
-  for (const agentId of Object.keys(config.agentDatabases)) {
-    void registry.openForAgent(agentId).catch(() => {
-      /* status machine already recorded the failure */
-    });
-  }
+  // #869 (Leak 2A fix, TC-869-009): the lifecycle disposal hook.
+  // OpenClaw loads plugins on CLI passes (cli-metadata + the pre-action
+  // scope load) that never reach service.start()/stop(); every load that
+  // did eager DB work left orphaned pg.Pool sockets behind. Registration
+  // itself now opens nothing — pools appear only on lazy first use — and
+  // onDispose closes whatever a load did open (the host contract is
+  // plugin-instance.types.ts:24's onDispose via plugin-api.types.ts:263;
+  // optional + guarded so older hosts and test fakes may omit it).
+  api.lifecycle?.onDispose?.(() => registry.closeAll());
 
   // ── C11: the `openclaw memory status|search|index` CLI.  The command
   //    path routes to the memory slot owner (command-catalog.ts:661-679),
@@ -227,6 +228,38 @@ export default function register(api: PluginApi): void {
     id: "nova-mind-memory-maintenance",
     reload: { configPrefixes: ["plugins.entries.nova-mind-memory"] },
     async start(ctx) {
+      // ── #869 (Leak 2A fix): background bootstrap, durable-state hydration
+      // and the idempotent intent import moved OUT of bare register(api)
+      // INTO service.start() — the bundled memory-core pattern
+      // (extensions/memory-core/index.ts:251-308).  OpenClaw invokes
+      // register(api) on CLI passes (cli-metadata, the subcommand
+      // registrar, and the pre-action scope memory-scope load) that never
+      // start the service; registration-time DB work minted pg.Pool
+      // sockets whose service.stop() never ran in CLI mode, holding
+      // `openclaw memory status|search|index` exits for the full
+      // idleTimeoutMillis (30s). Fire-and-forget, BEFORE the getCron gate:
+      // the gateway runs start() even without cron support
+      // (TC-869-009 step 4), and connection failures land in registry
+      // statuses, never in the boot path (TC-430-080/086).
+      for (const agentId of Object.keys(config.agentDatabases)) {
+        void registry.openForAgent(agentId).catch(() => {
+          /* status machine already recorded the failure */
+        });
+      }
+      for (const agentId of Object.keys(config.agentDatabases)) {
+        void loadMaintenanceState({ registry, agentId }).catch(() => {
+          /* state defaults hold */
+        });
+      }
+      for (const agentId of Object.keys(config.agentDatabases)) {
+        void importMemoryCoreIntents({
+          registry,
+          agentId,
+          logger: { warn: (m) => api.logger.warn(m) },
+        }).catch(() => {
+          /* status already recorded by the importer */
+        });
+      }
       if (!ctx.getCron) return;
       const scheduler = ctx.scheduler.scope();
       schedulerHandle = scheduler;
@@ -478,37 +511,24 @@ export default function register(api: PluginApi): void {
       return { text: `Usage: /dreaming status|on|off. ${renderStatusLine()}` };
     },
   });
-
-  // ── Load the durable maintenance state per configured agent (review
-  //    item 2): /dreaming's last-cycle time and pass history survive the
-  //    daily gateway restarts.  Fire-and-forget — a missing table or an
-  //    unreachable DB keeps the in-memory defaults. ──
-  for (const agentId of Object.keys(config.agentDatabases)) {
-    void loadMaintenanceState({ registry, agentId }).catch(() => {
-      /* state defaults hold */
-    });
-  }
-
-  // ── Every-boot idempotent import (TC-430-046) from memory-core's
-  //    per-agent store, fire-and-forget: a missing store or read error
-  //    is recorded and skipped, never blocks the boot. ──
-  for (const agentId of Object.keys(config.agentDatabases)) {
-    void importMemoryCoreIntents({
-      registry,
-      agentId,
-      logger: { warn: (m) => api.logger.warn(m) },
-    }).catch(() => {
-      /* status already recorded by the importer */
-    });
-  }
 }
+
+/* WHY the three eager registration-time loops are GONE (they moved into
+ * registerService.start above — the #869 Leak 2A fix): they used to run
+ * on every register(api) call, including the CLI metadata and pre-action
+ * scope loads, opening pools that nothing ever closed in CLI mode. */
 
 /**
  * The intent tool: memory-core's create/list/cancel actions, executed
  * against the per-agent nova_intents store.  Identity comes from the
  * host-provided factory ctx, never from caller-supplied params.
+ *
+ * #869: exported for direct unit driving (TEST-CASES-ISSUE-869.md
+ * TC-869-005 names "the exported factory") — driving it through a full
+ * register() capture binds the tool to register's INTERNAL registry whose
+ * default pool factory a hermetic test cannot inject.
  */
-function createIntentTool(params: {
+export function createIntentTool(params: {
   registry: AgentDbRegistry;
   ctx: Record<string, unknown>;
 }): {
@@ -516,7 +536,9 @@ function createIntentTool(params: {
   label: string;
   description: string;
   parameters: unknown;
-  execute: (id: string, raw: unknown) => Promise<unknown>;
+  // #869 (CP-3): the host contract pins execute to the AgentToolResult
+  // envelope — no raw payload returns on any of the 7 branches.
+  execute: (id: string, raw: unknown) => Promise<AgentToolResult<unknown>>;
 } {
   const ctx = params.ctx ?? {};
   const agentId =
@@ -546,11 +568,17 @@ function createIntentTool(params: {
       const action = String(input.action ?? "");
       try {
         if (action === "create") {
-          return await createIntent({ registry: params.registry, agentId, input, ctx: turn });
+          // Wrapped per #869: createIntent resolves a NovaIntent or an
+          // { error } record — both are details payloads, never raw returns.
+          return jsonToolResult(
+            await createIntent({ registry: params.registry, agentId, input, ctx: turn })
+          );
         }
         if (action === "list") {
           const status = typeof input.status === "string" ? input.status : undefined;
-          return { intents: await listIntents({ registry: params.registry, agentId, status }) };
+          return jsonToolResult({
+            intents: await listIntents({ registry: params.registry, agentId, status }),
+          });
         }
         if (action === "cancel") {
           const cancelled = await cancelIntent({
@@ -558,12 +586,18 @@ function createIntentTool(params: {
             agentId,
             id: String(input.id ?? ""),
           });
-          return cancelled ?? { error: "intent not found or already terminal" };
+          return cancelled
+            ? jsonToolResult(cancelled)
+            : jsonToolResult({ error: "intent not found or already terminal" });
         }
-        return { error: `intent: unknown action '${action}' (create, list, cancel)` };
+        return jsonToolResult({
+          error: `intent: unknown action '${action}' (create, list, cancel)`,
+        });
       } catch (err) {
-        // Tools degrade, never crash the turn.
-        return { error: String((err as Error).message) };
+        // Tools degrade, never crash the turn.  Wrapped per #869 so the
+        // degraded { error } payload still satisfies activity recording
+        // and the Code Mode unwrap.
+        return jsonToolResult({ error: String((err as Error).message) });
       }
     },
   };
@@ -795,3 +829,8 @@ export {
   SESSION_HEADER_LINES,
   DEFAULT_GET_LINES,
 } from "./record-render.js";
+
+// #869: the host-contract envelope helper + type, re-exported for tests and
+// downstream consumers (every registered tool's execute resolves through it).
+export { jsonToolResult } from "./tool-result.js";
+export type { AgentToolResult } from "./plugin-types.js";

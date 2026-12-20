@@ -279,7 +279,7 @@ add the `$include` directive in **one edit**, then validate, then restart.
 Never add the `$include` across a restart.
 
 1. Stop the gateway.
-2. Back up `~/.openclaw/openclaw.json`.
+2. Back up `~/.openclaw/openclaw.json` with owner-only permissions (`install -m 600 ~/.openclaw/openclaw.json ~/.openclaw/openclaw.json.bak`, per `UNIVERSAL/CONFIG_SAFETY`).
 3. Create `~/.openclaw/agents-explicit.json` with the keys you are moving. On **OpenClaw >= 2026.11.5** (`retired` heartbeat mode, including 2026.12.13), **omit `agents.defaults.heartbeat`** (`#824`, `#841` — OpenClaw >= 2026.11.5 rejects that key at boot). For example, if `newhart` is the default peer:
    ```json
    {
@@ -304,9 +304,9 @@ Never add the `$include` across a restart.
      }
    }
    ```
-5. Run `openclaw config validate`. If validation fails, fix the config before
+5. Run `openclaw config validate` and ensure `chmod 600 ~/.openclaw/openclaw.json`. If validation fails, restore or fix the config before
    restarting; do not start the gateway with a missing include target.
-6. Start the gateway. The plugin will keep `agents-explicit.json` in sync.
+6. Start the gateway and delete the temporary `openclaw.json.bak` backup once verified (`UNIVERSAL/CONFIG_SAFETY`, `#869`). The plugin will keep `agents-explicit.json` in sync.
 7. If you want to keep some hand-written bindings, leave them as sibling keys in
    `openclaw.json`; the plugin will skip generating duplicate matches.
 

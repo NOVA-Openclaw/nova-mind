@@ -40,6 +40,30 @@ import * as os from "os";
 // The Pool mock implementation must be a REGULAR function (not an arrow):
 // pg-pool.ts constructs it with `new`, and arrow functions are not
 // constructable — vitest 5 surfaces that as "is not a constructor".
+
+/**
+ * #869 (disclosed assertion-edit helper): unwrap the host's AgentToolResult
+ * envelope — { content: [{ type: "text", text }], details } — from a tool
+ * execute() result.  Asserts the full host contract (exactly the two keys,
+ * iterable non-empty text blocks, JSON round-trip deep-equals details) so
+ * every migrated domain assertion below still runs against the real
+ * payload, just one level down.  Mirrors TEST-CASES-ISSUE-869.md §3.
+ */
+function expectAgentToolResult<T extends Record<string, unknown>>(res: unknown): T {
+  expect(res).toBeTruthy();
+  expect(typeof res).toBe("object");
+  const envelope = res as { content?: unknown; details?: unknown };
+  expect(Object.keys(envelope).sort()).toEqual(["content", "details"]);
+  expect(Array.isArray(envelope.content)).toBe(true);
+  // Code Mode unwrap contract: content MUST be iterable and non-empty text blocks.
+  const blocks = [...(envelope.content as Array<{ type: unknown; text: unknown }>)];
+  expect(blocks.length).toBeGreaterThanOrEqual(1);
+  expect(blocks[0].type).toBe("text");
+  expect(typeof blocks[0].text).toBe("string");
+  const parsed = JSON.parse(blocks[0].text as string);
+  expect(parsed).toEqual(envelope.details);
+  return envelope.details as T;
+}
 vi.mock("pg", () => ({
   Pool: vi.fn().mockImplementation(function () {
     return {
@@ -366,14 +390,28 @@ describe("nova-mind-memory C2 skeleton (TC-430-001/004/015/012/033/043/079/113/1
       config: normalizePluginConfig({}),
     });
     const got = createMemoryGetTool();
-    await expect(search.execute("t1", { query: "anything" })).resolves.toMatchObject({
+    // #869 (disclosed assertion edit): the tools now resolve the host's
+    // { content, details } envelope — unwrap it and keep every domain
+    // assertion on `details` (same semantics, no assertion weakened).
+    const searchDetails = expectAgentToolResult<{
+      results: unknown[];
+      corpusOutcomes: Record<string, unknown>;
+      warning?: string;
+    }>(await search.execute("t1", { query: "anything" }));
+    expect(searchDetails).toMatchObject({
       results: [],
+      corpusOutcomes: {},
+      warning: expect.any(String),
     });
     // C6 contract evolution (disclosed): memory_get is real now.  In this
     // throwaway context it has no registry, which is a WIRING error — not
     // an absence — so the graceful degradation is status=error.
-    await expect(got.execute("t2", { path: "entity_facts:1" })).resolves.toMatchObject({
+    const getDetails = expectAgentToolResult<{ status: string; error?: string }>(
+      await got.execute("t2", { path: "entity_facts:1" })
+    );
+    expect(getDetails).toMatchObject({
       status: "error",
+      error: expect.stringMatching(/not wired/),
     });
   });
 

@@ -95,6 +95,24 @@ export interface MemoryFlushToolsPlan {
   lookupToolNames?: readonly string[];
 }
 
+/**
+ * The host's tool-execution return envelope (nova-mind#869, CP-3).
+ *
+ * WHY this is load-bearing: OpenClaw `2026.12.13` requires EVERY
+ * `AgentTool.execute()` registered via `api.registerTool` to resolve to
+ * this shape (produced by the host's own `textResult`/`jsonResult`,
+ * `src/agents/tools/tool-results.ts`).  The activity recorder Zod-validates
+ * `content` as a non-empty array of `{ type: "text", text }` blocks, the
+ * Code Mode bridge iterates `content`, and the flush persistence wrapper
+ * (`agent-tools.memory-flush.ts`) classifies failures through
+ * `details.status` / `details.error` (`tool-result-error.ts:49-82`).
+ * A raw object return breaks all three — see `src/tool-result.ts`.
+ */
+export interface AgentToolResult<TDetails> {
+  content: Array<{ type: "text"; text: string }>;
+  details: TDetails;
+}
+
 /** Minimal agent-tool shape the host expects from registerTool factories. */
 export interface AnyAgentTool {
   name: string;
@@ -106,7 +124,7 @@ export interface AnyAgentTool {
     params: unknown,
     signal?: AbortSignal,
     onUpdate?: unknown
-  ) => Promise<unknown>;
+  ) => Promise<AgentToolResult<unknown>>;
 }
 
 /** Public-artifact shape (TC-430-004: v1 declares the key, lists nothing). */
@@ -138,6 +156,20 @@ export interface MemoryPluginCapability {
 export interface PluginApi {
   logger: PluginLogger;
   pluginConfig?: Record<string, unknown>;
+  /**
+   * Host lifecycle disposal surface (nova-mind#869, CP-3): the host
+   * exposes `api.lifecycle.onDispose` on the plugin API
+   * (`src/plugins/plugin-api.types.ts:263` ->
+   * `OpenClawPluginLifecycleApi`; `onDispose` at
+   * `src/plugins/plugin-instance.types.ts:24`) so a registration
+   * instance can release pooled resources when it retires — including
+   * the CLI plugin loads that never reach `service.stop()`.  Optional and
+   * always guarded (`api.lifecycle?.onDispose?.(...)`) so older hosts and
+   * capturing test fakes may omit it.
+   */
+  lifecycle?: {
+    onDispose?: (dispose: () => void | Promise<void>) => () => void;
+  };
   /**
    * C11: the CLI registrar.  The host hands a Commander program
    * (OpenClawPluginCliContext, src/plugins/plugin-registration.types.ts:142-155);

@@ -64,6 +64,15 @@ The installer is **idempotent** — safe to run multiple times. Use `./agent-ins
 
 ## Recent Changes
 
+### 2026-12-20: `nova-mind-memory` `AgentToolResult` Envelope, `<5s` CLI Lifecycle, DB `memory_type_priorities` Ranking & Installer `0600` / Backup Hygiene (#869)
+
+Resolves four Stage 4 live cutover issues surfaced on OpenClaw `2026.12.13` across `memory/plugins/nova-mind-memory/`, `memory/scripts/enable-hooks.sh`, and `agent-install.sh`:
+
+- **`AgentToolResult<TDetails>` `{ content, details }` envelope across all 4 tools (`src/tool-result.ts`, `src/plugin-types.ts`, `src/tools.ts`, `src/index.ts`, `src/flush.ts`):** Wraps all 16 `execute()` return statements (17 logical branches) on `memory_search`, `memory_get`, `intent` (`createIntentTool`), and `memory_flush_save` via `jsonToolResult(payload)` (`Promise<AgentToolResult<unknown>>`), resolving Code Mode `TypeError: w.content is not iterable`, activity-recorder `ZodError` (`details.result.content:invalid_type`), and `wrapPersistenceTool` / `isToolResultError` compaction-flush failure classification.
+- **Zero-eager-pool CLI lifecycle, `lifecycle.onDispose` & `closeAll()` in-flight drain (`src/index.ts`, `src/agent-db.ts`, `src/cli.ts`):** Moves `openForAgent`, `loadMaintenanceState`, and `importMemoryCoreIntents` loops from bare `register(api)` into `registerService.start()` (gateway-only), wires `api.lifecycle?.onDispose?.(() => registry.closeAll())`, drains `inflightOpens` in `AgentDbRegistry.closeAll()` before ending pools, and maps `AgentDatabaseUnavailableError` / `AgentDatabaseFailedClosedError` in `classifyCliError()` (`db_unreachable` / `db_failed_closed`), cutting `openclaw memory status|search|index` natural CLI exit from `30–37s` to `<5s`.
+- **Per-agent PostgreSQL `memory_type_priorities` loading & config override precedence (`src/agent-db.ts`, `src/search.ts`):** `AgentDbRegistry.typePrioritiesFor(agentId)` queries `SELECT source_type, priority::float8 AS priority FROM memory_type_priorities` per agent with a 60s TTL cache and per-row validation, skipping `corpus: "sessions"`, degrading cleanly to `{}` on `42P01`/`42501` without degrading `health()`, and merging `openclaw.json` `memory_type_priorities` overrides on top (`{ ...dbPriorities, ...config.memoryTypePriorities }`).
+- **`0600` `openclaw.json` mode enforcement & `.backup-*` deletion (`memory/scripts/enable-hooks.sh`, `agent-install.sh`):** `enable-hooks.sh` backs up `openclaw.json` with `install -m 600`, validates via `OPENCLAW_CONFIG_PATH="$CONFIG_FILE" openclaw config validate` (restoring byte-for-byte at `0600` on failure), enforces `chmod 600`, and deletes `$BACKUP_FILE` immediately on pass (`UNIVERSAL/CONFIG_SAFETY`). `agent-install.sh` enforces `_enforce_openclaw_config_mode` (`chmod 600`) across every `openclaw.json` write and restore path under `umask 0002`. Verified by **37** `nova-mind-memory` Vitest suites (`281 passed, 1 skipped`) and **`18/18`** installer BATS (`test_nova_mind_memory_install_869.bats` `9/9` + `test_nova_mind_memory_install_430.bats` `9/9`).
+
 ### 2026-12-20: Plan Reorderer Same-Table `CREATE TABLE` -> `ALTER TABLE` Edges, Implicit `SERIAL`/`IDENTITY` Sequences & AST Invariant Parity (#866)
 
 Closes both remaining table/sequence ordering gaps in `database/plan_reorder.py` uncovered by Graybeard's full 37-group (`G1..G37`) topological audit on `graybeard_memory`:
@@ -244,13 +253,7 @@ openclaw gateway restart
 
 **After (current):**
 ```bash
-./agent-install.sh  # Automatically installs turn-context plugin, enables memory-extract + session-init
-openclaw gateway restart
-```
-
-**After:**
-```bash
-./agent-install.sh  # Automatically enables hooks and prompts to restart gateway
+./agent-install.sh  # Automatically installs nova-mind-memory, memory-extract & turn-context plugins and enables session-init hook
 openclaw gateway restart
 ```
 
@@ -258,16 +261,16 @@ openclaw gateway restart
 - ✅ No manual configuration needed
 - ✅ Idempotent (safe to run multiple times)
 - ✅ Preserves existing hook configurations
-- ✅ Creates backups before modifying config
+- ✅ Stages mode-`0600` backup, validates with `openclaw config validate`, enforces `chmod 600`, and deletes the temporary backup once verified (`#869`)
 - ✅ Works with or without existing hooks section
 
 **Implementation:**
-The `enable-hooks.sh` script uses jq to safely patch the OpenClaw JSON config:
-- Creates hooks section if it doesn't exist
-- Enables hooks.enabled and hooks.internal.enabled
-- Adds all four nova-mind memory hooks with enabled: true
+The `enable-hooks.sh` script uses `jq` to safely patch the OpenClaw JSON config:
+- Creates `hooks` section (and generates `hooks.token` via `openssl rand -hex 32` if missing, `#724`)
+- Enables `hooks.enabled` and `hooks.internal.enabled`
+- Enables `session-init` in `hooks.internal.entries` (`semantic-recall` and `agent-turn-context` moved to `turn-context` plugin in `#182`; `memory-extract` moved to its own plugin in `#726`)
 - Preserves any existing hooks in the config
-- Creates timestamped backup of original config
+- Creates a mode-`0600` timestamped backup (`install -m 600`), enforces `chmod 600` on `openclaw.json`, runs `OPENCLAW_CONFIG_PATH="$CONFIG_FILE" openclaw config validate` (restoring `0600` byte-for-byte on failure), and deletes `$BACKUP_FILE` immediately on validation pass (`#869`)
 
 ### 2026-02-10: Multi-User Support and Portability
 

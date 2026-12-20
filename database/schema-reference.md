@@ -92,6 +92,10 @@
 > - Hardened `database/plan_reorder.py` (`#866`) with same-table `CreateStmt -> AlterTableStmt` hard edges across transaction/`CONCURRENTLY` barriers, non-`DROP` `CreateStmt` provider priority in `object_to_statement`, implicit `SERIAL`/`GENERATED ... AS IDENTITY` sequence `defines` via byte-exact PostgreSQL 16 63-byte `makeObjectName`, and independent raw-AST self-check parity in `validate_plan_invariants()` (6 `tests/test_plan_reorder*.py` suites: `189 passed, 1 skipped` + `19/19` BATS, including live zero-table full-`schema.sql` scratch-DB `pgschema` apply).
 > - Synchronized five pre-existing column-count drifts in the table below against `database/schema.sql` (`pglast` AST audit across all 109 `CreateStmt` tables): `agents` `38` → `39` (`heartbeat_isolated_session`), `ai_models` `16` → `20` (`default_params`, `capabilities`, `capabilities_verified_at`, `capabilities_gateway_version`), `events` `10` → `11` (`environment`), `events_archive` `11` → `12` (`environment`), and `work_queue` `15` → `17` (`completion_announced_at`, `terminal_state`). Also confirmed `entity_credibility` (10 columns) is now declared in `database/schema.sql`, `motivation_d100` carries 19 columns in `database/schema.sql` (including `weight`), and `agent_model_denylists` (8 columns) and `soul_protect_audit` (7 columns) are declared in `database/schema.sql` alongside `user_domains` (6 columns) for the next full table-list regeneration.
 
+> **SE Run #1668 Step 9 documentation audit (2026-12-20) — `nova-mind#869` updates:**
+> - `database/schema.sql` DDL, base table inventory, and column counts are unchanged (`database/check_schema_manifest.py` 7/7 pass).
+> - `nova-mind-memory` (`memory/plugins/nova-mind-memory/src/agent-db.ts` & `src/search.ts`) now queries `memory_type_priorities` (`SELECT source_type, priority::float8 AS priority FROM memory_type_priorities`) per agent with a 60-second TTL cache (merging `openclaw.json` `memory_type_priorities` overrides on top and degrading cleanly to `{}` on `42P01`/`42501` while preserving `health() === "ready"`), wraps all 4 registered tools in OpenClaw `2026.12.13`'s `AgentToolResult` `{ content, details }` envelope, defers eager DB pool warmup to `registerService.start()` (`<5s` CLI exit), and enforces `0600` mode + post-validate `.backup-*` cleanup across `enable-hooks.sh` and `agent-install.sh`.
+
 ## Tables
 
 | Table | Description | Columns |
@@ -156,7 +160,7 @@
 | media_tags | Tags/topics for media items. Helps with recommendations and search. | 6 |
 | memory_embeddings | 1024-dim `snowflake-arctic-embed2` vector embeddings + GIN FTS corpus for semantic memory search (`embedding_model` provenance column added in migration `090`, `#430`). Consumed by `nova-mind-memory` and `proactive-recall.py`. | 10 |
 | memory_embeddings_archive | Archived vector embeddings from semantic memory system. Historical embeddings for backup/analysis. | 11 |
-| memory_type_priorities | Priority weights for semantic recall by source_type. Higher = more likely to surface. NOVA can modify. | 5 |
+| memory_type_priorities | Priority weights for semantic recall by `source_type` (`numeric(3,2) DEFAULT 1.00`). Consumed by both `proactive-recall.py` (`turn-context`) and `nova-mind-memory` (`AgentDbRegistry.typePrioritiesFor(agentId)`, 60s TTL cache, overridden by `openclaw.json` `memory_type_priorities`, `#869`). Higher = more likely to surface. NOVA can modify. | 5 |
 | music_analysis | Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Managed by Erato. | 11 |
 | music_library | Music-specific metadata extending media_consumed. Managed by Erato. | 37 |
 | music_works | Original music compositions (AI-generated or human-composed). Complements music_library which holds collected external sources. | 42 |

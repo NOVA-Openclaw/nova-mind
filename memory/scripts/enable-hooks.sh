@@ -44,11 +44,14 @@ if ! jq empty "$CONFIG_FILE" 2>/dev/null; then
     exit 1
 fi
 
-# Create backup
+# Create backup — #869 (CONFIG_SAFETY/SECRETS_HYGIENE): install -m 600 so
+# no secret-bearing copy of openclaw.json ever sits on disk
+# world/group-readable (the previous bare `cp` inherited the ambient umask
+# and minted a 0664 backup under umask 0002).
 BACKUP_FILE="${CONFIG_FILE}.backup-$(date +%Y%m%d-%H%M%S)"
 if [ "$DRY_RUN" -eq 0 ]; then
-    cp "$CONFIG_FILE" "$BACKUP_FILE"
-    echo -e "${GREEN}✓${NC} Created backup: $BACKUP_FILE"
+    install -m 600 "$CONFIG_FILE" "$BACKUP_FILE"
+    echo -e "${GREEN}✓${NC} Created backup (mode 600): $BACKUP_FILE"
 else
     echo -e "${BLUE}[DRY-RUN]${NC} Would create backup: $BACKUP_FILE"
 fi
@@ -113,14 +116,39 @@ else . end |
 # Apply the filter
 if [ "$DRY_RUN" -eq 0 ]; then
     TEMP_FILE=$(mktemp)
-    if jq --arg token "$HOOKS_TOKEN" "$JQ_FILTER" "$CONFIG_FILE" > "$TEMP_FILE"; then
+    if jq --arg token "$HOOKS_TOKEN" "$JQ_FILTER" "$CONFIG_FILE" > "$TEMP_FILE" && jq empty "$TEMP_FILE" 2>/dev/null; then
+        # #869: mktemp created the tmp at 0600, but enforce the target mode
+        # anyway — a drifted 0664 config is REMEDIATED here, never widened,
+        # and every downstream check relies on 0600 exactly.
         mv "$TEMP_FILE" "$CONFIG_FILE"
+        chmod 600 "$CONFIG_FILE"
         echo -e "${GREEN}✓${NC} Config updated successfully"
     else
         echo -e "${RED}Error: Failed to update config${NC}"
         rm -f "$TEMP_FILE"
+        # Atomic rollback: restore the backup byte-for-byte, keep 600.
+        cp "$BACKUP_FILE" "$CONFIG_FILE"
+        chmod 600 "$CONFIG_FILE"
+        rm -f "$BACKUP_FILE"
         exit 1
     fi
+    # #869 (TC-869-016): post-edit validation when the CLI is available —
+    # a config that fails validation is rolled back from the backup and
+    # the script exits non-zero (OPENCLAW_CONFIG_PATH so the CLI validates
+    # THIS file, not whatever the live gateway runs).
+    if command -v openclaw &>/dev/null; then
+        if ! OPENCLAW_CONFIG_PATH="$CONFIG_FILE" openclaw config validate >/dev/null 2>&1; then
+            echo -e "${RED}Error: openclaw config validate failed — restoring config backup${NC}"
+            cp "$BACKUP_FILE" "$CONFIG_FILE"
+            chmod 600 "$CONFIG_FILE"
+            rm -f "$BACKUP_FILE"
+            exit 1
+        fi
+    fi
+    # #869 (UNIVERSAL/CONFIG_SAFETY): validation passed — the backup is a
+    # copy of live secrets with no reason to exist. Delete it (never keep
+    # .backup-* files "just in case").
+    rm -f "$BACKUP_FILE"
 else
     echo -e "${BLUE}[DRY-RUN]${NC} Would apply this configuration:"
     echo ""

@@ -33,7 +33,7 @@ CREATE TABLE ai_models (
 );
 
 -- Agent registry (minimal starter shape — the live `agents` table in a fully-installed
--- system has 38 columns, including context_type, thinking, allowed_subagents,
+-- system has 39 columns, including context_type, thinking, allowed_subagents,
 -- parent_agents, heartbeat_* fields, domain assignments, etc. See
 -- database/schema-reference.md or `\d agents` on a live install for the full
 -- current column set before building tooling against this table.

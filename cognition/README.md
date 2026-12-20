@@ -165,7 +165,7 @@ auto-detection of the host OpenClaw version for heartbeat config emission — se
 ### Requirements
 
 - The `agents` table must have the `notify_agent_config_changed()` trigger installed. The installer creates this automatically on fresh installs — no manual DB setup needed.
-- `gateway.reload.mode` must not be `"off"` (the installer sets it to `"hot"` if unset or disabled).
+- `gateway.reload.mode` should be `"hybrid"` for live file-watcher config reloads (`_configure_gateway_reload_mode` in `agent-install.sh` sets `"hybrid"` when unset or invalid while preserving an explicit `"off"` or `"hybrid"` setting and never writing the obsolete `"hot"` value, `#723`, enforcing `0600` permissions on `openclaw.json`, `#869`).
 
 ### Spawn Permissions (`allowed_subagents`)
 

@@ -334,12 +334,31 @@ function classifyConnectionError(err: { code?: string }): string {
   return "unreachable";
 }
 
+/**
+ * How long a per-agent `memory_type_priorities` load stays fresh (#869
+ * Area 3, TC-869-014).  WHY a TTL at all: the weights are read on the
+ * hybrid ranking path, and a per-SEARCH round trip would add ~1 RTT to
+ * every memory_search; one load per agent per minute is ~zero overhead
+ * while still picking up live weight edits within the TTL window.
+ */
+export const TYPE_PRIORITIES_TTL_MS = 60_000;
+
 export class AgentDbRegistry {
   private readonly entries = new Map<string, AgentEntry>();
   /** agentId -> in-flight probe promise; concurrent callers AWAIT it. */
   private readonly inflightOpens = new Map<string, Promise<AgentEntry>>();
   /** identity -> agentId that claimed it first. */
   private readonly identityClaims = new Map<string, string>();
+  /**
+   * #869 Area 3 (TC-869-014): per-agent `memory_type_priorities` weights
+   * + load time for the TTL.  Keyed by agentId — weights are per-AGENT
+   * (each <agent>_memory carries its own table), so cross-agent isolation
+   * is by construction.  Cleared by closeAll().
+   */
+  private readonly typePriorities = new Map<
+    string,
+    { value: Record<string, number>; loadedAt: number }
+  >();
   private readonly config: Pick<NormalizedPluginConfig, "agentDatabases" | "databaseDefaults">;
   private readonly poolFactory: PoolFactory;
   private readonly log: { warn: (m: string) => void; debug?: (m: string) => void };
@@ -616,8 +635,93 @@ export class AgentDbRegistry {
     };
   }
 
-  /** Close every pool (lifecycle tests / plugin close, C12's Area 18). */
+  /**
+   * #869 Area 3 (TC-869-012..015): load the agent's live
+   * `memory_type_priorities` weights with a per-agent TTL cache.
+   *
+   * WHY per-row validation (TC-869-015's c4a trap): hermetic catch-all
+   * fake pools answer unrecognized SELECTs with unrelated fixture rows,
+   * and node-pg returns `numeric` columns as STRINGS unless cast — the
+   * SQL casts `priority::float8`, but the loader still coerces via
+   * Number() and rejects non-finite/negative/blank rows instead of
+   * poisoning ranking with NaN (NaN comparisons would silently reorder
+   * or drop every weighted hit).
+   *
+   * WHY degrade to {} on ANY failure: a missing table (42P01, pre-schema
+   * DB), a permission denial (42501) or an unreachable DB must never
+   * break search — omitted types rank at DEFAULT_TYPE_WEIGHT (1.0) and
+   * health() stays READY (a priorities-read failure impairs nothing
+   * core: TC-869-015 explicitly requires "ready", not degraded).
+   *
+   * @returns the DB-backed weights ONLY (config overrides merge in the
+   *          caller — search.ts — so the cache holds raw DB truth).
+   */
+  async typePrioritiesFor(agentId: string): Promise<Record<string, number>> {
+    const cached = this.typePriorities.get(agentId);
+    // Date.now() per read: vi.useFakeTimers() controls it (TC-869-014's
+    // TTL-refresh step), and closeAll() drops the cache outright.
+    if (cached && Date.now() - cached.loadedAt < TYPE_PRIORITIES_TTL_MS) {
+      return cached.value;
+    }
+    let value: Record<string, number> = {};
+    try {
+      value = await this.withAgent(agentId, async (pool: AgentPoolLike) => {
+        // WHY the catch lives INSIDE the callback (TC-869-015): withAgent's
+        // own catch DEGRADES the entry on connection-class failures —
+      // and classifyConnectionError buckets ANY err.code (42P01 missing
+        // table, 42501 permission) into "unreachable" — which would flip
+        // health() to degraded/unavailable for a PRIORITIES-READ failure.
+        // A priorities read is pure metadata: its failure must leave the
+        // entry's status machine untouched, so the error dies here.
+        try {
+          const result = await pool.query(
+            `SELECT source_type, priority::float8 AS priority FROM memory_type_priorities`
+          );
+          const weights: Record<string, number> = {};
+          for (const row of (result.rows ?? []) as Array<Record<string, unknown>>) {
+            if (typeof row.source_type !== "string" || row.source_type.trim().length === 0) {
+              continue; // malformed fixture row: ignore, never rank on it
+            }
+            const priority = Number(row.priority);
+            if (
+              row.priority === null ||
+              row.priority === undefined ||
+              !Number.isFinite(priority) ||
+              priority < 0
+            ) {
+              continue;
+            }
+            weights[row.source_type] = priority;
+          }
+          return weights;
+        } catch {
+          // 42P01 / 42501 / anything: degrade to {} INSIDE the callback so
+          // withAgent still sees a SUCCESS and the entry stays ready.
+          return {};
+        }
+      });
+    } catch {
+      // Unreachable DB (withAgent threw): degrade to {} — same rule.
+    }
+    this.typePriorities.set(agentId, { value, loadedAt: Date.now() });
+    return value;
+  }
+
+  /**
+   * Close every pool (lifecycle tests / plugin close, C12's Area 18).
+   *
+   * #869 (Leak 2B fix, TC-869-010): drain the IN-FLIGHT opens BEFORE
+   * ending pools.  An openForAgent paused inside poolFactory/probe while
+   * closeAll runs would otherwise finish AFTER this.entries.clear(),
+   * leaving a fully-open pg.Pool referenced only by its orphaned entry
+   * — never ended (the 30s idleTimeoutMillis was the only thing that
+   * eventually reclaimed it).  Awaiting the in-flight probes first
+   * guarantees every pool lands in this.entries in time to be ended here.
+   */
   async closeAll(): Promise<void> {
+    const inflight = [...this.inflightOpens.values()];
+    this.inflightOpens.clear();
+    await Promise.allSettled(inflight);
     for (const entry of this.entries.values()) {
       try {
         await entry.pool?.end();
@@ -628,5 +732,6 @@ export class AgentDbRegistry {
     this.entries.clear();
     this.identityClaims.clear();
     this.inflightOpens.clear();
+    this.typePriorities.clear();
   }
 }

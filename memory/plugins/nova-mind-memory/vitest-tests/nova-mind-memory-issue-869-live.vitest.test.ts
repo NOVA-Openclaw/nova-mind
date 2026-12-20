@@ -326,9 +326,18 @@ for (const dispose of disposers) await dispose();
       // REAL DDL: the status/search/index surface's tables from
       // database/schema.sql + the plugin's real migrations (091 intents,
       // 092/093 maintenance state, 095 flush notes) — the installer path.
+      // The two enum TYPES are part of entity_facts' column set
+      // (assertion_intent / mutability_class) — extractSchemaDdl selects
+      // by object name, so they must be requested explicitly.
       await applyRealDdl({
         database: CLI_DB,
-        objects: ["entity_facts", "lessons", "memory_embeddings"],
+        objects: [
+          "assertion_intent_enum",
+          "mutability_class_enum",
+          "entity_facts",
+          "lessons",
+          "memory_embeddings",
+        ],
         migrations: [
           "091_nova_intents.sql",
           "092_maintenance_state.sql",

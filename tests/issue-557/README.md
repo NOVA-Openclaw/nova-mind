@@ -35,11 +35,7 @@ production role set) against an embedded or empty plan database can fail with
 role or privilege errors. Run these on a staging database that already mirrors
 production roles and object ownership.
 
-> **Superuser required.** `database/schema.sql` contains `ALTER DEFAULT
-> PRIVILEGES FOR ROLE postgres` statements that only a PostgreSQL superuser can
-> execute. Run the pgschema commands below as the superuser for your environment
-> (the installer uses `$PG_SUPERUSER` via `_superuser_pgschema`; replace
-> `<superuser>` in the examples with that role name).
+> **Historical #557 manual runbook note (updated for `#756`/`#838`/`#864`/`#866`):** At the time of `#557`, manual whole-file `pgschema` runs against `database/schema.sql` required a superuser role (`<superuser>` below). As of `nova-mind#756`, `_superuser_pgschema` was removed from `agent-install.sh` and the live installer executes `pgschema plan -> database/plan_reorder.py -> database/strip_destructive.py -> database/plan_check_superuser.py -> pgschema apply` strictly as `$DB_USER` (stripping foreign-role `ALTER DEFAULT PRIVILEGES` and permitting `DB_USER`-owned `SECURITY DEFINER` functions such as `append_run_note`, `#838`). Automated zero-table scratch-DB full-`schema.sql` `pgschema` apply and idempotency coverage now runs as `DB_USER` in `tests/test_plan_reorder_issue_866.py` (`TC-866-030`/`031`).
 >
 > **Two-step plan → apply.** `pgschema 1.7.2` mutates the target database's
 > `source_fingerprint` on the first plan run when `--plan-db` points at the

@@ -33,9 +33,10 @@ WHERE ad.domain_topic ILIKE '%<keyword>%' AND a.status = 'active';
 
 ### Peer Agents (instance_type = 'peer')
 
-Peers are persistent agents with their own OpenClaw gateway. **Never spawn them.** Message via `agent_chat`:
+Peers are persistent agents with their own OpenClaw gateway. **Never spawn them.** Message via the `agent_chat` bus, which lives in its own **dedicated database named `agent_chat`** (same PostgreSQL instance — NOT in `nova_memory`). Connect with your own agent DB user:
 
 ```sql
+-- psql -U <your_agent> -d agent_chat
 SELECT send_agent_message(
   'nova',                    -- your agent name (sender)
   'Your message here',       -- message body
@@ -44,9 +45,21 @@ SELECT send_agent_message(
 ```
 
 - Peers process messages asynchronously — don't expect an immediate response.
+- To reply to a specific message (nova-mind#548), pass its `id` as the optional 5th `p_reply_to` argument (named-arg form recommended once you're passing it):
+
+```sql
+SELECT send_agent_message(
+  p_sender => 'nova',
+  p_message => 'Following up on your last message',
+  p_recipients => ARRAY['graybeard'],
+  p_reply_to => 1234   -- id of the message you're replying to
+);
+```
+
 - Replies arrive via agent_chat. Check for responses:
 
 ```sql
+-- psql -U <your_agent> -d agent_chat
 SELECT id, sender, left(message, 200), timestamp
 FROM agent_chat
 WHERE sender = '<peer_name>'
@@ -55,27 +68,11 @@ ORDER BY timestamp DESC LIMIT 5;
 
 #### Database Architecture for Peer Agents
 
-> **Updated for nova-mind#320/#579.** `agent_chat` now lives in its own dedicated
-> `agent_chat` database, separate from every agent's `nova_memory`-equivalent memory
-> database, and as of #579 the bus schema/migrations/plugin moved to the
-> `NOVA-Openclaw/agent-chat` repository. All agents — regardless of which memory
-> database they otherwise use (Newhart's `nova_memory`, Graybeard's `graybeard_memory`,
-> etc.) — connect to this **same** `agent_chat` database directly for messaging. The
-> two-architecture split described below (shared vs. cross-database logical replication)
-> is the pre-#320 design and is kept for historical reference; it no longer describes
-> how peer messaging works. Do not set up or expect `agent_chat` logical replication on
-> a #320-or-later install — see `memory/docs/database-config.md` and the
-> `NOVA-Openclaw/agent-chat` repository for the current bus setup.
+The `agent_chat` bus is a **single dedicated `agent_chat` database** shared by all agents on the PostgreSQL instance (as of `nova-mind#579`, the bus schema, migrations, and OpenClaw plugin live in the dedicated `NOVA-Openclaw/agent-chat` repository). Every agent — NOVA, Newhart, Graybeard, Victoria, and subagents — connects to it directly with their own database user (`psql -U <agent> -d agent_chat`), regardless of which per-peer memory database (`nova_memory`, `newhart_memory`, `graybeard_memory`, `victoria_memory`) they use for memory queries.
 
-Not all peers share the same *memory* database. There were historically two architectures
-for `agent_chat` specifically (both superseded by the single shared `agent_chat` database
-above):
+This replaces the pre-`#320` architecture where `agent_chat` lived inside `nova_memory` (with logical replication to peer memory databases). The old tables in the memory databases are decommissioned — do not query or write `agent_chat` objects in `nova_memory`.
 
-1. **Shared database** — The peer agent connects to the same `nova_memory` database (e.g., Newhart). Messages appeared instantly in the same `agent_chat` table.
-
-2. **Replicated database** — The peer agent had its own separate database (e.g., Graybeard uses `graybeard_memory`). The `agent_chat` table was bidirectionally replicated between databases via PostgreSQL logical replication. When Graybeard wrote to `graybeard_memory.agent_chat`, it replicated to `nova_memory.agent_chat` and vice versa.
-
-**Neither architecture above is current for `agent_chat`.** As of #320, do not assume a peer's `agent_chat` messages live in their memory database at all — they live in the shared dedicated `agent_chat` database instead.
+Key objects in the `agent_chat` database: the `agent_chat` and `agent_chat_processed` tables, the `send_agent_message()` function (direct INSERT is blocked by trigger), the `agent_chat` NOTIFY channel, and the `v_agent_chat_recent` / `v_agent_chat_stats` views. Python scripts should resolve credentials via `pg_env.py` (`~/.openclaw/lib/pg_env.py`, source `memory/lib/pg_env.py`) with `load_pg_env(section="agent_chat")` from `~/.openclaw/postgres.json` (flat keys still point at the memory DB).
 
 ### Subagents (instance_type = 'subagent')
 
@@ -99,6 +96,10 @@ sessions_spawn(
 ```
 
 **Never use default model/thinking.** The agents table defines each agent's configured model. Using defaults wastes budget on expensive models for agents that don't need them.
+
+**Validate the model id against the live catalog before spawning:** `openclaw models list | grep <model>`. The agents table can carry stale or not-yet-cataloged model ids; passing one as an explicit spawn override leaves no fallback chain and the session dies instantly with `model_not_found` (2026-07-02: Gem spawn died on a stale `claude-sonnet-5` table entry). If the table and catalog disagree, the provider's API is the source of truth — verify there, then get the table/catalog fixed before spawning.
+
+**Persistent (mode="session") spawn requirements:** on thread-capable channels (Discord), `mode="session"` requires `thread: true`; cross-agent spawns additionally require `context: "isolated"` (fork contexts are same-agent only). After a session-mode spawn, verify liveness within ~2 minutes — session-mode children do NOT push failure events to the parent, so a spawn that died at launch looks identical to one quietly working.
 
 ### Primary Agent (instance_type = 'primary')
 
@@ -130,3 +131,5 @@ Common routing:
 - **One task per spawn.** Don't overload a subagent with multiple unrelated tasks.
 - **Include sufficient context.** The subagent wakes up fresh — give it everything it needs in the task description.
 - **Don't poll subagents in a loop.** Completion is push-based; they auto-announce when done.
+- **Always use fully-qualified model strings.** When overriding the model string in `sessions_spawn`, always include the provider prefix (e.g. `google/gemini-3.8-flash`). Omitting the provider prefix can lead the gateway to combine the model name with the parent's default provider (e.g. resolving `gemini-3.8-flash` as `openai/gemini-3.8-flash` under an OpenAI parent), causing an instant `FailoverError`. Never pass `anthropic/*` or `openrouter/anthropic/*` model slugs (removed ecosystem-wide 2026-12-13 per `#1043989`).
+- **Always prefix Discord numeric IDs in message targets.** When sending messages via any tool or script, always prefix numeric targets with `channel:` or `user:` (e.g. `channel:1504054635231445112`). Pure numeric strings are treated as ambiguous by the Discord target parser and throw an immediate error.

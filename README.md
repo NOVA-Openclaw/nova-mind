@@ -68,7 +68,7 @@ nova-mind/
 ├── database/        # Root-level unified schema (schema.sql, .pgschemaignore)
 ├── agent-install.sh # Unified installer (for agents with env pre-configured)
 ├── shell-install.sh # Interactive setup wrapper (for humans or SSH sessions)
-└── lib/             # Shared libraries (pg-env.sh, pg_env.py, env-loader.sh, etc.)
+└── lib/             # Installer peer-bus helper (agent-chat-peer-detection.sh; shared PG/env loaders live in memory/lib/, #789)
 ```
 
 ## Installation
@@ -83,7 +83,7 @@ bash agent-install.sh
 
 The installer is **idempotent** — safe to run multiple times. It installs all three subsystems in order (relationships → memory → cognition), applying only what has changed.
 
-Schema changes execute as `DB_USER` (`#756`) through peer-shadowed relation detection & scratch `.pgschemaignore` injection (`database/detect_peer_shadowed.py` + `database/inject_peer_shadowed_ignores.py`, `#1231`/`#838`) → `pgschema plan` → dependency-aware reorder (`database/plan_reorder.py`, `#597`/`#864`) → destructive & non-owned step stripping (`database/strip_destructive.py`, `#765`/`#838`) → superuser & ownership plan gate (`database/plan_check_superuser.py`, `#743`/`#838`) → `pgschema apply` → post-apply grant reconciliation (`database/filter_shadowed_grants.py` + `database/grant_reconcile_gate.py`, `#452`/`#756`). A failure at any schema-apply stage aborts the install with a nonzero exit code instead of continuing silently. See `ARCHITECTURE.md#installer-architecture` for details.
+Schema changes execute as `DB_USER` (`#756`) through peer-shadowed relation detection & scratch `.pgschemaignore` injection (`database/detect_peer_shadowed.py` + `database/inject_peer_shadowed_ignores.py`, `#1231`/`#838`) → `pgschema plan` → dependency-aware reorder (`database/plan_reorder.py`, `#597`/`#864`/`#866`) → destructive & non-owned step stripping (`database/strip_destructive.py`, `#765`/`#838`) → superuser & ownership plan gate (`database/plan_check_superuser.py`, `#743`/`#838`) → `pgschema apply` → post-apply grant reconciliation (`database/filter_shadowed_grants.py` + `database/grant_reconcile_gate.py`, `#452`/`#756`). A failure at any schema-apply stage aborts the install with a nonzero exit code instead of continuing silently. See `ARCHITECTURE.md#installer-architecture` for details.
 
 ### Prerequisites
 

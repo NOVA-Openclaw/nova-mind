@@ -19,12 +19,12 @@ psql -U nova -d nova_memory -h localhost -f pre-migrations/004-drop-deprecated-t
 psql -U nova -d nova_memory -h localhost -f pre-migrations/005-fix-snapshots-index.sql
 
 # Phase 2: Apply schema (actual installer invocation: pgschema plan writes a
-# plan JSON, then agent-install.sh runs database/plan_reorder.py against it
-# (dependency-aware reorder, nova-mind#597/#864) before pgschema apply consumes
-# the (reordered) plan — there is no --hazards flag; hazard/destructive-drop
-# detection is done by the installer via jq against the plan JSON before
-# calling apply, not by a pgschema flag; see the repo-root agent-install.sh
-# (the repo-root agent-install.sh is the only live installer)
+# plan JSON, then agent-install.sh runs database/plan_reorder.py
+# (dependency-aware reorder, nova-mind#597/#864/#866), database/strip_destructive.py
+# (destructive/non-owned step strip, #498/#765/#838), and
+# database/plan_check_superuser.py (fail-closed superuser/ownership gate,
+# #743/#838) before pgschema apply consumes the gated plan — there is no
+# --hazards pgschema flag; see the repo-root agent-install.sh, the only live installer)
 pgschema plan --host localhost --port 5432 --db nova_memory --user nova \
   --schema public --file database/schema.sql \
   --plan-host localhost --plan-port 5432 --plan-db nova_memory --plan-user nova \

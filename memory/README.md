@@ -46,7 +46,7 @@ This is the human-facing wrapper. It:
 This is the actual installer. It:
 - Installs shared library files to `~/.openclaw/lib/` (pg-env.sh, pg_env.py, env-loader.sh, etc.)
 - Creates and initializes the database (named `{username}_memory` by default)
-- Applies schema declaratively as `DB_USER` (`#756`) via `pgschema` (peer-shadowed detection [`database/detect_peer_shadowed.py` + `inject_peer_shadowed_ignores.py`, `#1231`/`#838`] → plan → dependency-aware reorder [`database/plan_reorder.py`, `#597`/`#864`] → destructive/non-owned strip [`database/strip_destructive.py`, `#765`/`#838`] → superuser/ownership gate [`database/plan_check_superuser.py`, `#743`/`#838`] → apply → post-apply grant reconciliation [`filter_shadowed_grants.py` + `grant_reconcile_gate.py`])
+- Applies schema declaratively as `DB_USER` (`#756`) via `pgschema` (peer-shadowed detection [`database/detect_peer_shadowed.py` + `inject_peer_shadowed_ignores.py`, `#1231`/`#838`] → plan → dependency-aware reorder [`database/plan_reorder.py`, `#597`/`#864`/`#866`] → destructive/non-owned strip [`database/strip_destructive.py`, `#765`/`#838`] → superuser/ownership gate [`database/plan_check_superuser.py`, `#743`/`#838`] → apply → post-apply grant reconciliation [`filter_shadowed_grants.py` + `grant_reconcile_gate.py`])
 - Installs hooks (`session-init`) to `~/.openclaw/hooks/` and builds/installs Plugin SDK plugins (`memory-extract` and `nova-mind-memory` to `~/.openclaw/extensions/`, `turn-context` to `~/.openclaw/plugins/`)
 - Copies scripts to `~/.openclaw/scripts/` and workspace `scripts/`
 - Installs skills to `~/.openclaw/skills/`
@@ -60,7 +60,7 @@ This is the actual installer. It:
 - `--force` — Force overwrite existing files
 - `--database NAME` or `-d NAME` — Override database name (default: `${USER}_memory`)
 
-> **Upgrading?** Re-running `agent-install.sh` on an existing installation is safe and runs strictly as `DB_USER` (`#756`). It detects peer-shadowed FDW views/foreign tables (`#1231`/`#838`), topologically reorders the `pgschema` plan by dependency (`#597`/`#864`), strips destructive and non-owned steps (`#498`/`#765`/`#838`), and enforces the fail-closed superuser/ownership plan gate (`#743`/`#838`) before applying; any unrecovered schema-apply stage failure aborts the install with a nonzero exit code.
+> **Upgrading?** Re-running `agent-install.sh` on an existing installation is safe and runs strictly as `DB_USER` (`#756`). It detects peer-shadowed FDW views/foreign tables (`#1231`/`#838`), topologically reorders the `pgschema` plan by dependency (`#597`/`#864`/`#866`), strips destructive and non-owned steps (`#498`/`#765`/`#838`), and enforces the fail-closed superuser/ownership plan gate (`#743`/`#838`) before applying; any unrecovered schema-apply stage failure aborts the install with a nonzero exit code.
 
 **After installation, plugins and hooks are auto-configured** (`agent-install.sh` registers and validates `memory-extract`, `nova-mind-memory`, and `turn-context` in `openclaw.json`; run manually only if needed):
 ```bash

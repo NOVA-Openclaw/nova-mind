@@ -3,7 +3,7 @@
 Created from SE #866 canary rollout (2026-09-21, newhart gateway).
 These are **pre-existing data state issues**, not schema bugs. Each gateway may hit a different subset depending on its data history. **Check before blind-applying.**
 
-Status reviewed 2026-12-19 against SE #1509 (`nova-mind#430` / `#860`), SE #1657 (`nova-mind#838`), and SE #1661 (`nova-mind#864` / `#862`) (items 1–2 and 8–9 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
+Status reviewed 2026-12-20 against SE #1509 (`nova-mind#430` / `#860`), SE #1657 (`nova-mind#838`), SE #1661 (`nova-mind#864` / `#862`), and SE #1664 (`nova-mind#866`) (items 1–2 and 8–10 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
 
 ---
 
@@ -135,9 +135,19 @@ REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
 
 ---
 
+## 10. Cross-Group `CREATE TABLE` -> `ALTER TABLE` Ordering & Implicit `SERIAL`/`IDENTITY` Sequence Dependencies (`#866`, SE #1664)
+
+**FIXED IN INSTALLER.** Graybeard's full 37-group (`G1..G37`) topological audit on `graybeard_memory` uncovered two remaining table/sequence ordering gaps when `CREATE TABLE` statements move across `CREATE INDEX CONCURRENTLY` barriers or when sequence privileges precede table creation:
+
+- **Same-table `CreateStmt -> AlterTableStmt` hard edges & provider priority (`database/plan_reorder.py`, Gap A):** `_build_statement_graph()` excludes `is_drop=True` statements from `object_to_statement`, gives the earliest non-`DROP` `CreateStmt` priority over any earlier `AlterTableStmt` for the `table:<t>` provider slot (covering `COMMENT`, `GRANT`, `CREATE INDEX [CONCURRENTLY]`, and cross-table FK circularity breakers), and adds hard non-relaxable `create_idx -> alter_idx` edges across transaction/`CONCURRENTLY` group barriers so an `ALTER TABLE <t>` can never execute before `CREATE TABLE <t>`.
+- **Implicit `SERIAL` / `GENERATED ... AS IDENTITY` sequence `defines` & PG 16 63-byte truncation (`database/plan_reorder.py`, Gap B):** `CreateStmt` and `AlterTableStmt` (`AT_AddColumn`) emit `table:<seq>` defines for `serial`/`smallserial`/`bigserial`/`serial2`/`serial4`/`serial8` and `CONSTR_IDENTITY` columns (guarding against `pglast v6.16`'s `ColumnDef.identity == '\x00'` trap) using `_pg_make_object_name(table, col, 'seq')` (exact PostgreSQL 16 `indexcmds.c` UTF-8 byte-decrement loop + `pg_mbcliplen` boundary clip), ordering all 1,253 sequence `GRANT`/`REVOKE`/`COMMENT`/`ALTER OWNER`/`ALTER SEQUENCE` steps across `database/schema.sql`'s 91 implicit sequences after table/column creation.
+- **Independent AST invariant parity & zero-table scratch-DB apply gate:** `validate_plan_invariants()` independently re-parses flattened steps from raw ASTs to verify `CreateStmt < AlterTableStmt (OBJECT_TABLE)` and `CreateStmt / AT_AddColumn < sequence metadata / AlterTableStmt(OBJECT_SEQUENCE) / AlterSeqStmt`, verified across 6 `tests/test_plan_reorder*.py` suites (`189 passed, 1 skipped`, including live zero-preexisting-application-table full-`schema.sql` scratch-DB `pgschema` apply in `TC-866-030`/`031`) and `19/19` BATS.
+
+---
+
 ## Apply Sequence
 
-1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` (`#597`/`#864`) → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`)
+1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` (`#597`/`#864`/`#866`) → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`)
 2. Work through items 3–5 above as needed (check each, don't blind-apply)
 3. Run `pgschema plan` → `pgschema apply` with `--auto-approve`
 4. If any group fails, fix the data issue, regenerate the plan (fingerprint changes), re-apply

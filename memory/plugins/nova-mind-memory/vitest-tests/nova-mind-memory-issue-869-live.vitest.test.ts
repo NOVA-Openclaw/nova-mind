@@ -337,6 +337,7 @@ for (const dispose of disposers) await dispose();
         objects: [
           "assertion_intent_enum",
           "mutability_class_enum",
+          "current_agent_id",
           "entities",
           "entity_facts",
           "lessons",

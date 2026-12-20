@@ -8,6 +8,29 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
+/**
+ * #869 (disclosed assertion-edit helper): unwrap the host's AgentToolResult
+ * envelope — { content: [{ type: "text", text }], details } — from a tool
+ * execute() result.  Asserts the full host contract (exactly the two keys,
+ * iterable non-empty text blocks, JSON round-trip deep-equals details) so
+ * migrated assertions run against the real payload.  Mirrors
+ * TEST-CASES-ISSUE-869.md §3.
+ */
+function expectAgentToolResult<T extends Record<string, unknown>>(res: unknown): T {
+  expect(res).toBeTruthy();
+  expect(typeof res).toBe("object");
+  const envelope = res as { content?: unknown; details?: unknown };
+  expect(Object.keys(envelope).sort()).toEqual(["content", "details"]);
+  expect(Array.isArray(envelope.content)).toBe(true);
+  const blocks = [...(envelope.content as Array<{ type: unknown; text: unknown }>)];
+  expect(blocks.length).toBeGreaterThanOrEqual(1);
+  expect(blocks[0].type).toBe("text");
+  expect(typeof blocks[0].text).toBe("string");
+  const parsed = JSON.parse(blocks[0].text as string);
+  expect(parsed).toEqual(envelope.details);
+  return envelope.details as T;
+}
 import { readFileSync } from "fs";
 import { join } from "path";
 import {
@@ -145,13 +168,14 @@ describe("nova-mind-memory C10a: tools-arm flush unit", () => {
       registry,
       ctx: { agentId: "nova", sessionKey: "agent:nova:main", memoryFlush: { flushId: "flush-1" } },
     });
-    const result = await tool.execute("t1", {
-      notes: "pre-compaction note",
-    });
     // A resolved error result, not a rejection: the host logs it and
-    // compaction proceeds (TC-430-064's pass condition).
-    expect((result as { status: string }).status).toBe("error");
-    expect(JSON.stringify(result)).toMatch(/unreachable|ECONNREFUSED/);
+    // compaction proceeds (TC-430-064's pass condition).  #869 (disclosed
+    // assertion edit): unwrap the envelope first; same semantics on details.
+    const deadDetails = expectAgentToolResult<{ status: string; error?: string }>(
+      await tool.execute("t1", { notes: "pre-compaction note" })
+    );
+    expect(deadDetails.status).toBe("error");
+    expect(String(deadDetails.error)).toMatch(/unreachable|ECONNREFUSED/);
   });
 
   // ── Parameter bounds + context guards ──
@@ -185,9 +209,13 @@ describe("nova-mind-memory C10a: tools-arm flush unit", () => {
       registry: makeRegistry(pool),
       ctx: { agentId: "nova", sessionKey: "agent:nova:main" },
     });
-    const result = await tool.execute("t1", { notes: "note" });
-    expect((result as { status: string }).status).toBe("error");
-    expect(JSON.stringify(result)).toMatch(/no flush id/);
+    // #869 (disclosed assertion edit): unwrap the envelope first; the
+    // original domain assertions (error shape + zero inserts) are kept.
+    const details = expectAgentToolResult<{ status: string; error?: string }>(
+      await tool.execute("t1", { notes: "note" })
+    );
+    expect(details.status).toBe("error");
+    expect(String(details.error)).toMatch(/no flush id/);
     expect(inserted).toBe(false);
   });
 

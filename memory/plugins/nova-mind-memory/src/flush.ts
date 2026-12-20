@@ -205,6 +205,7 @@ export function buildFlushToolsPlan(): {
 /* ── The persistence tool (the plan's persistenceToolNames[0]) ── */
 
 import type { AnyAgentTool } from "./plugin-types.js";
+import { jsonToolResult } from "./tool-result.js";
 
 /**
  * The flush-save tool: the ONLY write surface of the tools-arm flush.
@@ -217,10 +218,29 @@ import type { AnyAgentTool } from "./plugin-types.js";
  * The tool NEVER throws (TC-430-064): every failure — DB unreachable,
  * empty note, missing flush id — resolves to a clean error result the
  * host logs and skips; compaction proceeds.
+ *
+ * #869: every branch resolves through `jsonToolResult` so the payload
+ * rides the host's `{ content, details }` envelope.  This is load-bearing
+ * BEYOND activity recording / Code Mode: the host's flush persistence
+ * wrapper (`agent-tools.memory-flush.ts:74-86`) classifies a failed save
+ * through `result.details.status` / `result.details.error`
+ * (`tool-result-error.ts:49-82`); the pre-#869 raw `{ status: "error" }`
+ * returns had NO `details` member, so `isToolResultError(result)` was
+ * `false` and a FAILED flush save was recorded as a persistence SUCCESS.
  */
 export function createMemoryFlushSaveTool(params: {
   registry: import("./agent-db.js").AgentDbRegistry;
   ctx: Record<string, unknown>;
+  /**
+   * #869 CP-1 testability seam (mirrors persistFlushNote's own
+   * `deps.embedFn` pattern): production calls the real persistFlushNote;
+   * tests may inject a stub to drive the otherwise-unreachable generic
+   * `skipped` (non-duplicate) branch — the tool pre-guards empty notes
+   * and missing flush ids, and the only remaining skipped reason
+   * ("duplicate flush id") is mapped to the ok/deduped result, so the
+   * generic error mapping cannot be exercised through a real pool.
+   */
+  deps?: { persistFn?: typeof persistFlushNote };
 }): AnyAgentTool {
   const ctx = params.ctx ?? {};
   const agentId =
@@ -249,18 +269,23 @@ export function createMemoryFlushSaveTool(params: {
           : "";
       const notes = typeof input.notes === "string" ? input.notes : "";
       if (!notes.trim()) {
-        return { status: "error", error: "memory_flush_save: notes must be a non-empty string" };
+        return jsonToolResult({
+          status: "error",
+          error: "memory_flush_save: notes must be a non-empty string",
+        });
       }
       if (!flushId) {
         // Not a flush run (or the host context is absent): refuse — this
         // tool exists for the flush arm, and a flush-less write would
         // have no dedupe key.
-        return {
+        return jsonToolResult({
           status: "error",
           error: "memory_flush_save: no flush id in this run's context — save skipped",
-        };
+        });
       }
-      const result = await persistFlushNote({
+      // CP-1 seam: the real persist path in production, a stub in tests.
+      const persistFn = params.deps?.persistFn ?? persistFlushNote;
+      const result = await persistFn({
         registry: params.registry,
         agentId,
         sessionKey,
@@ -268,21 +293,31 @@ export function createMemoryFlushSaveTool(params: {
         notes,
       });
       if (result.status === "saved") {
-        return { status: "ok", saved: true, flushId: result.flushId };
+        return jsonToolResult({ status: "ok", saved: true, flushId: result.flushId });
       }
       if (result.status === "skipped") {
         // A duplicate flush id is a VERIFIED no-op, not an error: the
         // retried flush's note is already persisted.
         if (result.reason === "duplicate flush id") {
-          return { status: "ok", saved: false, deduped: true, flushId: result.flushId };
+          return jsonToolResult({
+            status: "ok",
+            saved: false,
+            deduped: true,
+            flushId: result.flushId,
+          });
         }
-        return { status: "error", error: `memory_flush_save: ${result.reason}` };
+        return jsonToolResult({
+          status: "error",
+          error: `memory_flush_save: ${result.reason}`,
+        });
       }
       // TC-430-064: a clean failure the host logs — compaction proceeds.
-      return {
+      // Wrapped so `details.status`/`details.error` classify it as a
+      // persistence FAILURE (see the function header's #869 note).
+      return jsonToolResult({
         status: "error",
         error: `memory_flush_save: database unavailable at flush time — ${result.reason}`,
-      };
+      });
     },
   };
 }

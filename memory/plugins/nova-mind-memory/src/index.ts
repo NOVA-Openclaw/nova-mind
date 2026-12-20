@@ -31,7 +31,8 @@ import { homedir, userInfo } from "node:os";
 // cycle with `require is not defined` (the package is "type": "module").
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import type { PluginApi } from "./plugin-types.js";
+import type { AgentToolResult, PluginApi } from "./plugin-types.js";
+import { jsonToolResult } from "./tool-result.js";
 import { buildMemoryCapability } from "./capability.js";
 import { createMemoryGetTool, createMemorySearchTool } from "./tools.js";
 import { AgentDbRegistry } from "./agent-db.js";
@@ -507,8 +508,13 @@ export default function register(api: PluginApi): void {
  * The intent tool: memory-core's create/list/cancel actions, executed
  * against the per-agent nova_intents store.  Identity comes from the
  * host-provided factory ctx, never from caller-supplied params.
+ *
+ * #869: exported for direct unit driving (TEST-CASES-ISSUE-869.md
+ * TC-869-005 names "the exported factory") — driving it through a full
+ * register() capture binds the tool to register's INTERNAL registry whose
+ * default pool factory a hermetic test cannot inject.
  */
-function createIntentTool(params: {
+export function createIntentTool(params: {
   registry: AgentDbRegistry;
   ctx: Record<string, unknown>;
 }): {
@@ -516,7 +522,9 @@ function createIntentTool(params: {
   label: string;
   description: string;
   parameters: unknown;
-  execute: (id: string, raw: unknown) => Promise<unknown>;
+  // #869 (CP-3): the host contract pins execute to the AgentToolResult
+  // envelope — no raw payload returns on any of the 7 branches.
+  execute: (id: string, raw: unknown) => Promise<AgentToolResult<unknown>>;
 } {
   const ctx = params.ctx ?? {};
   const agentId =
@@ -546,11 +554,17 @@ function createIntentTool(params: {
       const action = String(input.action ?? "");
       try {
         if (action === "create") {
-          return await createIntent({ registry: params.registry, agentId, input, ctx: turn });
+          // Wrapped per #869: createIntent resolves a NovaIntent or an
+          // { error } record — both are details payloads, never raw returns.
+          return jsonToolResult(
+            await createIntent({ registry: params.registry, agentId, input, ctx: turn })
+          );
         }
         if (action === "list") {
           const status = typeof input.status === "string" ? input.status : undefined;
-          return { intents: await listIntents({ registry: params.registry, agentId, status }) };
+          return jsonToolResult({
+            intents: await listIntents({ registry: params.registry, agentId, status }),
+          });
         }
         if (action === "cancel") {
           const cancelled = await cancelIntent({
@@ -558,12 +572,18 @@ function createIntentTool(params: {
             agentId,
             id: String(input.id ?? ""),
           });
-          return cancelled ?? { error: "intent not found or already terminal" };
+          return cancelled
+            ? jsonToolResult(cancelled)
+            : jsonToolResult({ error: "intent not found or already terminal" });
         }
-        return { error: `intent: unknown action '${action}' (create, list, cancel)` };
+        return jsonToolResult({
+          error: `intent: unknown action '${action}' (create, list, cancel)`,
+        });
       } catch (err) {
-        // Tools degrade, never crash the turn.
-        return { error: String((err as Error).message) };
+        // Tools degrade, never crash the turn.  Wrapped per #869 so the
+        // degraded { error } payload still satisfies activity recording
+        // and the Code Mode unwrap.
+        return jsonToolResult({ error: String((err as Error).message) });
       }
     },
   };
@@ -795,3 +815,8 @@ export {
   SESSION_HEADER_LINES,
   DEFAULT_GET_LINES,
 } from "./record-render.js";
+
+// #869: the host-contract envelope helper + type, re-exported for tests and
+// downstream consumers (every registered tool's execute resolves through it).
+export { jsonToolResult } from "./tool-result.js";
+export type { AgentToolResult } from "./plugin-types.js";

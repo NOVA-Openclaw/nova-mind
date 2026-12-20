@@ -18,6 +18,7 @@
  */
 
 import type { AnyAgentTool } from "./plugin-types.js";
+import { jsonToolResult } from "./tool-result.js";
 import type { AgentDbRegistry } from "./agent-db.js";
 import type { NormalizedPluginConfig } from "./config.js";
 import { resolveAgentIdFromSessionKey } from "./agent-db.js";
@@ -176,10 +177,20 @@ export function createMemorySearchTool(params: {
           ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
           config: params.config,
         });
-        return outcome;
+        // #869: the host contract requires the { content, details }
+        // envelope on EVERY branch — happy, degraded and catch alike
+        // (jsonToolResult documents the three live consumers).
+        return jsonToolResult(outcome);
       } catch (err) {
-        // Tools degrade, never crash the turn (TC-430-032's rule).
-        return { results: [], corpusOutcomes: {}, warning: String((err as Error).message) };
+        // Tools degrade, never crash the turn (TC-430-032's rule).  The
+        // degraded payload itself (empty results + actionable warning) is
+        // what the caller sees; the envelope wrap keeps activity
+        // recording and Code Mode unwrap working on this path too.
+        return jsonToolResult({
+          results: [],
+          corpusOutcomes: {},
+          warning: String((err as Error).message),
+        });
       }
     },
   };
@@ -272,7 +283,11 @@ export function createMemoryGetTool(params?: {
         const getParams = readGetParams(rawParams);
         if (!params?.registry) {
           // No registry in this throwaway context: degrade, never throw.
-          return { status: "error", error: "memory_get is not wired to a registry in this context" };
+          // Wrapped per #869 so every branch is envelope-shaped.
+          return jsonToolResult({
+            status: "error",
+            error: "memory_get is not wired to a registry in this context",
+          });
         }
         const ctx = params.ctx ?? {};
         const agentId =
@@ -297,9 +312,9 @@ export function createMemoryGetTool(params?: {
           ...getParams,
           ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
         });
-        return result;
+        return jsonToolResult(result);
       } catch (err) {
-        return { status: "error", error: String((err as Error).message) };
+        return jsonToolResult({ status: "error", error: String((err as Error).message) });
       }
     },
   };

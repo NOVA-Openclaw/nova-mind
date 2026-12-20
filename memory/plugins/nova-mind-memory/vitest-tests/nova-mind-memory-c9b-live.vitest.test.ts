@@ -41,6 +41,29 @@ import {
 } from "../src/index.ts";
 import register, { type PluginApi } from "../src/index.ts";
 
+/**
+ * #869 (disclosed assertion-edit helper): unwrap the host's AgentToolResult
+ * envelope — { content: [{ type: "text", text }], details } — from a tool
+ * execute() result.  Asserts the full host contract (exactly the two keys,
+ * iterable non-empty text blocks, JSON round-trip deep-equals details) so
+ * the migrated loop assertions run against the real payload.  Mirrors
+ * TEST-CASES-ISSUE-869.md §3.
+ */
+function expectAgentToolResult<T extends Record<string, unknown>>(res: unknown): T {
+  expect(res).toBeTruthy();
+  expect(typeof res).toBe("object");
+  const envelope = res as { content?: unknown; details?: unknown };
+  expect(Object.keys(envelope).sort()).toEqual(["content", "details"]);
+  expect(Array.isArray(envelope.content)).toBe(true);
+  const blocks = [...(envelope.content as Array<{ type: unknown; text: unknown }>)];
+  expect(blocks.length).toBeGreaterThanOrEqual(1);
+  expect(blocks[0].type).toBe("text");
+  expect(typeof blocks[0].text).toBe("string");
+  const parsed = JSON.parse(blocks[0].text as string);
+  expect(parsed).toEqual(envelope.details);
+  return envelope.details as T;
+}
+
 const SOCKET_HOST = "/var/run/postgresql";
 const PREFIX = `nova_mind_430_c9_${process.pid.toString(36)}${Date.now().toString(36).slice(-4)}`;
 const DB_NAME = `${PREFIX}_nova`;
@@ -365,30 +388,38 @@ describe("nova-mind-memory C9b live: pass 4 promotion + write boundary against r
         channelId: "channel:C9B",
         senderId: "tester",
       };
-      // Drive each tool with maximal-write-intent inputs.
+      // Drive each tool with maximal-write-intent inputs.  #869 (disclosed
+      // assertion edit): every execute() now resolves the host's { content,
+      // details } envelope — the loop asserts the full envelope on all five
+      // calls (4 tools, intent driven twice) so the boundary witness below
+      // proves no write escaped THROUGH a valid envelope.
       for (const { name, make } of toolFactories) {
         const tool = make(ctx);
         expect(tool.name).toBeTruthy();
         if (name === "memory_search" || tool.name === "memory_search") {
-          await tool.execute("t-search", { query: "telescope calibration" });
+          expectAgentToolResult(await tool.execute("t-search", { query: "telescope calibration" }));
         } else if (name === "memory_get" || tool.name === "memory_get") {
-          await tool.execute("t-get", { path: "entity_facts:1" });
+          expectAgentToolResult(await tool.execute("t-get", { path: "entity_facts:1" }));
         } else if (name === "intent" || tool.name === "intent") {
           // intent: create + list + cancel (the TC-430-106 adjacent
           // write — it must land in nova_intents, NEVER entity_facts).
-          await tool.execute("t-intent-create", {
-            action: "create",
-            description: "c9b boundary probe intent",
-            triggerKeywords: ["c9b-probe"],
-            scope: "channel",
-          });
-          await tool.execute("t-intent-list", { action: "list" });
+          expectAgentToolResult(
+            await tool.execute("t-intent-create", {
+              action: "create",
+              description: "c9b boundary probe intent",
+              triggerKeywords: ["c9b-probe"],
+              scope: "channel",
+            })
+          );
+          expectAgentToolResult(await tool.execute("t-intent-list", { action: "list" }));
         } else {
           // memory_flush_save (C10): outside a flush run this ctx has NO
           // memoryFlush.flushId, so the tool refuses — zero writes of any
           // kind, let alone entity_facts.
-          const flushResult = await tool.execute("t-flush", { notes: "probe" });
-          expect((flushResult as { status: string }).status).toBe("error");
+          const flushDetails = expectAgentToolResult<{ status: string }>(
+            await tool.execute("t-flush", { notes: "probe" })
+          );
+          expect(flushDetails.status).toBe("error");
         }
       }
 

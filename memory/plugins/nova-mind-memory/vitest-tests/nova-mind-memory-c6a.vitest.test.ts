@@ -1,6 +1,29 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 /**
+ * #869 (disclosed assertion-edit helper): unwrap the host's AgentToolResult
+ * envelope — { content: [{ type: "text", text }], details } — from a tool
+ * execute() result.  Asserts the full host contract (exactly the two keys,
+ * iterable non-empty text blocks, JSON round-trip deep-equals details) so
+ * migrated assertions still run against the real payload.  Mirrors
+ * TEST-CASES-ISSUE-869.md §3.
+ */
+function expectAgentToolResult<T extends Record<string, unknown>>(res: unknown): T {
+  expect(res).toBeTruthy();
+  expect(typeof res).toBe("object");
+  const envelope = res as { content?: unknown; details?: unknown };
+  expect(Object.keys(envelope).sort()).toEqual(["content", "details"]);
+  expect(Array.isArray(envelope.content)).toBe(true);
+  const blocks = [...(envelope.content as Array<{ type: unknown; text: unknown }>)];
+  expect(blocks.length).toBeGreaterThanOrEqual(1);
+  expect(blocks[0].type).toBe("text");
+  expect(typeof blocks[0].text).toBe("string");
+  const parsed = JSON.parse(blocks[0].text as string);
+  expect(parsed).toEqual(envelope.details);
+  return envelope.details as T;
+}
+
+/**
  * C6a unit tests: memory_get — path validation, deterministic rendering,
  * windowing, audience scoping and status semantics — hermetic (recording
  * fake pools).  Per the dc8d81d lesson, every SQL path here ALSO runs
@@ -357,14 +380,22 @@ describe("C5-verify LOW finding: string parameter maxLength bounds", () => {
     const search = createMemorySearchTool({ registry, config: normalizePluginConfig({}) });
     // 2001 chars — one over the documented bound.
     const oversized = "x".repeat(2001);
-    const searchResult = (await search.execute("t", { query: oversized })) as Record<string, unknown>;
-    expect(String(searchResult.warning)).toMatch(/exceeds 2000 characters/);
+    // #869 (disclosed assertion edit): unwrap the { content, details } envelope
+    // first, then keep every original domain assertion on `details`.
+    const searchDetails = expectAgentToolResult<{
+      results: unknown[];
+      corpusOutcomes: Record<string, unknown>;
+      warning?: string;
+    }>(await search.execute("t", { query: oversized }));
+    expect(String(searchDetails.warning)).toMatch(/exceeds 2000 characters/);
 
     const got = createMemoryGetTool({ registry });
     const longPath = `lesson:${"y".repeat(300)}`;
-    const getResult = (await got.execute("t", { path: longPath })) as Record<string, unknown>;
-    expect(getResult.status).toBe("error");
-    expect(String(getResult.error)).toMatch(/exceeds 200 characters|does not address/);
+    const getDetails = expectAgentToolResult<{ status: string; error?: string }>(
+      await got.execute("t", { path: longPath })
+    );
+    expect(getDetails.status).toBe("error");
+    expect(String(getDetails.error)).toMatch(/exceeds 200 characters|does not address/);
 
     // ZERO queries issued: both rejections fired before any pool I/O
     // (parseMemoryPath's 200-char class check and the tool-side bound).

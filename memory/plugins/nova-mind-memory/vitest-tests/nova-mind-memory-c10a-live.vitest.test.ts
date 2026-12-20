@@ -20,6 +20,29 @@
  */
 
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
+
+/**
+ * #869 (disclosed assertion-edit helper): unwrap the host's AgentToolResult
+ * envelope — { content: [{ type: "text", text }], details } — from a tool
+ * execute() result.  Asserts the full host contract (exactly the two keys,
+ * iterable non-empty text blocks, JSON round-trip deep-equals details) so
+ * migrated assertions run against the real payload.  Mirrors
+ * TEST-CASES-ISSUE-869.md §3.
+ */
+function expectAgentToolResult<T extends Record<string, unknown>>(res: unknown): T {
+  expect(res).toBeTruthy();
+  expect(typeof res).toBe("object");
+  const envelope = res as { content?: unknown; details?: unknown };
+  expect(Object.keys(envelope).sort()).toEqual(["content", "details"]);
+  expect(Array.isArray(envelope.content)).toBe(true);
+  const blocks = [...(envelope.content as Array<{ type: unknown; text: unknown }>)];
+  expect(blocks.length).toBeGreaterThanOrEqual(1);
+  expect(blocks[0].type).toBe("text");
+  expect(typeof blocks[0].text).toBe("string");
+  const parsed = JSON.parse(blocks[0].text as string);
+  expect(parsed).toEqual(envelope.details);
+  return envelope.details as T;
+}
 import * as os from "os";
 import { join } from "path";
 import { execFile } from "child_process";
@@ -352,13 +375,17 @@ describe("nova-mind-memory C10a live: tools-arm flush against real DDL", () => {
           memoryFlush: { flushId: "c10a-dead" },
         },
       });
-      const result = await tool.execute("t-dead", { notes: "pre-compaction note" });
       // Never a rejection: a clean error result the host logs; compaction
-      // is NOT blocked (TC-430-064's pass condition).
-      expect((result as { status: string }).status).toBe("error");
+      // is NOT blocked (TC-430-064's pass condition).  #869 (disclosed
+      // assertion edit): unwrap the { content, details } envelope first;
+      // the original domain assertions move onto `details` unchanged.
+      const details = expectAgentToolResult<{ status: string; error?: string }>(
+        await tool.execute("t-dead", { notes: "pre-compaction note" })
+      );
+      expect(details.status).toBe("error");
       // The stable prefix is the contract: a CLEAN contained failure the
       // host logs and skips (the driver detail behind it varies).
-      expect(JSON.stringify(result)).toMatch(/database unavailable at flush time/);
+      expect(String(details.error)).toMatch(/database unavailable at flush time/);
     },
     60_000
   );

@@ -46,6 +46,19 @@ TMPDIRS=()
 cleanup_tmp() { rm -f "${TMPFILES[@]}"; rm -rf "${TMPDIRS[@]}"; }
 trap cleanup_tmp EXIT
 
+# Helper (#869, TC-869-016/017): enforce mode 600 on openclaw.json after
+# EVERY write path that replaces or edits it.  WHY not rely on the write
+# itself: `jq ... > tmp && mv tmp cfg` creates the tmp under the AMBIENT
+# umask (0664 under umask 0002) and `mv` preserves the tmp's mode over the
+# destination; a bare `cp src dst` over an EXISTING dst keeps the dst
+# inode's mode (a drifted 0664 config stays 0664).  openclaw.json carries
+# bot tokens, API keys and DB passwords — every copy in flight must be
+# owner-only (0600), from BOTH initial modes (0600 must not widen, 0664
+# must remediate).
+_enforce_openclaw_config_mode() {
+    chmod 600 "$1"
+}
+
 # Helper (D8, nova-mind#860, TC-430-INST-003): commit a STAGED config edit.
 # Backs up the live config (0600), moves the staged file into place,
 # validates with OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate when
@@ -81,11 +94,13 @@ _commit_staged_config() {
         VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
         return 1
     fi
+    _enforce_openclaw_config_mode "$cfg"
 
     if command -v openclaw &>/dev/null; then
         if ! OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate >/dev/null 2>&1; then
             echo -e "  ${CROSS_MARK} openclaw config validate failed — restoring config backup"
             cp "$cfg_backup" "$cfg"
+            _enforce_openclaw_config_mode "$cfg"
             rm -f "$cfg_backup"
             VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
             return 1
@@ -314,7 +329,7 @@ _install_memory_extract_plugin() {
         # .hooks.internal.entries["memory-extract"].enabled. Delete the whole
         # object, but only after the plugin entry has been verified (#1231).
         if jq -e '.hooks.internal.entries["memory-extract"]' "$cfg" &>/dev/null; then
-            if jq 'del(.hooks.internal.entries["memory-extract"])' "$cfg" >"$cfg_tmp" && mv "$cfg_tmp" "$cfg"; then
+            if jq 'del(.hooks.internal.entries["memory-extract"])' "$cfg" >"$cfg_tmp" && mv "$cfg_tmp" "$cfg" && _enforce_openclaw_config_mode "$cfg"; then
                 echo -e "  ${CHECK_MARK} Removed memory-extract hook entry from config"
             else
                 echo -e "  ${CROSS_MARK} Could not remove memory-extract hook entry from config"
@@ -442,13 +457,18 @@ _nova_mind_memory_config_edit() {
 
     # Apply, then validate with the OpenClaw CLI when available; restore the
     # backup on any validation failure.
+    # #869 (TC-869-017): `cp` over an existing dst keeps the DST inode's
+    # mode — a drifted 0664 config would STAY 0664 through this edit; the
+    # enforcement call remediates it to 0600.
     cp "$cfg_proposed" "$cfg"
+    _enforce_openclaw_config_mode "$cfg"
     if command -v openclaw &>/dev/null; then
         # D13b / Gem polish #4 on #855: OPENCLAW_CONFIG_PATH so the CLI
         # validates THIS config file, not whatever the live gateway runs.
         if ! OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate >/dev/null 2>&1; then
             echo -e "  ${CROSS_MARK} openclaw config validate failed — restoring config backup"
             cp "$cfg_backup" "$cfg"
+            _enforce_openclaw_config_mode "$cfg"
             rm -f "$cfg_proposed" "$cfg_backup"
             VERIFICATION_ERRORS=$((VERIFICATION_ERRORS + 1))
             return 1
@@ -753,6 +773,7 @@ _install_turn_context_plugin() {
               }
         ' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
             mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+            _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
             echo -e "  ${CHECK_MARK} Plugin enabled in OpenClaw config" || \
             echo -e "  ${WARNING} Could not enable plugin in config"
     fi
@@ -782,6 +803,7 @@ _configure_gateway_reload_mode() {
 
     jq '.gateway.reload.mode = "hybrid"' "$config_file" >"$config_file.tmp" && \
         mv "$config_file.tmp" "$config_file" && \
+        _enforce_openclaw_config_mode "$config_file" && \
         echo -e "  ${CHECK_MARK} Set gateway.reload.mode = \"hybrid\"" || \
         echo -e "  ${WARNING} Could not set gateway.reload.mode"
 }
@@ -1186,7 +1208,7 @@ _configure_agents_entries_include() {
                 echo -e "  ${CHECK_MARK} agents.entries already uses \$include: $EXISTING_ENTRIES_INCLUDE"
             else
                 if jq 'del(.agents.list) | .agents.entries = { "$include": "./agents.json" }' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                   mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG"; then
+                   mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && _enforce_openclaw_config_mode "$OPENCLAW_CONFIG"; then
                     echo -e "  ${CHECK_MARK} Set agents.entries = { \"\$include\": \"./agents.json\" }"
                 else
                     echo -e "  ${WARNING} Could not set agents.entries \$include directive"
@@ -1269,6 +1291,7 @@ install_metacognition_plugin() {
               }
         ' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
             mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+            _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
             echo -e "    ${CHECK_MARK} $plugin_name enabled in OpenClaw config" || \
             echo -e "    ${WARNING} Could not enable $plugin_name in config"
     fi
@@ -3751,6 +3774,7 @@ if [ -d "$AGENT_CONFIG_SYNC_SOURCE" ]; then
             }' \
             "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
             mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+            _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
             echo -e "  ${CHECK_MARK} agent_config_sync plugin enabled" || \
             echo -e "  ${WARNING} Could not enable agent_config_sync plugin"
 
@@ -3758,6 +3782,7 @@ if [ -d "$AGENT_CONFIG_SYNC_SOURCE" ]; then
         if jq -e '.hooks.internal.entries["agent-config-db"]' "$OPENCLAW_CONFIG" &>/dev/null; then
             jq 'del(.hooks.internal.entries["agent-config-db"])' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
                 mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+                _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
                 echo -e "  ${CHECK_MARK} Removed agent-config-db hook from config" || \
                 echo -e "  ${WARNING} Could not remove agent-config-db hook from config"
         fi
@@ -3776,6 +3801,7 @@ if [ -d "$AGENT_CONFIG_SYNC_SOURCE" ]; then
         if [ -z "$EXISTING_DEPTH" ]; then
             jq '.agents.defaults.subagents.maxSpawnDepth = 5' "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
                 mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+                _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
                 echo -e "  ${CHECK_MARK} Set maxSpawnDepth = 5" || \
                 echo -e "  ${WARNING} Could not set maxSpawnDepth"
         else
@@ -3968,6 +3994,7 @@ if [ -f "$OPENCLAW_CONFIG" ] && command -v jq &>/dev/null; then
         jq --arg bashenv "$BASH_ENV_FILE" '.env.vars.BASH_ENV = $bashenv' \
             "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
             mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && \
+            _enforce_openclaw_config_mode "$OPENCLAW_CONFIG" && \
             echo -e "  ${CHECK_MARK} Added BASH_ENV to OpenClaw config" || \
             echo -e "  ${WARNING} Could not update config with BASH_ENV"
     fi
@@ -3993,7 +4020,7 @@ if [ -f "$OPENCLAW_CONFIG" ] && command -v jq &>/dev/null; then
             HOOKS_TOKEN=$(openssl rand -hex 32)
             if jq --arg token "$HOOKS_TOKEN" '.hooks.token = $token' \
                     "$OPENCLAW_CONFIG" >"$OPENCLAW_CONFIG.tmp" && \
-                    mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG"; then
+                    mv "$OPENCLAW_CONFIG.tmp" "$OPENCLAW_CONFIG" && _enforce_openclaw_config_mode "$OPENCLAW_CONFIG"; then
                 echo -e "  ${CHECK_MARK} Generated hooks.token"
             else
                 echo -e "  ${CROSS_MARK} Could not set hooks.token"

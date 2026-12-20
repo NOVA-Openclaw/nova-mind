@@ -326,10 +326,12 @@ for (const dispose of disposers) await dispose();
       // REAL DDL: the status/search/index surface's tables from
       // database/schema.sql + the plugin's real migrations (091 intents,
       // 092/093 maintenance state, 095 flush notes) — the installer path.
-      // The two enum TYPES are part of entity_facts' column set
-      // (assertion_intent / mutability_class), and `entities` is its
-      // parent table — extractSchemaDdl selects by object name, so every
-      // dependency must be requested explicitly.
+      // Dependency closure (extractSchemaDdl selects by object name, so
+      // every dep must be requested explicitly): the two enum TYPES are
+      // entity_facts' assertion_intent/mutability_class columns; entities
+      // is its parent; channel_sessions/channel_transcripts are its
+      // source_channel_* inline-FK targets (channel_transcripts in turn
+      // FKs to entities + channel_sessions).
       await applyRealDdl({
         database: CLI_DB,
         objects: [
@@ -339,6 +341,8 @@ for (const dispose of disposers) await dispose();
           "entity_facts",
           "lessons",
           "memory_embeddings",
+          "channel_sessions",
+          "channel_transcripts",
         ],
         migrations: [
           "091_nova_intents.sql",

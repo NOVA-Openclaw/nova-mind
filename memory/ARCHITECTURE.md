@@ -209,16 +209,17 @@ UPDATE memory_type_priorities SET priority = N WHERE source_type = 'lesson';
 
 **Detection:**
 ```sql
--- Find potentially orphaned embeddings
+-- Find potentially orphaned embeddings (source_id is TEXT; cast integer PKs to ::text)
 SELECT me.id, me.source_type, me.source_id
 FROM memory_embeddings me
-LEFT JOIN entity_facts ef ON me.source_type = 'entity_fact' AND me.source_id = ef.id
-LEFT JOIN lessons l ON me.source_type = 'lesson' AND me.source_id = l.id
+LEFT JOIN entity_facts ef ON me.source_type = 'entity_fact' AND me.source_id = ef.id::text
+LEFT JOIN lessons l ON me.source_type = 'lesson' AND me.source_id = l.id::text
 -- ... repeat for each source_type
-WHERE me.source_type = 'entity_fact' AND ef.id IS NULL;
+WHERE (me.source_type = 'entity_fact' AND ef.id IS NULL)
+   OR (me.source_type = 'lesson' AND l.id IS NULL);
 ```
 
-**Prevention:** Add cascading cleanup hooks that remove embeddings when source records are deleted. The `memory-maintenance.py` script handles some cleanup but does not yet detect ghost embeddings automatically.
+**Prevention (⚠️ Partial automatic coverage):** `memory-maintenance.py`'s `clean_orphaned_embeddings()` step automatically deletes orphaned `memory_embeddings` rows for `source_type IN ('entity_fact', 'entity')` on every maintenance run. Other `source_type` values (`lesson`, `library`, chunked `memory_file`/`daily_log`, `research`) do not yet have automatic orphan cleanup and still require manual `LEFT JOIN` queries or `--reindex-files` rebuilds.
 
 ## Memory Extraction Pipeline
 

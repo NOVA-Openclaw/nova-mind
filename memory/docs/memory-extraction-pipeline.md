@@ -315,11 +315,14 @@ Real-time extraction context resolution happens per-message via the plugin's own
 # 1. PostgreSQL with the nova-mind database, schema applied via pgschema
 #    (see memory/INSTALLATION.md for the full installer-based flow)
 
-# 2. Secrets (nova-workspace#309): extract_memories.py reads OPENROUTER_API_KEY,
-#    resolved via nova-op from the per-agent item map
-#    (~/.openclaw/scripts/nova-op-item-map.json) rather than a plaintext export —
-#    see memory/INSTALLATION.md's "Exec Secret Provider Requirements" section.
-#    An already-set environment variable still wins without calling nova-op.
+# 2. Secrets (nova-workspace#309, nova-mind#818): extract_memories.py reads
+#    OPENROUTER_API_KEY via load_openclaw_env(keys=["OPENROUTER_API_KEY"]),
+#    resolving only that key via nova-op (PATH -> $HOME/.local/bin/nova-op,
+#    timeout_s=15) from ~/.openclaw/scripts/nova-op-item-map.json rather than a
+#    plaintext export — see memory/INSTALLATION.md's "Exec Secret Provider
+#    Requirements" section. An already-set non-empty environment variable wins
+#    without opening the item map or calling nova-op. (dedup_helper.py and
+#    confidence_helper.py are DB-only and make zero nova-op calls.)
 
 # 3. Required tools
 sudo apt install postgresql-client jq curl
@@ -408,7 +411,7 @@ tail -50 ~/.openclaw/logs/memory-catchup.log
 ```
 
 **Solutions:**
-1. **Missing API key:** `extract_memories.py` needs `OPENROUTER_API_KEY` (not `ANTHROPIC_API_KEY` — see `memory/README.md`'s Environment Variables section for the distinction), resolved via a SecretRef/`secrets.providers` exec provider for the real-time plugin path or via `nova-op` + the per-agent item map for the `memory-catchup.sh`/`extraction-replay.sh` cron paths (nova-workspace#309). Verify the relevant resolution path is configured and non-empty in the hook process or cron environment.
+1. **Missing API key:** `extract_memories.py` needs `OPENROUTER_API_KEY` (not `ANTHROPIC_API_KEY` — see `memory/README.md`'s Environment Variables section for the distinction), resolved via a SecretRef/`secrets.providers` exec provider for the real-time plugin path or via `env_loader.py`'s `load_openclaw_env(keys=["OPENROUTER_API_KEY"])` (`nova-op` on `PATH` or `$HOME/.local/bin/nova-op` + `~/.openclaw/scripts/nova-op-item-map.json`, `nova-workspace#309` / `nova-mind#818`) for standalone/cron invocations. Note that transient `nova-op` runtime failures now emit a stderr warning and skip the key (`#818`), after which `extract_memories.py` exits non-zero if `OPENROUTER_API_KEY` remains unset — check captured `stderr_tail` in `extraction_failures` or cron logs.
 2. **Script permissions:** `chmod +x memory/scripts/*.sh memory/scripts/*.py`
 3. **Path issues:** Use absolute paths in crontab
 4. **PostgreSQL down:** `sudo systemctl start postgresql`
@@ -501,7 +504,7 @@ CREATE INDEX idx_entity_facts_key ON entity_facts(key);
 CREATE INDEX idx_entity_facts_entity_id ON entity_facts(entity_id);
 
 -- Speed up timeline queries
-CREATE INDEX idx_events_date ON events(date);
+CREATE INDEX IF NOT EXISTS idx_events_date ON events(event_date);
 ```
 
 ## Next Steps

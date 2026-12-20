@@ -203,7 +203,7 @@ and (except Bash) an optional `section` argument:
 
 ```
 shell-install.sh
-  └─ Sources lib/pg-env.sh early (load_pg_env available throughout)
+  └─ Sources memory/lib/pg-env.sh early (load_pg_env available throughout, #789)
   └─ Prompts for DB credentials → writes ~/.openclaw/postgres.json
   └─ Calls load_pg_env() → tests reachability via psql
   └─ Warns if PGPASSWORD is empty for a TCP host
@@ -211,7 +211,7 @@ shell-install.sh
   └─ execs agent-install.sh
 
 agent-install.sh
-  └─ Installs lib/ → ~/.openclaw/lib/
+  └─ Installs memory/lib/ → ~/.openclaw/lib/
   └─ source ~/.openclaw/lib/pg-env.sh → load_pg_env() → reads postgres.json → creates memory DB & runs migrations
   └─ Detects optional agent_chat bus (postgres.json section/DB probe)
   └─ If present, invokes ${AGENT_CHAT_REPO:-$HOME/agent-chat}/register-agent.sh then install-plugin.sh

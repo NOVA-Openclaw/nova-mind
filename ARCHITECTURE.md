@@ -290,7 +290,7 @@ The unified installer (`agent‑install.sh`) is idempotent and declarative:
 - **Schema-Apply Exit-Code Gate (#597, #743, #838):** The installer hard-fails (`exit 1`) on any unrecovered schema-apply-stage error (role/DB bootstrap, pre-migrations, renames, peer-shadowed detection, plan, reorder, strip, superuser/ownership gate, apply, or grant reconciliation/verification) rather than warning and exiting 0.
 - **Non-Superuser Schema Execution & First-Install Bootstrap (#624, #659, #661–#664, #756):** `PG_SUPERUSER` is invoked **only** by `_bootstrap_role_and_database()` on first install when the agent role (`$DB_USER`) or database (`$DB_NAME`) does not yet exist (to create the role, database, and `vector` extension, or print out-of-band DBA prep SQL if superuser credentials were not supplied). Once the role and database exist, all schema management runs as `DB_USER` (`#756`): `schema.sql` strips `ALTER DEFAULT PRIVILEGES FOR ROLE nova` at dump time (`#659`); schema-mutating pre-migrations guard with `to_regclass(...) IS NOT NULL` (`#662`) and stage via `/tmp` (`#663`); and the `pgschema` cycle uses a dedicated non-sticky `mktemp -d` scratch directory (`#664`). **Historical note (#667 → resolved by #612):** headless installs previously hit `systemctl --user daemon-reload` inside `_install_pg_notify_listener`, which was removed from `nova-mind` and relocated to `nova-workspace` in `nova-mind#612` (see Postmortem below).
 - **Anti-Clobber Schema Manifest (#624):** `database/.schema-manifest.toml` enumerates hand-authored schema objects and properties (`append_run_note(integer, text)` and `roll_d100()` under `[functions]`, `weight numeric DEFAULT 1 NOT NULL,` under `[columns]`, and `SECURITY DEFINER` + `SET search_path = public` assertions on both functions under `[function_security]` — 7 checks total) that the automated dump-and-sync path must never remove. `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) checks manifest patterns against each fresh dump before committing, refusing and reverting the entire dump if any listed object is missing by name. Because the listener does **not** check `SECURITY DEFINER`/`search_path` at sync time, `database/check_schema_manifest.py` runs as a static, DB-connection-free CI backstop (`.github/workflows/ci.yml`) asserting all 7 manifest and `[function_security]` checks against `database/schema.sql`. See `database/schema-reference.md`'s "Schema Sync Safeguards" section.
-- **Shared Library Installation:** Installs `pg‑env.sh`, `pg_env.py`, `pg‑env.ts` to `~/.openclaw/lib/` for consistent PostgreSQL connection loading
+- **Shared Library Installation:** Installs `pg-env.sh`, `pg_env.py`, `pg-env.ts`, `env-loader.sh`, `env_loader.py`, `embedding_config.py`, and `embedding-config.ts` from `memory/lib/` to `~/.openclaw/lib/` (plus `relationships/lib/entity-resolver/` to `~/.openclaw/lib/entity-resolver/`)
 - **Environment‑Aware:** Works for both interactive human installs (`shell‑install.sh`) and pre‑configured agent environments
 - **Gateway Integration:** Automatically restarts the OpenClaw gateway after installation (unless `--no‑restart`)
 - **Plugin Config Preservation:** Plugin entries written to `openclaw.json` use a merge pattern (`existing // {} * installer_defaults`) so any custom settings configured outside the installer are preserved on reinstall.
@@ -306,11 +306,13 @@ Consolidated into `memory/lib/` in `nova-mind#789` (deployed to `~/.openclaw/lib
 | `memory/lib/pg-env.sh` | Bash | `load_pg_env()` + `resolve_agent_db()` (`#775`/`#778`) — sets `PG*` environment variables from `~/.openclaw/postgres.json` and resolves hyphen-normalized `<user>_memory` fallback DB names |
 | `memory/lib/pg_env.py` | Python | `load_pg_env()` — per-field `section → ENV → postgres.json → defaults` loader for Python scripts |
 | `memory/lib/pg-env.ts` | TypeScript | `loadPgEnv()` + `resolveAgentDatabase()` — returns a connection config object read from `~/.openclaw/postgres.json` (section → ENV → config file → defaults); does **not** write to `process.env`, so callers must pass the returned config directly to the `pg.Client`/`pg.Pool` constructor |
-| `memory/lib/env-loader.sh` | Bash | Sources `pg-env.sh` and other environment setup |
-| `memory/lib/env_loader.py` | Python | Python equivalent |
+| `memory/lib/env-loader.sh` | Bash | `load_openclaw_env` — resolves unset item-map secrets via `nova-op` from `~/.openclaw/scripts/nova-op-item-map.json` (`nova-workspace#309`); fails non-zero on missing `nova-op` or resolution errors |
+| `memory/lib/env_loader.py` | Python | `load_openclaw_env(config_path=None, keys=None, timeout_s=15)` — targeted `keys=[...]` `nova-op` secret loader (`#818`) with skip-if-present short-circuit, per-process `(config_path, var)` cache, `PATH` → `$HOME/.local/bin/nova-op` fallback, stderr warning degradation on transient `nova-op` failures, and `RuntimeError` on item-map authoring errors |
+| `memory/lib/embedding_config.py` / `embedding-config.ts` | Python / TS | Centralized Ollama `snowflake-arctic-embed2` (1024-dim) loader reading `memory/scripts/embedding-config.json` |
+| `memory/lib/source_anchor.py` | Python | Source-anchor helper in `memory/lib/` (in-repo library module) |
 | `lib/agent-chat-peer-detection.sh` | Bash | Installer helper probing optional `agent_chat` peer bus presence (`#579`) |
 
-All database‑connected scripts use these loaders, ensuring consistent connection configuration. `pg‑env.sh` and `pg_env.py` set `process.env`/`os.environ` PG* vars directly; `pg‑env.ts` is read‑only and returns a config object instead (see nova-mind#330, nova-mind#408) — TypeScript callers (e.g. `cognition/metacognition/self-awareness/src/shared/pg-pool.ts`) must pass the returned object to the pool/client constructor rather than relying on ambient env vars.
+Database‑connected scripts load PostgreSQL connection parameters via `pg-env.*`; DB-only Python scripts (`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, `memory-maintenance.py`) do **not** import `env_loader.py` or invoke `nova-op` (`#818`), whereas `extract_memories.py` resolves `keys=["OPENROUTER_API_KEY"]` on demand. `pg‑env.sh` and `pg_env.py` set `process.env`/`os.environ` `PG*` vars directly; `pg‑env.ts` is read‑only and returns a config object instead (see nova-mind#330, nova-mind#408) — TypeScript callers (e.g. `cognition/metacognition/self-awareness/src/shared/pg-pool.ts`) must pass the returned object to the pool/client constructor rather than relying on ambient env vars.
 
 ## Key Design Decisions
 
@@ -415,9 +417,10 @@ listener present is also safe.
 
 **Fix (nova-mind#612, SE run #717):**
 1. The listener, its systemd unit, and its dedicated test suite were
-   **removed entirely** from this repo (`cognition/scripts/`,
+   **removed entirely** from this repo (`cognition/scripts/pg-notify-listener.py`,
    `cognition/systemd/`, `cognition/tests/test_pg_notify_listener_issue_*.py`,
-   `conftest.py`) along with the `_install_pg_notify_listener` call site in
+   `conftest.py`; `cognition/scripts/generate-delegation-context.sh` remains)
+   along with the `_install_pg_notify_listener` call site in
    `agent-install.sh`.
 2. `nova-workspace` (internal nova-only tooling repo, never installed on
    peer accounts) was confirmed as the sole canonical home for the listener,

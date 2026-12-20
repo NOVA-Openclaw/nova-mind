@@ -21,8 +21,11 @@ into the proactive mode architecture.
 python3 proactive-gate-check.py
 ```
 
-No arguments. Output is written to stdout. Exit code is always 0 — per-step errors are
-embedded in the JSON output and never abort the run.
+No arguments. Output is written to stdout. Exits `0` on valid idle/not-idle evaluations
+(non-gate per-step errors are embedded in the JSON manifest), and fails **closed** with exit
+code **`3`** (`"idle": false` + a secret-redacted top-level `"error"` message) when the
+`openclaw sessions --json` idle gate or `channel_transcripts` byte query fails (`#714`; see
+`motivation/README.md#gate-check-output-and-failure-semantics`).
 
 ### Environment Variables
 
@@ -94,7 +97,8 @@ lists). Error conditions appear as `{ "actionable": false, "error": "..." }`.
 |------------|----------------|
 | `psycopg2` | PostgreSQL queries against `nova_memory` (tasks, entities, unsolved_problems) and, separately, the dedicated `agent_chat` database (#320) via `load_pg_env(section="agent_chat")` — see `memory/docs/database-config.md`. Loaded from the nova venv at `~/.local/share/nova/venv/` — no manual activation required. |
 | `gh` CLI | Lists open GitHub issues across NOVA-Openclaw repos (Step 7) and enumerates repos. |
-| `~/.openclaw/agents/nova/sessions/sessions.json` + per-session JSONL files | Detects unanswered user messages directly from session state (Step 2). |
+| `openclaw sessions --json` CLI (`#710`, `#714`) | Determines idle state across user-facing channels plus configurable `session.mainKey` without reading OpenClaw's private `sessions.json` directly; fails closed (exit `3`) on CLI/envelope errors. |
+| PostgreSQL `channel_sessions` / `channel_transcripts` (`#710`, `#748`) | Detects unanswered user turns by comparing inbound `role='user'` vs outbound `role='assistant'` transcript rows (Step 2) and computes transcript-byte totals for introspection gating (Step 3). |
 
 All other dependencies are Python standard library (`json`, `os`, `subprocess`, `sys`,
 `time`, `datetime`).

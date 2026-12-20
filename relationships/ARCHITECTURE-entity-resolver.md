@@ -41,6 +41,7 @@ interface EntityIdentifiers {
   slackMemberId?: string;  // Slack member ID
   signalUuid?: string;     // Signal UUID (dedicated field)
   signalUsername?: string;  // Signal username
+  deviceId?: string;       // OpenClaw device pairing ID (maps to nova_app_device_id)
   ircUsername?: string;    // Composite <network>/<nick>, e.g. "late.sh/druidian" (#522)
 }
 ```

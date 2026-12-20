@@ -32,7 +32,7 @@ The NOVA Relationships System is a unified platform that merged the original Ent
    - Session-aware caching for performance
    - Profile management and fact storage
    - Cross-platform integration (Discord, Telegram, Slack, Signal, IRC, email, web, certificates, devices)
-   - `agent-install.sh` runs `npm install` in place under `lib/entity-resolver/` (it does not copy the library elsewhere); hooks import it directly from wherever the repo is checked out, e.g. `<checkout-path>/lib/entity-resolver`
+   - The unified repo-root `agent-install.sh` copies `relationships/lib/entity-resolver/` to `~/.openclaw/lib/entity-resolver/` and runs `npm install` in both locations so installed plugins/hooks (e.g. `~/.openclaw/plugins/turn-context`) import dynamically from `~/.openclaw/lib/entity-resolver` (the standalone subsystem `relationships/agent-install.sh` only runs `npm install` in place)
 
 2. **Certificate Authority** (`nova-ca/`)
    - Private CA for mTLS authentication

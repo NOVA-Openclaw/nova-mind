@@ -129,66 +129,29 @@ hangs or throws.
 
 - `agent_bootstrap_context` - All bootstrap context (UNIVERSAL, GLOBAL, DOMAIN, AGENT types)
 
-## Bootstrap Database Override
+## Bootstrap Database Override (Deprecated for Cross-Peer DBs — `nova-mind#775`)
 
-Agents whose `postgres.json` points at their own primary DB (for example
-`newhart_memory`) can force the bootstrap-context hook to query a different
-database for `agent_bootstrap_context` rows by adding a `bootstrap` section to
-`~/.openclaw/postgres.json`:
+> **Deprecation notice (`nova-mind#775`, `#850`):** Each peer agent must load bootstrap context from its **own** `<user>_memory` database (where `UNIVERSAL`/`GLOBAL`/`DOMAIN` rows federate live via `postgres_fdw` from `shared_memory`). If `~/.openclaw/postgres.json` contains a `bootstrap.database` override pointing at a foreign database (such as `nova_memory` on `newhart`'s host), `bootstrapForeignDbWarning()` emits a loud `DEPRECATED` warning advising the operator to remove the `bootstrap` section or point it at `<user>_memory`.
 
-```json
-{
-  "host": "localhost",
-  "port": 5432,
-  "database": "newhart_memory",
-  "user": "newhart",
-  "password": "",
-  "bootstrap": {
-    "database": "nova_memory"
-  }
-}
-```
+The hook resolves connection fields via `loadPgEnv(undefined, "bootstrap")` plus `resolveAgentDatabase(pgConfig.database, osUser)` (`memory/lib/pg-env.ts`, `#403` / `#775`):
 
-### Resolution order
+### Resolution order (per-field, `#403`)
 
-Connection fields are resolved **per-field** in this order:
+1. The matching non-empty key inside the `bootstrap` section of `~/.openclaw/postgres.json` (section wins over ENV for explicitly defined fields)
+2. `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` environment variables
+3. The matching flat/top-level key in `~/.openclaw/postgres.json`
+4. Built-in defaults (`localhost:5432`, `<normalized_os_user>_memory` via `resolveAgentDatabase()`, current OS user)
 
-1. `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` environment variables
-2. The matching key inside the `bootstrap` section (e.g. `bootstrap.database`)
-3. The matching flat/top-level key in `postgres.json`
-4. Built-in defaults (`localhost:5432`, `nova_memory`, current OS user)
+Only the fields explicitly set in `bootstrap` override ENV; omitted fields fall through to `PG*` environment variables, flat `postgres.json` keys, and defaults.
 
-Only the fields you want to override need to be present in the `bootstrap`
-section. Omitted fields fall back to the flat keys or defaults as usual.
+### Whitespace-only values and unknown keys
 
-### Whitespace-only values are ignored
+- Values containing only whitespace are treated as absent and fall back to the next source.
+- Unrecognized keys in the `bootstrap` section (for example `datbase`) log `[bootstrap-context] Unknown key "<key>" in postgres.json bootstrap section — ignoring` without crashing.
 
-Values that contain only whitespace are treated as absent and fall back to the
-next source. This prevents accidental blank strings from being passed to the
-PostgreSQL driver as host or database names.
+### `pg-env.ts` loader failure
 
-### Unknown keys are rejected with a warning
-
-If the `bootstrap` section contains an unrecognized key (for example a typo
-like `datbase` instead of `database`), the hook logs a warning naming that key,
-ignores it, and still honors any valid keys in the same section. The warning is
-non-fatal — the hook always degrades to fallback files rather than crashing.
-
-### Environment-variable sharp edge
-
-Because environment variables always win, a stray `PGDATABASE` in the gateway
-process environment will silently override the `bootstrap.database` value and
-send bootstrap queries to the wrong database. Always check `env` (or the
-`env.vars` section of `~/.openclaw/openclaw.json`) before debugging a
-configured override that does not seem to take effect.
-
-### pg-env loader failure
-
-If `~/.openclaw/lib/pg-env.ts` cannot be loaded at all, the override cannot be
-applied. The hook falls back to a hardcoded literal
-(`localhost:5432/nova_memory`) and emits a distinct log line when a `bootstrap`
-section was present, so operators can tell the override was ignored because the
-loader was broken rather than because of a syntax error in the section.
+If `~/.openclaw/lib/pg-env.ts` cannot be loaded at all, the override cannot be applied. The hook falls back to `localhost:5432/<normalized_os_user>_memory` as the current OS user and logs a distinct warning (`pgEnvUnavailableWarning`) when a `bootstrap` section was present.
 
 ### Multi-file hooks: use explicit `.ts` specifiers for sibling imports
 

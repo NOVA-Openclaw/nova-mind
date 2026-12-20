@@ -140,52 +140,27 @@ Returns what the agent will actually see:
 DELETE FROM agent_bootstrap_context
 WHERE context_type = 'UNIVERSAL' AND file_key = 'FILE_KEY';
 
--- Delete agent-specific context
+-- Delete agent-specific context (runs against the agent's own <user>_memory DB)
 DELETE FROM agent_bootstrap_context
-WHERE context_type = 'AGENT' AND domain_name = 'agent_name' AND file_key = 'FILE_KEY';
+WHERE context_type = 'AGENT' AND agent_name = 'agent_name' AND file_key = 'FILE_KEY';
 ```
 
-> **Note:** `delete_universal_context()` and `delete_agent_context()` were removed in #110. Use direct DELETE statements instead. The `agent_bootstrap_context` table has a write-protection trigger — only Newhart (Agent Design/Management domain) can modify it directly.
+> **Note:** `delete_universal_context()` and `delete_agent_context()` were removed in #110. `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` rows must be deleted in `shared_memory` (`INSTEAD OF` triggers block federated writes on peer views, `#850`). On local `AGENT`/`SYSTEM` rows, `protect_bootstrap_context_writes_v2()` (`#595`) hard-protects peer `AGENT` `SOUL` records while permitting agents to maintain their own non-`SOUL` records.
 
 ## Configuration
 
 Bootstrap system configuration is no longer stored in the database. The system is always active when the hook is installed.
 
-### Bootstrap Database Override
+### Bootstrap Database Override (Deprecated for Cross-Peer DBs — `nova-mind#775`)
 
-By default the hook reads connection settings from the flat keys in
-`~/.openclaw/postgres.json`. Agents that have split to their own primary
-database (for example `newhart_memory`) can add a `bootstrap` section so the
-hook still queries `agent_bootstrap_context` from `nova_memory`:
+> **Deprecated (`nova-mind#775`, `#850`):** Every peer now loads bootstrap context from its own `<user>_memory` database (with `UNIVERSAL`/`GLOBAL`/`DOMAIN` rows federated live from `shared_memory` via `postgres_fdw`). Pointing `bootstrap.database` at a foreign database such as `nova_memory` emits a loud `DEPRECATED` warning at startup; remove stale cross-peer `bootstrap` sections from `~/.openclaw/postgres.json`.
 
-```json
-{
-  "host": "localhost",
-  "port": 5432,
-  "database": "newhart_memory",
-  "user": "newhart",
-  "password": "",
-  "bootstrap": {
-    "database": "nova_memory"
-  }
-}
-```
+When a `bootstrap` section is present in `~/.openclaw/postgres.json`, `loadPgEnv(undefined, "bootstrap")` (`#403`) resolves fields **per-field** in this order:
 
-Resolution is **per-field** in this order:
-
-1. `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` environment variables
-2. Matching key inside the `bootstrap` section
+1. Matching non-empty key inside the `bootstrap` section (wins over ENV for that field)
+2. `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD` environment variables
 3. Matching flat/top-level key in `postgres.json`
-4. Built-in defaults
-
-Only override the fields that differ. In the example above the agent's normal
-PG operations use `newhart_memory`, but the bootstrap hook queries
-`nova_memory`.
-
-**Important:** environment variables always win. A stray `PGDATABASE` will
-silently override `bootstrap.database` and send bootstrap queries to the wrong
-database. Check `env` and `openclaw.json env.vars` when debugging an override
-that does not appear to take effect.
+4. Built-in defaults (`localhost:5432`, `<normalized_os_user>_memory`, current OS user)
 
 Unknown keys in the `bootstrap` section are ignored with a warning that names
 the offending key. Whitespace-only values are treated as absent.

@@ -96,6 +96,10 @@
 > - `database/schema.sql` DDL, base table inventory, and column counts are unchanged (`database/check_schema_manifest.py` 7/7 pass).
 > - `nova-mind-memory` (`memory/plugins/nova-mind-memory/src/agent-db.ts` & `src/search.ts`) now queries `memory_type_priorities` (`SELECT source_type, priority::float8 AS priority FROM memory_type_priorities`) per agent with a 60-second TTL cache (merging `openclaw.json` `memory_type_priorities` overrides on top and degrading cleanly to `{}` on `42P01`/`42501` while preserving `health() === "ready"`), wraps all 4 registered tools in OpenClaw `2026.12.13`'s `AgentToolResult` `{ content, details }` envelope, defers eager DB pool warmup to `registerService.start()` (`<5s` CLI exit), and enforces `0600` mode + post-validate `.backup-*` cleanup across `enable-hooks.sh` and `agent-install.sh`.
 
+> **SE Run #1533 Step 9 documentation audit (2026-12-20) — `nova-mind#818` updates:**
+> - `database/schema.sql` DDL, base table inventory, and column counts are unchanged (`database/check_schema_manifest.py` 7/7 pass).
+> - Removed import-time `load_openclaw_env()` from DB-only Python scripts (`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, `memory/templates/memory-maintenance.py`) so database/Ollama-only workflows make zero `nova-op` calls, and hardened `memory/lib/env_loader.py` with targeted `keys=[...]` resolution (`extract_memories.py` passes `keys=["OPENROUTER_API_KEY"]`), per-process caching, `$HOME/.local/bin/nova-op` fallback, `timeout_s=15`, and stderr-warning degradation on transient `nova-op` failures.
+
 ## Tables
 
 | Table | Description | Columns |

@@ -160,16 +160,38 @@ Database credentials are managed through `~/.openclaw/postgres.json` (created by
 
 See [Database Configuration](database-config.md) for full details on the config file format and resolution order.
 
-**Updated for the SecretRef migration (nova-workspace#309):** API keys are no
-longer set as plaintext environment variables or stored directly in
-`openclaw.json`. `extract_memories.py`'s `OPENROUTER_API_KEY` is resolved via
-`nova-op` from the per-agent item map (`~/.openclaw/scripts/nova-op-item-map.json`,
-see `memory/scripts/nova-op-item-map.example.json`), and the `memory-extract`
+**Updated for the SecretRef migration (nova-workspace#309) and the #818 recall
+fix:** API keys are no longer set as plaintext environment variables or stored
+directly in `openclaw.json`. `extract_memories.py`'s `OPENROUTER_API_KEY` is
+resolved via `nova-op` from the per-agent item map
+(`~/.openclaw/scripts/nova-op-item-map.json`, see
+`memory/scripts/nova-op-item-map.example.json`), and the `memory-extract`
 plugin's `extraction.apiKey` is wired by `agent-install.sh` as a SecretRef
 pointing at an `exec`-type `secrets.providers` entry — see
 `memory/INSTALLATION.md`'s "Exec Secret Provider Requirements" section
 (nova-mind#830) for the required `passEnv`/`jsonOnly`/`trustedDirs` provider
-config. An already-set environment variable (e.g. a pre-injected `OPENROUTER_API_KEY` for testing; Anthropic was removed ecosystem-wide per `#1043989`) still wins without calling `nova-op`.
+config. An already-set environment variable (e.g. a pre-injected
+`OPENROUTER_API_KEY` for testing; Anthropic was removed ecosystem-wide per
+`#1043989`) still wins without calling `nova-op`.
+
+`env_loader.py` (`~/.openclaw/lib/env_loader.py`) now resolves secrets
+targetedly (`load_openclaw_env(config_path=None, keys=None, timeout_s=15)`):
+callers pass `keys=["VAR_NAME", ...]` to load only the variables they need
+(a bare `keys=None` call preserves legacy full-map resolution). Already-set,
+non-empty environment variables are skipped before touching the item map or
+`nova-op` (returning immediately when every requested key is already present),
+and resolved values are cached per process by `(resolved_config_path, var)`.
+`nova-op` is located on `PATH` first, with a fallback to
+`$HOME/.local/bin/nova-op`. Each key gets a per-call subprocess timeout
+(`timeout_s`, default 15 seconds). Transient `nova-op` problems (missing
+binary, timeout, non-zero exit, empty value) log a warning to stderr, skip the
+affected key, and still return any already-present requested keys; map/config
+authoring problems (missing/unreadable map, malformed JSON, incomplete entry,
+placeholder values) still raise `RuntimeError`. The DB-only Python scripts
+`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, and
+`memory-maintenance.py` no longer call `load_openclaw_env()` at import time;
+only `extract_memories.py` resolves `keys=["OPENROUTER_API_KEY"]` via the
+Python loader (Bash scripts sourcing `memory/lib/env-loader.sh` are unchanged).
 
 ### 2. Script Permissions
 
@@ -345,7 +367,7 @@ psql -d agent_chat -c "SELECT send_agent_message('nova', 'Hello world', ARRAY['t
 -- Create essential indexes
 CREATE INDEX CONCURRENTLY idx_entities_name ON entities(name);
 CREATE INDEX CONCURRENTLY idx_entity_facts_entity_id ON entity_facts(entity_id);
-CREATE INDEX CONCURRENTLY idx_events_date ON events(date);
+CREATE INDEX CONCURRENTLY idx_events_date ON events(event_date);
 -- agent_chat lives in the dedicated agent_chat database (#320); run this one
 -- against `-d agent_chat`, not alongside the other indexes above.
 CREATE INDEX CONCURRENTLY idx_agent_chat_recipients ON agent_chat USING gin(recipients);
@@ -452,7 +474,7 @@ fi
 # Environment Variables section), resolved via nova-op + the per-agent item map if not already
 # set in the environment (nova-workspace#309).
 echo -n "OpenRouter API key resolvable: "
-if [ -n "$OPENROUTER_API_KEY" ] || nova-op item get --help >/dev/null 2>&1; then
+if [ -n "$OPENROUTER_API_KEY" ] || nova-op item get --help >/dev/null 2>&1 || [ -x "$HOME/.local/bin/nova-op" ]; then
     echo -e "${GREEN}OK (env var set, or nova-op available to resolve from the item map — run a real message through a channel with memory-extract enabled to verify end-to-end)${NC}"
 else
     echo -e "${RED}NO API KEY AND NO nova-op${NC}"

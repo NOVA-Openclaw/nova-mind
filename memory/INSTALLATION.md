@@ -41,13 +41,13 @@ Before installing the nova-mind memory subsystem, ensure you have the following:
   below) — it is **not** set as a plain environment variable and the installer never prompts
   for or writes a raw key into `openclaw.json`.
 - **Script-level secrets** (`OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc., used
-  by standalone scripts like `memory-catchup.sh`/`extraction-replay.sh`, not the plugin; Anthropic removed ecosystem-wide per `#1043989`) are
+  by standalone scripts like `extract_memories.py`, `memory-catchup.sh`, and `extraction-replay.sh`, not the plugin; Anthropic removed ecosystem-wide per `#1043989`) are
   resolved via `nova-op`, looked up by item ID in the per-agent item map
   (`~/.openclaw/scripts/nova-op-item-map.json`, seeded from
   `memory/scripts/nova-op-item-map.example.json`; see `memory/lib/env-loader.sh` /
-  `memory/lib/env_loader.py`). An already-set environment variable still wins without calling
-  `nova-op`. There is no `.env`/`secrets.env`/`~/.bashrc` plaintext fallback — resolution
-  failure is loud and non-zero-exit.
+  `memory/lib/env_loader.py`). There is no `.env`/`secrets.env`/`~/.bashrc`/`openclaw.json` plaintext fallback, and an already-set non-empty environment variable always wins without calling `nova-op`:
+  - **Python (`memory/lib/env_loader.py`, `#818`):** `load_openclaw_env(config_path=None, keys=None, timeout_s=15)` supports targeted `keys=[...]` resolution, short-circuits before opening the item map or probing `nova-op` when all requested keys are already set, caches resolved values per `(config_path, var)`, locates `nova-op` on `PATH` with a fallback to `$HOME/.local/bin/nova-op`, degrades transient `nova-op` runtime/availability problems (missing binary, timeout, non-zero exit, empty output) to stderr warnings (returning any already-present requested keys), and raises `RuntimeError` on structural map/config authoring errors (missing/unreadable map, invalid JSON, incomplete entry, unreplaced `REPLACE_WITH_*` placeholders). DB-only Python scripts (`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, `memory-maintenance.py`) do not call `load_openclaw_env()` at all; `extract_memories.py` is the sole Python production caller and passes `keys=["OPENROUTER_API_KEY"]`.
+  - **Bash (`memory/lib/env-loader.sh`):** `load_openclaw_env` resolves all unset entries in the item map and returns non-zero (`1`) if `nova-op` is missing, the item map is invalid, or any entry fails to resolve.
 
 - **pgvector extension** - For semantic search performance
   - Install: `sudo apt install postgresql-16-pgvector` (Ubuntu/Debian)
@@ -63,6 +63,13 @@ cd ~/.openclaw/workspace/nova-mind
 The installer is **idempotent** — safe to run multiple times. Use `./agent-install.sh` directly if the environment is already configured (e.g., CI or agent-driven installs).
 
 ## Recent Changes
+
+### 2026-12-20: Targeted `env_loader.py` Secret Resolution & Removal from DB-Only Python Scripts (#818)
+
+Eliminates import-time `nova-op` latency/crashes on DB-only memory scripts (`proactive-recall.py` exceeding `turn-context`'s 5s `SPAWN_TIMEOUT_MS`, and `memory-maintenance.py` failing when `nova-op` was absent from minimal launcher `PATH`s) and hardens `memory/lib/env_loader.py`:
+
+- **Removed `load_openclaw_env()` from DB-only Python scripts (`memory/scripts/proactive-recall.py`, `memory/scripts/dedup_helper.py`, `memory/scripts/confidence_helper.py`, `memory/templates/memory-maintenance.py`):** None of these scripts call external cloud APIs — they rely solely on `pg_env.py`/`~/.pgpass` and local Ollama (`embedding_config.py`), so importing or running them now makes **zero** `nova-op` subprocess calls. `memory/scripts/extract_memories.py` is the sole remaining Python production caller and now invokes `load_openclaw_env(keys=["OPENROUTER_API_KEY"])` (1 targeted lookup instead of scanning all map entries).
+- **Targeted resolution, cache, `$HOME/.local/bin` fallback & warning degradation (`memory/lib/env_loader.py`):** `load_openclaw_env(config_path=None, keys=None, timeout_s=15)` resolves only requested `keys` (preserving legacy full-map behavior when `keys=None`), skips already-set non-empty `os.environ` keys before touching the item map or `nova-op`, caches resolved values per `(resolved_config_path, var)`, checks `PATH` then `$HOME/.local/bin/nova-op`, enforces a per-call `timeout_s=15` timeout, degrades transient `nova-op` runtime/availability errors (missing binary, timeout, non-zero exit, empty output) to stderr-only warnings while returning any already-present requested keys (`641ae4b`), and keeps structural item-map authoring errors (`RuntimeError`) loud. Verified by 50 automated checks in `memory/tests/test_env_loader.py` (`memory/tests/TEST-CASES-818.md`) plus live `nova-staging` recall verification.
 
 ### 2026-12-20: `nova-mind-memory` `AgentToolResult` Envelope, `<5s` CLI Lifecycle, DB `memory_type_priorities` Ranking & Installer `0600` / Backup Hygiene (#869)
 

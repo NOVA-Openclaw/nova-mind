@@ -146,13 +146,16 @@ This means OpenClaw's `env.vars` in `openclaw.json` will always take priority ov
 
 ### Shared loader functions
 
-Language-specific helpers live in `lib/` (source) and are installed to `~/.openclaw/lib/` by `agent-install.sh`:
+Language-specific helpers live in `memory/lib/` (`lib/` relative to this directory, consolidated in `nova-mind#789`) and are installed to `~/.openclaw/lib/` by `agent-install.sh`:
 
-| File | Language | Function | Installed location |
-|------|----------|----------|--------------------|
-| `pg-env.sh` | Bash | `load_pg_env` | `~/.openclaw/lib/pg-env.sh` |
+| File | Language | Function / Export | Installed location |
+|------|----------|-------------------|--------------------|
+| `pg-env.sh` | Bash | `load_pg_env`, `resolve_agent_db` | `~/.openclaw/lib/pg-env.sh` |
 | `pg_env.py` | Python | `load_pg_env()` | `~/.openclaw/lib/pg_env.py` |
-| `pg-env.ts` | TypeScript | `loadPgEnv()` | `~/.openclaw/lib/pg-env.ts` |
+| `pg-env.ts` | TypeScript | `loadPgEnv()`, `resolveAgentDatabase()` | `~/.openclaw/lib/pg-env.ts` |
+| `env-loader.sh` | Bash | `load_openclaw_env` (`nova-op` full item-map loader) | `~/.openclaw/lib/env-loader.sh` |
+| `env_loader.py` | Python | `load_openclaw_env(config_path=None, keys=None, timeout_s=15)` (`#818` targeted `nova-op` loader) | `~/.openclaw/lib/env_loader.py` |
+| `embedding_config.py` / `embedding-config.ts` | Python / TS | `load_embedding_config()` / `loadEmbeddingConfig()` | `~/.openclaw/lib/embedding_config.py` / `embedding-config.ts` |
 
 The Bash and Python loaders set the standard `PG*` environment variables, which PostgreSQL client libraries (`psql`, `psycopg2`) honor natively — no custom connection logic needed for those languages. The TypeScript loader (`pg-env.ts`) is read-only instead: it returns a connection-config object and never writes `process.env`, so `node-postgres` (`pg`) callers must pass the returned object directly to the `Pool`/`Client` constructor (see `memory/docs/database-config.md` for the exact per-language contract, and `cognition/metacognition/self-awareness/src/shared/pg-pool.ts` for a reference caller).
 
@@ -674,7 +677,7 @@ Full mechanism, schema, and state machine: `memory/docs/memory-extraction-pipeli
 
 ## Environment Variables
 
-- `OPENROUTER_API_KEY` - Required by `extract_memories.py` (nova-mind#497). Resolved via an OpenClaw exec `SecretRef` (`op_openrouter`) for the live `memory-extract` plugin or via `nova-op` from `~/.openclaw/scripts/nova-op-item-map.json` for standalone scripts (`nova-workspace#309`); an already-set environment variable wins without calling `nova-op`. (Legacy wrapper checks for `ANTHROPIC_API_KEY` in `memory-catchup.sh`/`extraction-replay.sh` only warn-and-continue — `extract_memories.py` never reads it, and Anthropic was removed ecosystem-wide per `#1043989`.)
+- `OPENROUTER_API_KEY` - Required by `extract_memories.py` (`nova-mind#497`). Resolved via an OpenClaw exec `SecretRef` (`op_openrouter`) for the live `memory-extract` plugin or via `env_loader.py`'s `load_openclaw_env(keys=["OPENROUTER_API_KEY"])` (`nova-op` + `~/.openclaw/scripts/nova-op-item-map.json`, `PATH` → `$HOME/.local/bin/nova-op` fallback, `timeout_s=15`, per-process cache, stderr warning on transient `nova-op` failure; `nova-workspace#309`, `nova-mind#818`); an already-set non-empty environment variable wins without opening the item map or calling `nova-op`. DB-only Python scripts (`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, `memory-maintenance.py`) do not call `load_openclaw_env()` or require `nova-op` (`#818`). (Legacy wrapper checks for `ANTHROPIC_API_KEY` in `memory-catchup.sh`/`extraction-replay.sh` only warn-and-continue — `extract_memories.py` never reads it, and Anthropic was removed ecosystem-wide per `#1043989`.)
 - `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD` - PostgreSQL connection (see [Database Configuration](#database-configuration) above)
 
 > **Note:** All scripts use the centralized database configuration loaders installed at `~/.openclaw/lib/` (`pg-env.sh` for Bash, `pg_env.py` for Python). No script contains hardcoded connection logic — see #94 for the config system, #95 for the full migration, and #102 for the lib install mechanism.
@@ -851,19 +854,21 @@ The file resides in the `memory/scripts/` directory and is automatically loaded 
 
 ### Unified Memory Maintenance
 
-The separate embedding scripts (`embed-full-database.py`, `embed-memories.py`, `embed-research.py`, `embed-library.py`) have been **removed** and replaced by a single unified script `memory/templates/memory-maintenance.py` (deployed to `~/.openclaw/scripts/memory-maintenance.py` by `agent-install.sh`). This script runs a full 9-phase pipeline:
+The separate embedding scripts (`embed-full-database.py`, `embed-memories.py`, `embed-research.py`, `embed-library.py`) have been **removed** and replaced by a single unified script `memory/templates/memory-maintenance.py` (deployed to `~/.openclaw/scripts/memory-maintenance.py` by `agent-install.sh`). This script is purely DB + local-Ollama backed (makes zero `nova-op` calls, `#818`) and runs an 11-step pipeline:
 
-| Phase | Description |
-|-------|-------------|
-| 1. Cooldown check | 4-hour gate; `--force` to bypass |
-| 2. Embed | Replaces all old embedding scripts; memory files are chunked with the boundary-aware chunker (see [Text Chunking](#text-chunking) below) |
-| 3. Cross-key consolidation | pgvector cosine similarity ≥0.92 |
-| 4. Same-key dedup | pg_trgm similarity, 3-tier |
-| 5. Confidence decay | Exponential, durability-based rates |
-| 6. Ghost entity cleanup | Identifies and removes implausible or orphaned entities using `is_plausible_entity()` heuristics and zero-fact orphan detection. |
-| 7. Entity-level dedup | ≥80% auto-merge via `merge_entities()` |
-| 8. Clean orphaned embeddings | Remove embeddings with no source |
-| 9. Archive & purge | Remove low-confidence archived facts |
+| Step | Description |
+|------|-------------|
+| 1. Cooldown check | 4-hour gate; `--force` to bypass (`--state-file` override) |
+| 2. Lessons deduplication | Runs before embedding to avoid embedding rows about to merge (`--skip-lesson-dedup` to skip) |
+| 3. Embed | Replaces all old embedding scripts; memory files are chunked with the boundary-aware chunker (see [Text Chunking](#text-chunking) below) |
+| 4. Cross-key consolidation | pgvector cosine similarity ≥0.92 |
+| 5. Same-key dedup | pg_trgm similarity, 3-tier |
+| 6. Confidence decay | Exponential, durability-based rates |
+| 7. Ghost entity cleanup | Identifies and removes implausible or orphaned entities using `is_plausible_entity()` heuristics and zero-fact orphan detection |
+| 8. Entity-level dedup | ≥80% auto-merge via `merge_entities()` |
+| 9. Re-embed modified facts | Deletes stale embeddings and regenerates vectors for facts touched by consolidation/dedup |
+| 10. Clean orphaned embeddings | Removes orphaned `memory_embeddings` rows for `source_type IN ('entity_fact', 'entity')` |
+| 11. Archive & purge | Archives facts below the confidence floor and hard-deletes archived rows older than 1 year |
 
 **Flags:** `--dry-run`, `--verbose`, `--force`, `--state-file`, `--skip-embed`, `--skip-consolidation`, `--skip-dedup`, `--skip-decay`, `--skip-ghost-cleanup`, `--skip-entity-dedup`, `--skip-lesson-dedup`, `--reindex-files`
 
@@ -922,7 +927,7 @@ python3 ~/.openclaw/scripts/memory-maintenance.py
 To run only the embedding phase:
 
 ```bash
-python3 ~/.openclaw/scripts/memory-maintenance.py --skip-consolidation --skip-dedup --skip-decay --skip-ghost-cleanup --skip-entity-dedup
+python3 ~/.openclaw/scripts/memory-maintenance.py --skip-lesson-dedup --skip-consolidation --skip-dedup --skip-decay --skip-ghost-cleanup --skip-entity-dedup
 ```
 
 ## Resource Policies (1Password Integration)

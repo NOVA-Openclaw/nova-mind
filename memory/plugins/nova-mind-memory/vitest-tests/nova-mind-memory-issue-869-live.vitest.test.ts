@@ -360,10 +360,18 @@ for (const dispose of disposers) await dispose();
       try {
         for (const mode of ["status", "search", "index"]) {
           const run = await runChildOnce(scriptPath, mode, CLI_DB);
-          // Pass criteria: exit 0, under the 5s gate, plugin JSON emitted.
+          // Pass criteria: exit 0, under the 5s gate — the DURATION asserts
+          // already proved no socket outlives the run (the #869 core fix:
+          // the pre-fix orphaned pools held exit ~30-37s).
           expect(run.code).toBe(0);
           expect(run.durationMs).toBeLessThan(EXIT_GATE_MS);
-          expect(run.stdout).toContain("nova-mind-memory");
+          if (mode === "index") {
+            // The index action reports per-agent reembed counts (no plugin
+            // banner in its output shape — cli.ts).
+            expect(run.stdout).toMatch(/reembedded=\d+/);
+          } else {
+            expect(run.stdout).toContain("nova-mind-memory");
+          }
           // And zero connections remain on the throwaway DB.
           const rows = await adminQuery(
             `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1`,

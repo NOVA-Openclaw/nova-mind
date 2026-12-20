@@ -351,28 +351,48 @@ def test_tc866_002_multiple_independent_alters_preserve_order():
 def test_tc866_003_createstmt_provider_priority_for_comment_grant_index():
     """TC-866-003: object_to_statement['table:t'] prefers CreateStmt over an
     earlier AlterTableStmt, so COMMENT / GRANT / CREATE INDEX [CONCURRENTLY]
-    all order after the CREATE TABLE and zero dependents precede it."""
-    alter = "ALTER TABLE t ADD CONSTRAINT t_chk CHECK (x > 0);"
+    and the FK's referenced CREATE TABLE b all order strictly after
+    CREATE TABLE t.
+
+    WHY a cross-table FK instead of ``ADD CONSTRAINT t_chk CHECK (x > 0)``
+    (SE #1664 QA Step 6 kill-check fix, defect 2): the CHECK form emitted an
+    incidental ``column:t.x`` ref into alter["refs"], so the test PASSED
+    even on pre-fix b4a21f6 — it killed nothing.  With a cross-table FK the
+    CreateStmt provider priority is load-bearing exactly as in real
+    pg_dump output: if ``object_to_statement['table:t']`` resolved to the
+    ALTER instead of the CREATE (the provider override deleted), then
+    alter (refs table:b) and create_b (refs table:t) would form a hard
+    2-cycle and reorder_plan would raise CycleError instead of the
+    clean create_type < create_t < {comment, grant, idx, idx_conc,
+    create_b} < alter order asserted below.
+    """
+    alter = "ALTER TABLE t ADD CONSTRAINT t_b_fkey FOREIGN KEY (b_id) REFERENCES b(id);"
     comment = "COMMENT ON TABLE t IS 't docs';"
     grant = "GRANT SELECT ON TABLE t TO some_role;"
     idx = "CREATE INDEX idx_t_x ON t (x);"
     idx_conc = "CREATE INDEX CONCURRENTLY idx_t_conc ON t (x);"
     create_type = "CREATE TYPE x_enum AS ENUM ('a');"
-    create_t = "CREATE TABLE t (x int, k x_enum);"
+    create_b = "CREATE TABLE b (id int PRIMARY KEY, t_id int REFERENCES t(id));"
+    create_t = "CREATE TABLE t (id int PRIMARY KEY, x int, b_id int, k x_enum);"
     plan = _make_plan([
         _step(alter), _step(comment), _step(grant),
-        _step(idx), _step(idx_conc), _step(create_type), _step(create_t),
+        _step(idx), _step(idx_conc), _step(create_type),
+        _step(create_b), _step(create_t),
     ])
     out = reorder_plan(plan)
     sqls = _flat_sqls(out)
     i_type = sqls.index(create_type)
     i_create = sqls.index(create_t)
+    i_alter = sqls.index(alter)
+    i_create_b = sqls.index(create_b)
     assert i_type < i_create
-    for dep in (alter, comment, grant, idx, idx_conc):
+    for dep in (comment, grant, idx, idx_conc, create_b):
         i_dep = sqls.index(dep)
         # ALL FIVE dependents land strictly after the CREATE TABLE;
         # none may sneak between the ALTER and the CREATE.
         assert i_create < i_dep, (dep, i_create, i_dep)
+    # The FK ALTER follows the CREATE of its referenced table b too.
+    assert i_create_b < i_alter, (i_create_b, i_alter)
     validate_plan_invariants(out)
 
 
@@ -693,16 +713,26 @@ def test_tc866_020a_standalone_alter_without_create_still_passes():
         ("REVOKE ALL ON SEQUENCE t_id_seq FROM r;", "CREATE TABLE t (id SERIAL);"),
         ("COMMENT ON SEQUENCE t_id_seq IS 'x';", "CREATE TABLE t (id SERIAL);"),
         ("ALTER SEQUENCE t_id_seq OWNER TO r;", "CREATE TABLE t (id SERIAL);"),
+        ("ALTER SEQUENCE t_id_seq OWNED BY t.id;", "CREATE TABLE t (id SERIAL);"),
         ("GRANT USAGE ON SEQUENCE ex_c_seq TO r;",
          "ALTER TABLE ex ADD COLUMN c int GENERATED ALWAYS AS IDENTITY;"),
     ],
-    ids=["grant", "revoke", "comment", "alter-owner", "grant-vs-addcolumn"],
+    ids=["grant", "revoke", "comment", "alter-owner", "alter-seq-owned-by",
+         "grant-vs-addcolumn"],
 )
 def test_tc866_021_validator_rejects_sequence_meta_before_define(meta_sql, define_sql):
     """TC-866-021: the validator rejects GRANT / REVOKE / COMMENT /
-    ALTER SEQUENCE ... OWNER TO placed before the statement that implicitly
-    creates the target sequence (CREATE TABLE SERIAL or AT_AddColumn
-    IDENTITY)."""
+    ALTER SEQUENCE ... OWNER TO / ALTER SEQUENCE ... OWNED BY placed before
+    the statement that implicitly creates the target sequence (CREATE TABLE
+    SERIAL or AT_AddColumn IDENTITY).
+
+    WHY both ALTER SEQUENCE cases (SE #1664 QA Step 6 defect 1):
+    ``OWNER TO`` parses as AlterTableStmt(objtype OBJECT_SEQUENCE) and
+    ``OWNED BY`` as AlterSeqStmt (pglast v6.16), so the independent AST
+    self-check must route both into sequence_meta_events — it must
+    catch every case on its own even with analyze_statement's Gap B
+    sequence define disabled, not only via the graph invariant.
+    """
     defective = _defective_plan([meta_sql, define_sql])
     with pytest.raises(PlanReorderError) as exc_info:
         validate_plan_invariants(defective)

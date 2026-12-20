@@ -2251,13 +2251,18 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
     invariant above is only as trustworthy as the metadata the analyzer
     and graph builder produce, so two additional checks re-derive their
     ordering requirements straight from the raw parse trees:
-      (i)  every non-DROP AlterTableStmt on table <t> (including
-           AT_ChangeOwner) appears strictly after any non-DROP CreateStmt
-           for <t>;
-      (ii) every GrantStmt/RevokeStmt/CommentStmt/AlterOwnerStmt/
-           SecLabelStmt targeting a sequence implicitly created by a
-           SERIAL/IDENTITY column (CreateStmt ColumnDef or AT_AddColumn)
-           appears strictly after that defining statement.
+      (i)  every non-DROP OBJECT_TABLE AlterTableStmt on table <t>
+           (including AT_ChangeOwner) appears strictly after any
+           non-DROP CreateStmt for <t>;
+      (ii) every sequence-metadata statement — GrantStmt / RevokeStmt /
+           CommentStmt / AlterOwnerStmt / SecLabelStmt with
+           OBJECT_SEQUENCE, ``ALTER SEQUENCE ... OWNER TO`` (pglast
+           v6.16 parses it as an AlterTableStmt carrying objtype
+           OBJECT_SEQUENCE, NOT AlterOwnerStmt) and AlterSeqStmt
+           (``ALTER SEQUENCE ... OWNED BY / RESTART``) — targeting a
+           sequence implicitly created by a SERIAL/IDENTITY column
+           (CreateStmt ColumnDef or AT_AddColumn) appears strictly
+           after that defining statement.
     """
     _validate_plan(plan)
     flat = _flatten_steps(plan)
@@ -2366,6 +2371,18 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
         elif cls == "AlterTableStmt":
             rel = getattr(stmt, "relation", None)
             tname = getattr(rel, "relname", None) if rel else None
+            # WHY objtype: in pglast v6.16 ``ALTER SEQUENCE s OWNER TO r;``
+            # parses as an AlterTableStmt carrying objtype
+            # ObjectType.OBJECT_SEQUENCE (the exact quirk TC-866-042
+            # documents), and ``ALTER VIEW / ALTER INDEX ... OWNER TO``
+            # route here too.  Only OBJECT_TABLE statements are
+            # table-alteration events for check (i); OBJECT_SEQUENCE
+            # ones are sequence metadata events for check (ii).  A
+            # bare-``relname`` route of OBJECT_SEQUENCE into
+            # alter_table_events would compare a SEQUENCE name against
+            # create_table_at and silently skip the sequence rule
+            # (SE #1664 QA Step 6 defect 1).
+            objtype_name = getattr(getattr(stmt, "objtype", None), "name", None)
             cmds = getattr(stmt, "cmds", []) or []
             # Mirror analyze_statement's is_drop semantics: any
             # AT_DropColumn / AT_DropConstraint makes the statement a
@@ -2375,7 +2392,12 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
                 in ("AT_DropColumn", "AT_DropConstraint")
                 for c in cmds
             )
-            if tname and not is_drop_cmd:
+            if objtype_name == "OBJECT_SEQUENCE":
+                # ALTER SEQUENCE ... OWNER TO: metadata on the sequence,
+                # never a table-alteration event.
+                if tname:
+                    sequence_meta_events.append((tname, pos))
+            elif objtype_name in (None, "", "OBJECT_TABLE") and tname and not is_drop_cmd:
                 # AT_ChangeOwner (OWNER TO) is included: it is a follower
                 # of the CREATE, never a legitimate predecessor.
                 alter_table_events.append((tname, pos))
@@ -2386,6 +2408,15 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
                         )
                         if seq and seq not in implicit_seq_defined_at:
                             implicit_seq_defined_at[seq] = pos
+        elif cls == "AlterSeqStmt":
+            # ALTER SEQUENCE ... OWNED BY / RESTART / etc.: the target
+            # sequence lives in ``stmt.sequence`` (a RangeVar), NOT in
+            # ``stmt.relation``.  External sequences are naturally
+            # ignored by check (ii) (implicit_seq_defined_at lookup).
+            seq_rel = getattr(stmt, "sequence", None)
+            sname = getattr(seq_rel, "relname", None) if seq_rel else None
+            if sname:
+                sequence_meta_events.append((sname, pos))
         elif cls in {"GrantStmt", "RevokeStmt", "CommentStmt",
                      "AlterOwnerStmt", "SecLabelStmt"}:
             # pglast represents REVOKE as a GrantStmt with is_grant=False,

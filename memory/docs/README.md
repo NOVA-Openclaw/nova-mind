@@ -219,7 +219,7 @@ git add database/schema.sql memory/docs/
 git commit -m "feat: add new table for feature X"
 ```
 
-> **Note:** If the change requires a data migration (e.g., column rename + backfill), add a script to `pre-migrations/` first. See [database-schema-guide.md](database-schema-guide.md) for details.
+> **Note:** If the change requires a data migration (e.g., column rename + backfill), add a script to `database/pre-migrations/` (repo root — not the historical root `pre-migrations/` directory) or `memory/database/renames.json`. See [database-schema-guide.md](database-schema-guide.md) for details.
 
 ### Adding New Extraction Categories
 ```bash

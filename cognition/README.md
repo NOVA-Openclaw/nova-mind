@@ -53,7 +53,7 @@ This wrapper:
 This is the actual installer. It:
 - Verifies prerequisite library files from `memory/` exist
 - Verifies `relationships/` schema exists (`entity_relationships` table)
-- Validates API keys — checks `~/.openclaw/openclaw.json` first, then shell environment
+- Wires `memory-extract`'s `extraction.apiKey` as an exec `SecretRef` (`secrets.providers`, `nova-workspace#309` / `#830` / `#860`) — never storing raw API keys in `openclaw.json` — and seeds `~/.openclaw/scripts/nova-op-item-map.json` (mode `0600`, if absent) for standalone `nova-op` resolution (`#818`)
 - Detects an optional `agent_chat` peer bus (nova-mind#579). If present, it invokes
   `${AGENT_CHAT_REPO:-$HOME/agent-chat}/register-agent.sh` to register the current
   agent and then `${AGENT_CHAT_REPO:-$HOME/agent-chat}/install-plugin.sh` to build,

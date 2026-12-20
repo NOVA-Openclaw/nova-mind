@@ -269,6 +269,8 @@ The resolver maps camelCase identifier fields to snake_case `entity_facts.key` v
 | `slackMemberId` | `slack_member_id` |
 | `signalUuid` | `signal_uuid` |
 | `signalUsername` | `signal_username` |
+| `deviceId` | `nova_app_device_id` |
+| `ircUsername` | `irc_username` (#522) |
 
 Legacy identifiers (`phone`, `uuid`, `certCN`, `email`) map to `phone`, `signal_uuid`, `cert_cn`, and `email` respectively.
 

@@ -227,7 +227,7 @@ CREATE INDEX idx_relationships_strength
 ON entity_relationships(strength);
 ```
 
-2. **If the change requires a data migration** (e.g., a rename or backfill), add a numbered file to `memory/migrations/` following the existing convention (e.g., `084_add_relationship_strength.sql`).
+2. **If the change requires a pre-plan data migration** (e.g., a backfill before `pgschema plan`), add a numbered file to `database/pre-migrations/` guarded with `to_regclass('public.<table>') IS NOT NULL` for fresh DBs (`#662`), or add a declarative rename entry to `memory/database/renames.json` (Step 1.5).
 
 3. **Apply via the installer**
 ```bash

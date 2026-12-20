@@ -175,19 +175,23 @@ config. An already-set environment variable (e.g. a pre-injected
 `#1043989`) still wins without calling `nova-op`.
 
 `env_loader.py` (`~/.openclaw/lib/env_loader.py`) now resolves secrets
-targetedly: callers should pass `keys=["VAR_NAME", ...]` to load only the
-variables they need. Already-set, non-empty environment variables are skipped
-entirely, so a pre-injected `OPENROUTER_API_KEY` or `OPENAI_API_KEY` still wins
-without calling `nova-op`. `nova-op` is located on
-`PATH` first, with a fallback to `$HOME/.local/bin/nova-op`. Each key gets a
-per-call subprocess timeout (`timeout_s`, default 15 seconds). Transient
-`nova-op` problems (missing binary, timeout, non-zero exit, empty value) log a
-warning to stderr and skip the affected key; map/config authoring problems
-(missing map, malformed JSON, incomplete entry, placeholder values) still raise
-`RuntimeError`. The DB-only scripts `proactive-recall.py`, `dedup_helper.py`,
-`confidence_helper.py`, and `memory-maintenance.py` no longer call
-`load_openclaw_env()` at import time; only `extract_memories.py` still resolves
-`OPENROUTER_API_KEY` via the item map.
+targetedly (`load_openclaw_env(config_path=None, keys=None, timeout_s=15)`):
+callers pass `keys=["VAR_NAME", ...]` to load only the variables they need
+(a bare `keys=None` call preserves legacy full-map resolution). Already-set,
+non-empty environment variables are skipped before touching the item map or
+`nova-op` (returning immediately when every requested key is already present),
+and resolved values are cached per process by `(resolved_config_path, var)`.
+`nova-op` is located on `PATH` first, with a fallback to
+`$HOME/.local/bin/nova-op`. Each key gets a per-call subprocess timeout
+(`timeout_s`, default 15 seconds). Transient `nova-op` problems (missing
+binary, timeout, non-zero exit, empty value) log a warning to stderr, skip the
+affected key, and still return any already-present requested keys; map/config
+authoring problems (missing/unreadable map, malformed JSON, incomplete entry,
+placeholder values) still raise `RuntimeError`. The DB-only Python scripts
+`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, and
+`memory-maintenance.py` no longer call `load_openclaw_env()` at import time;
+only `extract_memories.py` resolves `keys=["OPENROUTER_API_KEY"]` via the
+Python loader (Bash scripts sourcing `memory/lib/env-loader.sh` are unchanged).
 
 ### 2. Script Permissions
 
@@ -363,7 +367,7 @@ psql -d agent_chat -c "SELECT send_agent_message('nova', 'Hello world', ARRAY['t
 -- Create essential indexes
 CREATE INDEX CONCURRENTLY idx_entities_name ON entities(name);
 CREATE INDEX CONCURRENTLY idx_entity_facts_entity_id ON entity_facts(entity_id);
-CREATE INDEX CONCURRENTLY idx_events_date ON events(date);
+CREATE INDEX CONCURRENTLY idx_events_date ON events(event_date);
 -- agent_chat lives in the dedicated agent_chat database (#320); run this one
 -- against `-d agent_chat`, not alongside the other indexes above.
 CREATE INDEX CONCURRENTLY idx_agent_chat_recipients ON agent_chat USING gin(recipients);
@@ -470,7 +474,7 @@ fi
 # Environment Variables section), resolved via nova-op + the per-agent item map if not already
 # set in the environment (nova-workspace#309).
 echo -n "OpenRouter API key resolvable: "
-if [ -n "$OPENROUTER_API_KEY" ] || nova-op item get --help >/dev/null 2>&1; then
+if [ -n "$OPENROUTER_API_KEY" ] || nova-op item get --help >/dev/null 2>&1 || [ -x "$HOME/.local/bin/nova-op" ]; then
     echo -e "${GREEN}OK (env var set, or nova-op available to resolve from the item map — run a real message through a channel with memory-extract enabled to verify end-to-end)${NC}"
 else
     echo -e "${RED}NO API KEY AND NO nova-op${NC}"

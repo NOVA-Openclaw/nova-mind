@@ -1,10 +1,10 @@
 # Test Cases: Issue #818 — env_loader targeted resolution + remove load_openclaw_env() from DB-only scripts
 
 **Issue:** [#818](https://github.com/NOVA-Openclaw/nova-mind/issues/818) (SE run 1533)
-**Repo/commit:** NOVA-Openclaw/nova-mind @ 315255a
-**Date:** 2026-11-28
+**Repo/commit:** NOVA-Openclaw/nova-mind @ 21390531 (branch `fix/818-recall-env-loader`, design baseline 315255a / main 5d8774f2)
+**Date:** 2026-11-28 (verified 2026-12-20)
 **Author:** Gem (QA subagent)
-**Stage:** Design only — no implementation code, no script changes.
+**Stage:** Approved & Verified on Staging (SE Run #1533)
 
 ---
 
@@ -68,21 +68,21 @@ and `_nova_op_bin()` raises `RuntimeError` when `shutil.which("nova-op")` return
 
 | # | Decision | Reasoning |
 |---|----------|-----------|
-| D1 | New signature: `load_openclaw_env(config_path=None, keys=None)`. | Additive, backward compatible in shape. |
+| D1 | New signature: `load_openclaw_env(config_path=None, keys=None, timeout_s=15)`. | Additive, backward compatible in shape; exposes `timeout_s` keyword override for tests (OQ1 resolved). |
 | D2 | **`keys=None` (no args) preserves today's legacy full-resolve behavior** — attempt every non-metadata entry in the item map, same as pre-fix. | Safest default for any caller this audit missed (see TC-G3 static sweep). A silent no-op default would be more "correct" for the new targeted model but risks silently breaking an unaudited caller that genuinely needs a secret. Explicit `keys=[...]` is the recommended path going forward; no-args is kept working, not optimized. |
 | D3 | `extract_memories.py`'s call should become `load_openclaw_env(keys=["OPENROUTER_API_KEY"])`, not a bare call. | It only ever reads `OPENROUTER_API_KEY` (confirmed by grep: the only `os.environ.get(...API_KEY...)` in the file). Targeting this one key makes extract_memories 1 subprocess call instead of up to 13, without needing any no-args fallback behavior. TC-F1 encodes this as the expected call shape. |
-| D4 | For a given `keys=[...]` call, a key already non-empty in `os.environ` is skipped **before** any map/nova-op access. If **every** requested key is already set (or `keys=[]`), the function returns immediately without opening the item-map file or resolving `nova-op`'s path. | Matches "skip keys already in os.environ" from scope, and makes the library a true no-op when nothing is needed — important because some hosts/dev boxes may not have `nova-op` installed at all and should never be forced to care when every caller-requested var is already present (e.g., plugin-injected). |
-| D5 | Per-key `nova-op` subprocess gets a timeout, default **2000ms** (vs. the observed 390–460ms healthy call). Worst case for `extract_memories` (1 key) is ~2s, still far under any of its timeouts; worst case for a legacy no-args call (13 keys, all failing/hanging) is ~26s — acceptable since no-args is no longer used on any 5s-budget hot path after this fix. | Bounds a stuck `nova-op` without being so tight it flakes on a loaded host. Should be overridable via an optional parameter for tests, not a new required argument. |
+| D4 | For a given `keys=[...]` call, a key already non-empty in `os.environ` is skipped **before** any map/nova-op access (and recorded in the returned dict). If **every** requested key is already set (or `keys=[]`), the function returns immediately without opening the item-map file or resolving `nova-op`'s path. | Matches "skip keys already in os.environ" from scope, and avoids touching `nova-op` or the map when nothing needs resolving — important because some hosts/dev boxes may not have `nova-op` installed at all and should never be forced to care when every caller-requested var is already present (e.g., plugin-injected). |
+| D5 | Per-key `nova-op` subprocess gets a timeout via `timeout_s: float = 15` (default **15s** in the approved implementation, refining the initial 2000ms design estimate so cold/loaded 1Password CLI calls never flake while remaining well within `extract_memories.py`'s 90s outer timeout; no 5s-budget recall path calls `env_loader` anymore). | Bounds a stuck `nova-op` without flaking under host load, while allowing fast sub-second overrides (`timeout_s=0.3`) in unit tests via the public keyword argument. |
 | D6 | **Failure-class split:** (a) *nova-op availability/runtime* problems — binary missing (PATH + $HOME fallback both fail), subprocess timeout, non-zero exit (`CalledProcessError`, e.g. wrong item ID), or an empty resolved value — are now **warnings**: log to stderr, skip that var, continue, never raise. (b) *Map/config authoring* problems — item map file missing/unreadable, malformed JSON, non-dict top-level JSON, empty map, incomplete entry (missing item/field/vault), or unreplaced `REPLACE_WITH_*` placeholders — **still raise `RuntimeError`**, unchanged. | The issue's "nova-op missing/failure/timeout → warning" language is about *transient/environmental* nova-op problems, which is exactly what caused both production incidents. A broken item map is a different, static bug class that should still fail loudly in CI/dev rather than silently produce an agent running with a missing secret and no signal. `extract_memories.py` already catches *any* `RuntimeError` broadly and falls back to checking `OPENROUTER_API_KEY` directly, so this split doesn't change its degrade behavior either way — belt and suspenders. |
 | D7 | `_nova_op_bin()` resolution order: `shutil.which("nova-op")` (PATH) first; if that is `None`, fall back to `$HOME/.local/bin/nova-op` if it exists and is executable; if neither resolves, treat as "missing" under D6(a). | Matches nova-mind#839/#840 and the issue's stopgap note: a minimal-PATH `systemd-run` launcher has no `~/.local/bin`, which is exactly where `nova-op` installs by default. |
 | D8 | Process-level cache is keyed by **`(normalized config_path, var)`**, not by var name alone. | Several *existing* `test_env_loader.py` tests run in the same Python process and deliberately reuse env var names (e.g. `OPENROUTER_API_KEY`) against different tmp item maps/stub mappings per test. Each test already uses a fresh `tempfile.mkdtemp()`, so config_path differs per test — keying on `(config_path, var)` means the cache never leaks a value from one test's stub into another test's assertions, with no explicit cache-reset hook required. A var-name-only cache would silently break ~4 existing tests. |
 | D9 | A requested key not present as an entry in the item map at all (typo, or a var nobody ever added) is a **warning**, not a raise — "requested key not in item map", var simply stays unresolved. | Consistent with "never crash a caller over secrets config"; still visible via stderr for debugging. |
 | D10 | All env_loader warning/error text goes to **stderr only**, and must never include a resolved secret value (only var name / item id / nova-op's own stderr text). | `proactive-recall.py --inject` and `extract_memories.py` both emit machine-parsed JSON on **stdout**; a stray warning on stdout would corrupt that JSON for their callers. This is unchanged from today's convention but must be explicitly verified under the new warning paths (new code = new place to regress it). |
 
-### Open questions for I)ruid / implementer
-- **OQ1:** Should the per-key timeout (D5, default 2000ms) be a public keyword argument on `load_openclaw_env`, or only an internal constant? Recommend a keyword arg (`timeout_s`) so tests don't need to monkeypatch a module constant.
-- **OQ2:** D6 keeps "incomplete map entry" and "placeholder value" as hard `RuntimeError`s even for a single targeted key. Confirm this is desired — the alternative (warn+skip for those too) would make `env_loader` never raise under any circumstance once keys are supplied, which is a bigger philosophy change than the issue asked for.
-- **OQ3:** No existing caller other than `extract_memories.py` and `env_loader.py`'s own `__main__` block should call `load_openclaw_env()` after this change (TC-G3 is a static sweep for this). If that sweep turns up another caller, scope must be revisited before merge.
+### Resolved open questions (implemented & QA-verified in SE #1533)
+- **OQ1 (Resolved):** Exposed as public keyword argument `timeout_s: float = 15` on `load_openclaw_env(config_path=None, keys=None, timeout_s=15)`.
+- **OQ2 (Resolved):** Confirmed D6 split — transient/environmental `nova-op` availability and runtime failures warn to stderr and skip the affected key (preserving any already-present keys in the returned dict, `TC-D3b`/`TC-D3c`), while static map/config authoring errors (missing/unreadable map, invalid JSON, incomplete entry, unreplaced `REPLACE_WITH_*` placeholders) still raise `RuntimeError`.
+- **OQ3 (Resolved):** Confirmed via whole-repo static sweep (`TC-G3`, widened across the entire repository in `2139053`) — only `memory/scripts/extract_memories.py` (`keys=["OPENROUTER_API_KEY"]`) and `memory/lib/env_loader.py`'s `__main__` block invoke Python `load_openclaw_env(`.
 
 ---
 
@@ -161,7 +161,9 @@ These extend the existing `test_env_loader.py` helpers rather than replace them:
 |----|-------------|----------|------|
 | TC-D1 | Requested key's `nova-op` stub sleeps longer than the per-key timeout (D5) | No exception; stderr warning names the var (not the would-be value); var absent from result/env; call duration ≈ timeout, not the full sleep | unit |
 | TC-D2 | `nova-op` exits non-zero for a requested key (always-fails stub) | No exception; warning to stderr; key skipped; any **other** requested keys in the same call still resolve normally | unit |
-| TC-D3 | `nova-op` absent from both PATH and `$HOME/.local/bin` | No exception; one warning covering the missing binary; all requested keys end up unresolved | unit |
+| TC-D3 | `nova-op` absent from both PATH and `$HOME/.local/bin` | No exception; one warning covering the missing binary plus per-key unresolved warnings; all missing requested keys end up unresolved | unit |
+| TC-D3b | Mixed call `keys=["PRESENT_KEY", "MISSING_KEY"]` with `PRESENT_KEY` already in `os.environ` and `nova-op` absent from both PATH and `$HOME/.local/bin` (Step-6 QA regression, `641ae4b`) | No exception; stderr warns about missing `nova-op` and `MISSING_KEY`; returned dict retains `{"PRESENT_KEY": "present-value"}` | unit |
+| TC-D3c | Mixed call `keys=["PRESENT_KEY", "FAILING_KEY"]` with `PRESENT_KEY` already in `os.environ` and an always-failing `nova-op` stub (Step-6 QA regression, `641ae4b`) | Only 1 subprocess call (for `FAILING_KEY`); stderr warns on `FAILING_KEY`; returned dict retains `{"PRESENT_KEY": "present-value"}` and `FAILING_KEY` stays unset | unit |
 | TC-D4 | `extract_memories.py`-style caller: `load_openclaw_env(keys=["OPENROUTER_API_KEY"])` with a failing stub, but `OPENROUTER_API_KEY` already set in `os.environ` (plugin-injected) | D4's skip-if-present fires before the failing stub is ever reached — key resolves from existing env, 0 subprocess calls, caller proceeds normally | unit |
 | TC-D5 | `nova-op` succeeds (exit 0) but prints an empty string for a requested key | Treated as a failure under D6(a): warning, key skipped, no `RuntimeError` (this is a **behavior change** from today, where empty-value is a hard `RuntimeError` — see §8, supersedes current empty-value coverage for the targeted/warn path) | unit |
 | TC-D6 | Structural map errors — incomplete entry (missing `item`/`field`/`vault`) and unreplaced `REPLACE_WITH_*` placeholders — for a requested key | **Still raises `RuntimeError`** (per D6(b)); confirms these are NOT downgraded to warnings alongside D1–D3, D5 | unit |
@@ -233,25 +235,26 @@ These extend the existing `test_env_loader.py` helpers rather than replace them:
 
 ## 13. Case counts
 
-| Category | Count |
-|---|---|
-| A — Zero-nova-op regression (per script) | 9 |
-| B — Recall timing | 3 |
-| C — Targeted resolution / skip / short-circuit / cache | 9 |
-| D — Warning-not-crash on nova-op failure | 6 |
-| E — $HOME fallback | 3 |
-| F — extract_memories provider key | 4 |
-| G — Backward compatibility (no-args) | 3 |
-| H — No secrets leak | 3 |
-| **New test cases total** | **40** |
-| I — Existing test_env_loader.py disposition | 13 reviewed (11 unchanged, 1 extend-recommended, 1 superseded/rewrite) |
+| Category | Design Cases | Automated Checks in `test_env_loader.py` |
+|---|---|---|
+| A — Zero-nova-op regression (per script) | 9 (`TC-A1`..`TC-A9`) | 6 (`TC-A1/A3/A5/A7` combined static check + `A2`, `A4`, `A6`, `A8`, `A9`) |
+| B — Recall timing | 3 (`TC-B1`..`TC-B3`) | 2 (`TC-B1` hermetic subprocess run, `TC-B3`; `TC-B2` verified live read-only on `nova-staging`) |
+| C — Targeted resolution / skip / short-circuit / cache | 9 (`TC-C1`..`TC-C9`) | 9 |
+| D — Warning-not-crash on nova-op failure (+ Step-6 mixed-key regressions `TC-D3b`/`TC-D3c`) | 8 (`TC-D1`..`TC-D6`, `TC-D3b`, `TC-D3c`) | 8 |
+| E — $HOME fallback | 3 (`TC-E1`..`TC-E3`; `E2` cross-refs `D3`) | 2 (`TC-E1`, `TC-E3`) |
+| F — extract_memories provider key | 4 (`TC-F1`..`TC-F4`) | 4 |
+| G — Backward compatibility (no-args + whole-repo sweep) | 3 (`TC-G1`..`TC-G3`) | 3 |
+| H — No secrets leak | 3 (`TC-H1`..`TC-H3`) | 3 |
+| **New #818 cases subtotal** | **42** | **37** (+1 live-read-only `TC-B2`) |
+| I — Existing `test_env_loader.py` checks | 13 reviewed (11 unchanged, `TEST-10.5` extended, `TEST-10.6` rewritten to warn+skip) | **13** |
+| **Automated `test_env_loader.py` total** | — | **50 passed, 0 failed** |
 
-By type: **static = 7**, **unit = 32**, **live-read-only = 1** (TC-B2, staging-only, read-only).
+By type (design cases): **static = 7**, **unit = 34** (including `TC-D3b` and `TC-D3c`), **live-read-only = 1** (`TC-B2`, staging-verified).
 
 ---
 
-## 14. Open questions (recap)
+## 14. Open questions (recap — all resolved in SE #1533)
 
-- **OQ1:** Public `timeout_s` kwarg vs. internal constant for the per-key subprocess timeout (D5).
-- **OQ2:** Confirm D6's split (availability/runtime → warn; map/config → raise) matches intent, vs. making `env_loader` never raise once `keys` is supplied.
-- **OQ3:** TC-G3's static sweep must come back clean (only `extract_memories.py` + `env_loader.py`'s `__main__`) before this is safe to merge; if it doesn't, scope needs a second look.
+- **OQ1 (Resolved):** Public `timeout_s: float = 15` keyword argument on `load_openclaw_env()`.
+- **OQ2 (Resolved):** D6 split confirmed and verified (`TC-D1`..`TC-D6`, `TC-D3b`, `TC-D3c`).
+- **OQ3 (Resolved):** Whole-repo `TC-G3` static sweep passes with only `memory/scripts/extract_memories.py` and `memory/lib/env_loader.py` `__main__` calling Python `load_openclaw_env(`.

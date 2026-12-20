@@ -169,19 +169,20 @@ discovery records, label resolution order, rank contract).
 
 ## Database Schema
 
-### Table: `agent_bootstrap_context`
+### View / Base Table: `agent_bootstrap_context` (`agent_bootstrap_context_local` + `shared_bootstrap_context`)
 
 | Column | Type | Description |
 |--------|------|-------------|
 | `id` | serial | Primary key |
-| `context_type` | text | `UNIVERSAL`, `GLOBAL`, `DOMAIN`, `AGENT` |
-| `agent_name` | text | Agent name (AGENT type only, NULL otherwise) |
-| `domain_name` | text | Domain name (DOMAIN type only, NULL otherwise) |
-| `file_key` | text | Identifier (becomes `{file_key}.md` in output) |
+| `context_type` | text | `UNIVERSAL`, `GLOBAL`, `DOMAIN`, `AGENT`, `SYSTEM` |
+| `file_key` | text | Identifier (becomes `{file_key}.md` in output; `SYSTEM_PROMPT` for `SYSTEM`) |
 | `content` | text | The actual context content |
 | `description` | text | Human-readable description |
-| `updated_by` | text | Who last modified this entry |
 | `updated_at` | timestamptz | Last modification time |
+| `updated_by` | text | Role that last modified this entry |
+| `agent_name` | text | Agent name (`AGENT`/`SYSTEM` types; `NULL` for `UNIVERSAL`/`GLOBAL`/`DOMAIN`) |
+| `domain_names` | text[] | Domain name array (`DOMAIN` type; `NULL` for `UNIVERSAL`/`GLOBAL`) |
+| `priority_rank` | integer | Ascending load-priority rank (Focus v3 `#850`, migrations `068`/`069` & pre-migration `010`) |
 
 ### Function: `get_agent_bootstrap(agent_name text)`
 
@@ -248,11 +249,12 @@ bootstrap-context/
     └── MANAGEMENT.md
 ```
 
-## Owner
+## Ownership & Write Protection (`nova-mind#595`, `#850`)
 
-**Newhart (NHR Agent)** — Non-Human Resources
+**Newhart (NHR Agent)** is the consulting domain owner for cross-agent bootstrap architecture:
 
-Newhart owns the `agent_bootstrap_context` table (write trigger enforced). All context management goes through Newhart.
+- **Federated rows (`UNIVERSAL`, `GLOBAL`, shared `DOMAIN`):** Canonical in `shared_memory.agent_bootstrap_context`; writing to them through a peer's `agent_bootstrap_context` view is rejected by `INSTEAD OF` triggers directing edits to `shared_memory` (`database/BOOTSTRAP-FDW-REPLICATION.md`).
+- **Local rows (`AGENT`, `SYSTEM`):** Stored in each peer's `agent_bootstrap_context_local`. At the trigger level (`protect_bootstrap_context_writes_v2()`, clarified in `nova-mind#595`), hard write protection applies only to peer `AGENT` `SOUL` records (`nova`, `graybeard`, `newhart`, `victoria`); peer agents may manage their own and their subagents' non-`SOUL` bootstrap records, consulting Newhart on structural designs.
 
 ## License
 

@@ -207,13 +207,26 @@ def run_main_script(script_path, env, stdin_text=""):
 
 
 def _copy_openclaw_lib_to_home(home_dir, overlay_env_loader=True):
-    """Copy the real ~/.openclaw/lib into home_dir/.openclaw/lib for subprocess tests."""
+    """Seed home_dir/.openclaw/lib for subprocess tests.
+
+    Hermetic: sibling helper modules (pg_env.py, embedding_config.py, ...) are
+    copied from the in-repo memory/lib first, so the tests do not depend on a
+    pre-installed host ~/.openclaw/lib. The host lib is only a fallback for
+    entries the repo does not ship.
+    """
     openclaw_lib = os.path.join(home_dir, ".openclaw", "lib")
     os.makedirs(openclaw_lib, exist_ok=True)
-    real_lib = os.path.join(os.path.expanduser("~"), ".openclaw", "lib")
-    if os.path.isdir(real_lib):
-        for entry in os.listdir(real_lib):
-            src = os.path.join(real_lib, entry)
+    memory_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo_lib = os.path.join(memory_root, "lib")
+
+    def _copy_missing_entries(src_lib):
+        if not os.path.isdir(src_lib):
+            return
+        for entry in os.listdir(src_lib):
+            if entry == "__pycache__":
+                # Never seed stale bytecode; Python regenerates it as needed.
+                continue
+            src = os.path.join(src_lib, entry)
             dst = os.path.join(openclaw_lib, entry)
             if os.path.exists(dst):
                 continue
@@ -221,10 +234,14 @@ def _copy_openclaw_lib_to_home(home_dir, overlay_env_loader=True):
                 shutil.copy2(src, dst)
             elif os.path.isdir(src):
                 shutil.copytree(src, dst)
+
+    # In-repo lib wins so subprocess tests exercise the repo's own helpers.
+    _copy_missing_entries(repo_lib)
+    # Host lib is only a fallback for anything the repo does not ship.
+    _copy_missing_entries(os.path.join(os.path.expanduser("~"), ".openclaw", "lib"))
     # Ensure subprocess tests exercise the in-repo env_loader.py (the one under test).
     if overlay_env_loader:
-        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        repo_env_loader = os.path.join(repo_root, "lib", "env_loader.py")
+        repo_env_loader = os.path.join(repo_lib, "env_loader.py")
         if os.path.isfile(repo_env_loader):
             shutil.copy2(repo_env_loader, os.path.join(openclaw_lib, "env_loader.py"))
 
@@ -267,20 +284,10 @@ def _import_with_recording_stub(label, rel_path):
     bin_dir = make_recording_nova_op(tmpdir, {"any-item": "fake"}, log_path=log_path)
 
     # Set up a temp HOME with .openclaw/lib so pg_env/embedding_config can be found.
+    # Seeded hermetically from the in-repo memory/lib (host lib only as fallback).
     home_dir = os.path.join(tmpdir, "home")
-    openclaw_lib = os.path.join(home_dir, ".openclaw", "lib")
-    os.makedirs(openclaw_lib, exist_ok=True)
-    # Symlink real lib files so imports succeed without touching the real HOME.
-    real_lib = os.path.join(os.path.expanduser("~"), ".openclaw", "lib")
-    if os.path.isdir(real_lib):
-        for entry in os.listdir(real_lib):
-            src = os.path.join(real_lib, entry)
-            dst = os.path.join(openclaw_lib, entry)
-            if not os.path.exists(dst):
-                if os.path.isfile(src):
-                    shutil.copy2(src, dst)
-                elif os.path.isdir(src):
-                    shutil.copytree(src, dst)
+    os.makedirs(home_dir, exist_ok=True)
+    _copy_openclaw_lib_to_home(home_dir)
 
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
@@ -341,18 +348,8 @@ def test_a9_import_succeeds_with_no_nova_op_anywhere():
     empty_bin = os.path.join(tmpdir, "empty_bin")
     os.makedirs(empty_bin, exist_ok=True)
 
-    openclaw_lib = os.path.join(home_dir, ".openclaw", "lib")
-    os.makedirs(openclaw_lib, exist_ok=True)
-    real_lib = os.path.join(os.path.expanduser("~"), ".openclaw", "lib")
-    if os.path.isdir(real_lib):
-        for entry in os.listdir(real_lib):
-            src = os.path.join(real_lib, entry)
-            dst = os.path.join(openclaw_lib, entry)
-            if not os.path.exists(dst):
-                if os.path.isfile(src):
-                    shutil.copy2(src, dst)
-                elif os.path.isdir(src):
-                    shutil.copytree(src, dst)
+    # Seed .openclaw/lib hermetically from the in-repo memory/lib.
+    _copy_openclaw_lib_to_home(home_dir)
 
     env = os.environ.copy()
     env["PATH"] = empty_bin
@@ -374,40 +371,69 @@ def test_a9_import_succeeds_with_no_nova_op_anywhere():
 
 def test_b1_proactive_recall_run_with_slow_stub_zero_calls():
     name = "TC-B1: proactive-recall.py run with slow nova-op stub makes 0 calls"
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    script_path = os.path.join(repo_root, "memory/scripts/proactive-recall.py")
+    # memory_root = <repo>/memory (this file lives in <repo>/memory/tests).
+    memory_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script_path = os.path.join(memory_root, "scripts", "proactive-recall.py")
+    # Explicit guard: a wrong path previously made this test vacuously green
+    # (rc=2 'No such file or directory' in <20ms with calls == 0 passed it).
+    if not os.path.isfile(script_path):
+        fail_test(name, f"script not found: {script_path}")
+        return
     tmpdir = tempfile.mkdtemp()
     log_path = os.path.join(tmpdir, "calls.log")
     bin_dir = make_slow_nova_op(tmpdir, sleep_s=10, log_path=log_path)
 
     home_dir = os.path.join(tmpdir, "home")
-    openclaw_lib = os.path.join(home_dir, ".openclaw", "lib")
-    os.makedirs(openclaw_lib, exist_ok=True)
-    real_lib = os.path.join(os.path.expanduser("~"), ".openclaw", "lib")
-    if os.path.isdir(real_lib):
-        for entry in os.listdir(real_lib):
-            src = os.path.join(real_lib, entry)
-            dst = os.path.join(openclaw_lib, entry)
-            if not os.path.exists(dst):
-                if os.path.isfile(src):
-                    shutil.copy2(src, dst)
-                elif os.path.isdir(src):
-                    shutil.copytree(src, dst)
+    os.makedirs(home_dir, exist_ok=True)
+    # Seed .openclaw/lib hermetically from the in-repo memory/lib.
+    _copy_openclaw_lib_to_home(home_dir)
+
+    # main() calls load_embedding_config(), which fails loudly on a missing
+    # config (no silent defaults) — point the loader's test hook at a minimal
+    # valid config so execution reaches the post-import proof point.
+    embedding_cfg = os.path.join(tmpdir, "embedding-config.json")
+    with open(embedding_cfg, "w") as f:
+        json.dump({
+            "provider": "ollama",
+            "model": "test-embed",
+            "base_url": "http://127.0.0.1:11434",
+            "dimensions": 768,
+        }, f)
 
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
     env["HOME"] = home_dir
+    env["EMBEDDING_CONFIG_PATH_OVERRIDE"] = embedding_cfg
+    # Hermetic + deterministic DB failure: closed TCP port gives an instant
+    # 'Connection refused' inside recall() without touching any real database
+    # and without tripping the 'No such file or directory' execution guard
+    # (a bogus unix-socket dir would produce exactly that phrase).
+    env["PGHOST"] = "127.0.0.1"
+    env["PGPORT"] = "1"
 
     start = time.time()
-    # Provide a JSON payload; DB connection will fail but that's fine for timing.
+    # Provide a JSON payload so main() proceeds past argparse and stdin parsing.
     rc, stdout, stderr = run_main_script(script_path, env, stdin_text='{"content": "test query"}')
     elapsed = time.time() - start
     calls = count_calls(log_path)
 
-    if calls == 0 and elapsed < 3:
-        pass_test(name)
+    problems = []
+    if calls != 0:
+        problems.append(f"nova-op was invoked {calls} time(s)")
+    if elapsed >= 3:
+        problems.append(f"elapsed={elapsed:.2f}s >= 3s (env-load phase not skipped?)")
+    if "No such file or directory" in stderr:
+        problems.append(f"script failed to execute: {stderr.strip()[:200]}")
+    # Positive execution proof: main() must run past module import, argparse,
+    # stdin JSON parsing, and load_embedding_config() — proactive-recall.py
+    # prints 'Using Ollama config:' to stderr at that point; rc == 0 on valid
+    # input would equally prove full execution.
+    if "Using Ollama config:" not in stderr and rc != 0:
+        problems.append(f"no proof main() ran past import (rc={rc}) stderr={stderr.strip()[:200]}")
+    if problems:
+        fail_test(name, "; ".join(problems))
     else:
-        fail_test(name, f"calls={calls} elapsed={elapsed:.2f}s rc={rc}")
+        pass_test(name)
 
 
 def test_b3_env_load_phase_is_skipped():
@@ -1241,9 +1267,15 @@ def test_g2_legacy_one_failure_warns_others_resolve():
 
 def test_g3_static_only_two_call_sites_remain():
     name = "TC-G3: only extract_memories.py and env_loader __main__ call load_openclaw_env"
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    memory_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # Scan the whole repository root, not just memory/ — callers could appear
+    # in scripts/, cognition/, motivation/, relationships/, database/, etc.
+    git_root = os.path.dirname(memory_root)
+    if not os.path.isdir(os.path.join(git_root, "memory")):
+        fail_test(name, f"repository root not found at {git_root}")
+        return
     result = subprocess.run(
-        ["grep", "-rn", "load_openclaw_env", "--include=*.py", repo_root],
+        ["grep", "-rn", "load_openclaw_env", "--include=*.py", git_root],
         capture_output=True,
         text=True,
     )
@@ -1260,10 +1292,16 @@ def test_g3_static_only_two_call_sites_remain():
             continue
         else:
             unexpected.append(line)
-    if not unexpected:
+    # allowed >= 2 guards against regression in the other direction: if the
+    # extract_memories.py call site ever disappears, 'not unexpected' alone
+    # would still pass.
+    if allowed >= 2 and not unexpected:
         pass_test(name)
     else:
-        fail_test(name, f"unexpected callers: {unexpected}")
+        fail_test(
+            name,
+            f"allowed={allowed} (need >= 2), unexpected callers: {unexpected}",
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════

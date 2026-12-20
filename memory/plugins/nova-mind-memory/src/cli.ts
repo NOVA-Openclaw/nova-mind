@@ -88,6 +88,16 @@ export function classifyCliError(err: unknown): string {
   const name = String((err as Error)?.name ?? "");
   if (name === "EmbeddingUnavailableError") return "embedding_unavailable";
   if (name === "EmbeddingModelMismatchError") return "embedding_model_mismatch";
+  // #869 (TC-869-008): a REAL AgentDbRegistry converts driver failures into
+  // its own typed errors — openForAgent's probe classifies ECONNREFUSED/
+  // ETIMEDOUT into `unavailable: unreachable` and withAgent rethrows
+  // AgentDatabaseUnavailableError, whose message carries only the stable
+  // reason code (never the driver's topology).  Without these branches the
+  // index/status actions classified the typed errors as internal_error —
+  // the driver code was consumed by the probe.  Map by NAME (stable, ours)
+  // and echo no detail: the reasons are codes, not driver messages.
+  if (name === "AgentDatabaseUnavailableError") return "db_unreachable";
+  if (name === "AgentDatabaseFailedClosedError") return "db_failed_closed";
   const code = String((err as { code?: unknown })?.code ?? "");
   const message = String((err as Error)?.message ?? "");
   if (code === "ECONNREFUSED" || message.includes("ECONNREFUSED")) {

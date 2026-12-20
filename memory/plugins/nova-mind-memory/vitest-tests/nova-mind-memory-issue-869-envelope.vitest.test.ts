@@ -47,6 +47,12 @@ vi.mock("pg", () => ({
     async connect() {
       throw new Error("hermetic-fake-pool: no real connections");
     }
+    // WHY on(): createPool registers a pool error listener right after
+    // construction — a fake without it makes every openForAgent fail
+    // BEFORE entry.pool is set.
+    on(_event: string, _listener?: unknown) {
+      return this;
+    }
   },
 }));
 

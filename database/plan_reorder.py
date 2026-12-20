@@ -301,6 +301,140 @@ def _object_name_from_strings(parts: Iterable[Any], kind: str | None = None) -> 
     return ".".join(names)
 
 
+# nova-mind#866 Gap B: the SERIAL type spellings that make PostgreSQL create
+# an owned sequence for the column (raw-parse type names, case-insensitive).
+_AUTO_SEQUENCE_TYPE_NAMES: frozenset[str] = frozenset({
+    "serial", "smallserial", "bigserial", "serial2", "serial4", "serial8",
+})
+
+
+def _pg_make_object_name(name1: str, name2: str, label: str = "seq") -> str:
+    """Reimplement PostgreSQL 16 ``makeObjectName`` byte-exactly.
+
+    Purpose (nova-mind#866 Gap B): implicit sequence names must match the
+    live PostgreSQL 16 catalog (verified by TC-866-014's
+    ``pg_get_serial_sequence`` oracle), which requires reproducing
+    ``src/backend/commands/indexcmds.c`` ``makeObjectName`` semantics
+    exactly, working in UTF-8 BYTES:
+
+    * ``avail = 63 - (len(label bytes) + 2)`` — NAMEDATALEN (64) minus one
+      and the two underscore separators;
+    * a byte-decrement loop ``while n1 + n2 > avail`` trimming from the
+      currently-longer name (ties trim name2), which may land
+      mid-multibyte-character;
+    * a *post-loop* whole-character clip (PG ``pg_mbcliplen``) equivalent:
+      ``b1[:n1].decode("utf-8", errors="ignore")``.
+
+    WHY byte-loop-then-clip (not character trimming): with
+    ``table = 'a'*28 + '€'`` (31 bytes) and ``col = 'b'*30``, PostgreSQL
+    decrements (31,30) -> (30,30) -> (30,29) -> (29,29) and then clips
+    ``b1[:29]`` — which cuts '€' mid-character — down to 28 bytes,
+    yielding ``'a'*28 + '_' + 'b'*29 + '_seq'`` (62 bytes).  A
+    character-trimming loop would drop the whole '€' (3 bytes in one
+    step) and leave the column part untrimmed, mismatching PostgreSQL 16
+    for every multi-byte identifier at the boundary.
+
+    Inputs:
+      - name1 (str): first name part (the table name for sequences).
+      - name2 (str): second name part (the column name for sequences).
+      - label (str): suffix label; 'seq' for implicit sequences.
+
+    Returns:
+      The ``<name1>_<name2>_<label>`` identifier, at most 63 UTF-8 bytes
+      and always valid UTF-8.
+
+    Side effects: none.
+    """
+    b1 = name1.encode("utf-8")
+    b2 = name2.encode("utf-8")
+    n1 = len(b1)
+    n2 = len(b2)
+    avail = 63 - (len(label.encode("utf-8")) + 2)
+    while n1 + n2 > avail:
+        if n1 > n2:
+            n1 -= 1
+        else:
+            n2 -= 1
+    # Post-loop whole-character boundary clip (PG pg_mbcliplen): a byte
+    # count that landed inside a multi-byte character drops the partial
+    # character rather than emitting invalid UTF-8.
+    part1 = b1[:n1].decode("utf-8", errors="ignore")
+    part2 = b2[:n2].decode("utf-8", errors="ignore")
+    return f"{part1}_{part2}_{label}"
+
+
+def _column_auto_sequence_name(table: str | None, coldef: Any) -> str | None:
+    """Return the implicit sequence name a SERIAL/IDENTITY column creates.
+
+    Purpose (nova-mind#866 Gap B): ``CREATE TABLE t (id SERIAL)`` and
+    ``ALTER TABLE t ADD COLUMN id SERIAL`` (likewise ``GENERATED ... AS
+    IDENTITY``) make PostgreSQL create an owned sequence named
+    ``makeObjectName(table, column, 'seq')``.  The reorderer must emit a
+    ``table:<seq>`` define for those statements so GRANT / REVOKE /
+    COMMENT / ALTER OWNER statements targeting the sequence order after
+    the statement that creates it.
+
+    Inputs:
+      - table: the (unqualified) table relation name (str | None).
+      - coldef: a raw-parsed ``ColumnDef`` AST node (or None / any
+        malformed/synthetic object; every attribute access is guarded).
+
+    Returns:
+      The implicit sequence name (str), or None when the column is not
+      SERIAL/IDENTITY or the table/column name is missing.
+
+    Side effects: none.
+
+    Detection rules:
+      (i)  ``typeName`` names spell a serial pseudotype — unqualified
+           (``len == 1``) or ``pg_catalog``-qualified (``len == 2``),
+           case-insensitive;
+      (ii) the column carries a ``CONSTR_IDENTITY`` constraint
+           (``GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY``).
+
+    WHY never ``bool(coldef.identity)``: in pglast v6.16
+    ``ColumnDef.identity`` is the raw C char ``'\x00'`` on EVERY
+    ordinary non-identity column (``id int``, ``bar text`` — and
+    ``bool('\x00')`` is True!), so the attribute is unusable for
+    detection.  Identity columns are instead carried as a ``Constraint``
+    row with ``contype == CONSTR_IDENTITY`` inside ``coldef.constraints``
+    (verified against pglast v6.16; see TC-866-010 / TC-866-044).
+    """
+    if not table or coldef is None:
+        return None
+    colname = getattr(coldef, "colname", None)
+    if not colname:
+        return None
+
+    is_auto = False
+
+    # (i) Serial type spellings (unqualified or pg_catalog-qualified).
+    type_node = getattr(coldef, "typeName", None)
+    names = [getattr(n, "sval", None) for n in getattr(type_node, "names", []) or []]
+    names = [n for n in names if n]
+    if len(names) == 1 and names[0].lower() in _AUTO_SEQUENCE_TYPE_NAMES:
+        is_auto = True
+    elif (
+        len(names) == 2
+        and names[0].lower() == "pg_catalog"
+        and names[1].lower() in _AUTO_SEQUENCE_TYPE_NAMES
+    ):
+        is_auto = True
+
+    # (ii) GENERATED ... AS IDENTITY — detected ONLY via the constraint
+    # list (the .identity attribute is '\x00' on every column in
+    # pglast v6.16; see docstring).
+    if not is_auto:
+        for con in getattr(coldef, "constraints", None) or []:
+            if getattr(getattr(con, "contype", None), "name", "") == "CONSTR_IDENTITY":
+                is_auto = True
+                break
+
+    if not is_auto:
+        return None
+    return _pg_make_object_name(table, colname, "seq")
+
+
 # ---------------------------------------------------------------------------
 # AST reference extraction
 # ---------------------------------------------------------------------------
@@ -1074,12 +1208,23 @@ def analyze_statement(sql: str) -> dict[str, Any]:
       - refs:      set of objects referenced (dependencies)
       - is_drop:   True if this is a DROP-type operation
       - non_txn:   True if the step cannot run inside a transaction
+      - creates_table (nova-mind#866 Gap A): table name on CreateStmt; the
+        graph builder gives it priority for the table:<t> provider slot and
+        adds hard CreateStmt -> AlterTableStmt edges from it.
+      - alters_table (nova-mind#866 Gap A): table name on a non-DROP,
+        non-owner-change AlterTableStmt; the alteration target for those
+        hard edges.
     """
     result: dict[str, Any] = {
         "defines": set(),
         "refs": set(),
         "is_drop": False,
         "non_txn": False,
+        # nova-mind#866 Gap A metadata (None unless set by the matching
+        # statement handlers; present on every analysis so tests can assert
+        # `analysis["creates_table"] is None` on ALTER statements).
+        "creates_table": None,
+        "alters_table": None,
     }
 
     try:
@@ -1155,6 +1300,14 @@ def analyze_statement(sql: str) -> dict[str, Any]:
                     colname = getattr(coldef, "colname", None)
                     if colname:
                         result["defines"].add(_obj("column", f"{table}.{colname}"))
+                    # nova-mind#866 Gap B: a SERIAL / GENERATED ... AS
+                    # IDENTITY column added by ALTER TABLE creates its
+                    # owned sequence exactly like in CREATE TABLE; emit the
+                    # define so sequence GRANT/REVOKE/COMMENT/ALTER OWNER
+                    # statements order after this ALTER.
+                    seq_name = _column_auto_sequence_name(table, coldef)
+                    if seq_name:
+                        result["defines"].add(_obj("table", seq_name))
                 result["refs"].update(_extract_refs_from_node(coldef))
 
             elif subtype_name == "AT_DropColumn":
@@ -1188,6 +1341,15 @@ def analyze_statement(sql: str) -> dict[str, Any]:
                 conname = getattr(cmd, "name", None)
                 if table and conname:
                     result["defines"].add(_obj("constraint", f"{table}.{conname}"))
+        if table and not has_owner_change and not result["is_drop"]:
+            # nova-mind#866 Gap A metadata: this statement ALTERs `table`
+            # (it is not the creator).  The graph builder turns this key
+            # into hard CreateStmt -> AlterTableStmt edges.  OWNER TO
+            # (AT_ChangeOwner) and DROP-style subcommands (AT_DropColumn /
+            # AT_DropConstraint) are pure followers of the CREATE and are
+            # excluded; `defines`/`refs` above are intentionally unchanged
+            # so TC-04 / TC-18b / TC-56 keep passing verbatim.
+            result["alters_table"] = table
         return result
 
     # ------------------------------------------------------------------
@@ -1196,6 +1358,13 @@ def analyze_statement(sql: str) -> dict[str, Any]:
     if class_name == "CreateStmt":
         relation = getattr(stmt, "relation", None)
         table = getattr(relation, "relname", None) if relation else None
+        # nova-mind#866 Gap A metadata: this statement is the table's
+        # creator.  The graph builder gives CreateStmt priority for the
+        # `table:<t>` provider slot (over any earlier AlterTableStmt) and
+        # adds hard CreateStmt -> AlterTableStmt edges from this key.
+        # `defines`/`refs` below are intentionally unchanged so TC-18a/c
+        # keep passing verbatim (plain `int` emits no sequence define).
+        result["creates_table"] = table
         if table:
             result["defines"].add(_obj("table", table))
         for elt in getattr(stmt, "tableElts", []):
@@ -1204,6 +1373,14 @@ def analyze_statement(sql: str) -> dict[str, Any]:
                 colname = getattr(elt, "colname", None)
                 if table and colname:
                     result["defines"].add(_obj("column", f"{table}.{colname}"))
+                # nova-mind#866 Gap B: SERIAL / GENERATED ... AS IDENTITY
+                # columns implicitly create an owned sequence named by
+                # PostgreSQL's makeObjectName(table, column, 'seq'); emit
+                # the define so sequence GRANT/REVOKE/COMMENT/ALTER OWNER
+                # statements gain a provider edge to this CREATE.
+                seq_name = _column_auto_sequence_name(table, elt)
+                if seq_name:
+                    result["defines"].add(_obj("table", seq_name))
                 result["refs"].update(_extract_refs_from_node(elt))
             elif elt_class == "Constraint":
                 con_type = getattr(elt, "contype", None)
@@ -1436,7 +1613,14 @@ def analyze_statement(sql: str) -> dict[str, Any]:
                 schema = getattr(obj, "schemaname", None)
                 if name and not _is_external_ref(schema, name):
                     result["refs"].add(_obj(kind, name))
-                    for priv in getattr(stmt, "privileges", []):
+                    # WHY `or []`: REVOKE ALL (and GRANT/REVOKE ALL
+                    # PRIVILEGES) parses with privileges == None — the
+                    # attribute exists but is None, so the getattr default
+                    # never fires and iteration raises TypeError.  Only
+                    # column-level grants carry cols anyway, and a
+                    # privileges list is None exactly when no column-level
+                    # privileges exist (nova-mind#866 TC-866-012/021).
+                    for priv in getattr(stmt, "privileges", None) or []:
                         cols = getattr(priv, "cols", []) or []
                         for col in cols:
                             cname = getattr(col, "sval", None)
@@ -1592,17 +1776,48 @@ def _build_statement_graph(
     """
     obj_deps = _object_dependency_map(analyses)
 
-    # Map each defined object to the earliest statement that defines it, plus
-    # a separate map to any DROP statement that drops it (used for DROP-DROP
-    # reverse-order edges when the same object is both created and dropped).
+    # Map each defined object to the earliest non-DROP statement that defines
+    # it, plus a separate map to any DROP statement that drops it (used for
+    # DROP-DROP reverse-order edges when the same object is both created and
+    # dropped).
+    #
+    # nova-mind#866 Gap A: DROP analyses must NEVER be recorded into
+    # object_to_statement.  A plan like [DROP TABLE t; COMMENT ON t;
+    # CREATE TABLE t] previously poisoned the provider slot with the DROP,
+    # and _resolve_providers then skipped it (is_drop providers are
+    # ignored), leaving dependents of t with NO edge at all — they could
+    # float ahead of the re-CREATE.  The DROP belongs in
+    # object_to_drop_statement only.
     object_to_statement: dict[str, int] = {}
     object_to_drop_statement: dict[str, int] = {}
     for idx, analysis in enumerate(analyses):
         for obj in analysis["defines"]:
+            if analysis["is_drop"]:
+                if obj not in object_to_drop_statement:
+                    object_to_drop_statement[obj] = idx
+                continue
             if obj not in object_to_statement:
                 object_to_statement[obj] = idx
-            if analysis["is_drop"] and obj not in object_to_drop_statement:
-                object_to_drop_statement[obj] = idx
+
+    # nova-mind#866 Gap A provider priority: CreateStmt beats AlterTableStmt.
+    # Both handlers emit `table:<t>` in defines, so a plan whose ALTER TABLE
+    # precedes its CREATE TABLE previously resolved `table:<t>` to the ALTER
+    # — placing COMMENT/GRANT/CREATE INDEX dependents before the CREATE.
+    # The EARLIEST non-DROP CreateStmt for each table takes the provider
+    # slot (earliest keeps drop-and-recreate plans pointed at the first
+    # create; a later create cannot steal the slot retroactively).
+    create_table_provider: dict[str, int] = {}
+    for idx, analysis in enumerate(analyses):
+        if analysis["is_drop"]:
+            continue
+        created = analysis.get("creates_table")
+        if not created:
+            continue
+        key = _obj("table", created)
+        if key not in create_table_provider or idx < create_table_provider[key]:
+            create_table_provider[key] = idx
+    for key, idx in create_table_provider.items():
+        object_to_statement[key] = idx
 
     # Multi-overload resolution (nova-mind#864): bare ``function:<name>``
     # call sites carry no argument types, so they fan out to EVERY
@@ -1679,6 +1894,31 @@ def _build_statement_graph(
                         hard_edges.add((provider_idx, idx))
 
     soft_edges = soft_candidates - hard_edges
+
+    # nova-mind#866 Gap A hard edges: the table's creator must precede every
+    # statement that ALTERs the table, even when the ALTER appears EARLIER
+    # in the input — the production incident (SE #1657 Stage 3) had
+    # `ALTER TABLE tasks ADD CONSTRAINT ...` stranded ahead of
+    # `CREATE TABLE tasks` across a CREATE INDEX CONCURRENTLY barrier
+    # (42P01 relation "tasks" does not exist).  These edges are never
+    # relaxable: an ALTER on a missing table is a hard apply-time error.
+    alters_by_table: dict[str, list[int]] = defaultdict(list)
+    for idx, analysis in enumerate(analyses):
+        altered = analysis.get("alters_table")
+        if altered:
+            alters_by_table[altered].append(idx)
+    for create_idx, analysis in enumerate(analyses):
+        if analysis["is_drop"]:
+            continue
+        created = analysis.get("creates_table")
+        if not created:
+            continue
+        for alter_idx in alters_by_table.get(created, ()):
+            if alter_idx == create_idx:
+                # Defensive: a statement is never both creator and alterer.
+                continue
+            graph[create_idx].add(alter_idx)
+            hard_edges.add((create_idx, alter_idx))
 
     in_degree = {i: 0 for i in range(n)}
     for src, targets in graph.items():
@@ -2006,6 +2246,18 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
     allowed to relax when breaking a pure-plpgsql cycle.  Acyclic soft edges
     and every hard edge remain mandatory, so the validator never accepts a
     plan that simply dropped a real ordering requirement.
+
+    Independent AST-level self-check parity (nova-mind#866): the graph
+    invariant above is only as trustworthy as the metadata the analyzer
+    and graph builder produce, so two additional checks re-derive their
+    ordering requirements straight from the raw parse trees:
+      (i)  every non-DROP AlterTableStmt on table <t> (including
+           AT_ChangeOwner) appears strictly after any non-DROP CreateStmt
+           for <t>;
+      (ii) every GrantStmt/RevokeStmt/CommentStmt/AlterOwnerStmt/
+           SecLabelStmt targeting a sequence implicitly created by a
+           SERIAL/IDENTITY column (CreateStmt ColumnDef or AT_AddColumn)
+           appears strictly after that defining statement.
     """
     _validate_plan(plan)
     flat = _flatten_steps(plan)
@@ -2074,6 +2326,121 @@ def validate_plan_invariants(plan: dict[str, Any]) -> None:
                         {"sql": flat[idx]["sql"], "index": idx},
                     ],
                 )
+
+    # ----------------------------------------------------------------
+    # nova-mind#866 independent AST-level self-check parity.
+    #
+    # These checks deliberately re-parse every step and re-derive the
+    # ordering requirements from the raw AST instead of trusting the
+    # creates_table/alters_table metadata keys, so an analyzer or
+    # graph-builder defect cannot coat its own bug and pass validation
+    # (belt-and-suspenders parity with the graph invariant above).
+    # Steps that fail to parse are skipped here: reorder_plan hard-fails
+    # on unparseable SQL long before the validator is called on its
+    # output, and defensive skips keep malformed hand-built plans from
+    # crashing the validator with an unrelated exception.
+    # ----------------------------------------------------------------
+    create_table_at: dict[str, int] = {}
+    alter_table_events: list[tuple[str, int]] = []
+    implicit_seq_defined_at: dict[str, int] = {}
+    sequence_meta_events: list[tuple[str, int]] = []
+    for pos, step in enumerate(flat):
+        try:
+            raw_stmts = list(pglast.parse_sql(step["sql"]))
+        except Exception:
+            continue
+        if not raw_stmts:
+            continue
+        stmt = raw_stmts[0].stmt
+        cls = stmt.__class__.__name__
+        if cls == "CreateStmt":
+            rel = getattr(stmt, "relation", None)
+            tname = getattr(rel, "relname", None) if rel else None
+            if tname:
+                if tname not in create_table_at:
+                    create_table_at[tname] = pos
+                for elt in getattr(stmt, "tableElts", []) or []:
+                    seq = _column_auto_sequence_name(tname, elt)
+                    if seq and seq not in implicit_seq_defined_at:
+                        implicit_seq_defined_at[seq] = pos
+        elif cls == "AlterTableStmt":
+            rel = getattr(stmt, "relation", None)
+            tname = getattr(rel, "relname", None) if rel else None
+            cmds = getattr(stmt, "cmds", []) or []
+            # Mirror analyze_statement's is_drop semantics: any
+            # AT_DropColumn / AT_DropConstraint makes the statement a
+            # DROP-type operation, excluded from the follower rule.
+            is_drop_cmd = any(
+                getattr(getattr(c, "subtype", None), "name", "")
+                in ("AT_DropColumn", "AT_DropConstraint")
+                for c in cmds
+            )
+            if tname and not is_drop_cmd:
+                # AT_ChangeOwner (OWNER TO) is included: it is a follower
+                # of the CREATE, never a legitimate predecessor.
+                alter_table_events.append((tname, pos))
+                for cmd in cmds:
+                    if getattr(getattr(cmd, "subtype", None), "name", "") == "AT_AddColumn":
+                        seq = _column_auto_sequence_name(
+                            tname, getattr(cmd, "def_", None)
+                        )
+                        if seq and seq not in implicit_seq_defined_at:
+                            implicit_seq_defined_at[seq] = pos
+        elif cls in {"GrantStmt", "RevokeStmt", "CommentStmt",
+                     "AlterOwnerStmt", "SecLabelStmt"}:
+            # pglast represents REVOKE as a GrantStmt with is_grant=False,
+            # so the GrantStmt class check covers both directions.
+            if cls in {"GrantStmt", "RevokeStmt"}:
+                objtype = getattr(stmt, "objtype", None)
+                objects = list(getattr(stmt, "objects", []) or [])
+            elif cls == "AlterOwnerStmt":
+                objtype = getattr(stmt, "objectType", None)
+                objects = [getattr(stmt, "object", None)]
+            else:  # CommentStmt / SecLabelStmt carry a single `object`.
+                objtype = getattr(stmt, "objtype", None)
+                objects = [getattr(stmt, "object", None)]
+            if getattr(objtype, "name", None) != "OBJECT_SEQUENCE":
+                continue
+            for obj in objects:
+                if obj is None:
+                    continue
+                # OBJECT_SEQUENCE targets arrive either as a RangeVar
+                # (GRANT/REVOKE) or as a String-name tuple
+                # (COMMENT/SECURITY LABEL); both normalize to the
+                # unqualified sequence name the defines use.
+                seq_name = getattr(obj, "relname", None)
+                if seq_name is None:
+                    seq_name = _object_name_from_strings(obj, kind="table")
+                if seq_name:
+                    sequence_meta_events.append((seq_name, pos))
+
+    # Check (i): non-DROP ALTER TABLE on <t> must follow the CREATE TABLE.
+    for tname, alter_pos in alter_table_events:
+        created = create_table_at.get(tname)
+        if created is not None and alter_pos < created:
+            raise PlanReorderError(
+                f"Invariant violation: statement {alter_pos} ALTERs table "
+                f"{tname} before it is created at statement {created}",
+                statements=[
+                    {"sql": flat[created]["sql"], "index": created},
+                    {"sql": flat[alter_pos]["sql"], "index": alter_pos},
+                ],
+            )
+
+    # Check (ii): sequence metadata statements must follow the statement
+    # that implicitly creates their target sequence.
+    for seq_name, meta_pos in sequence_meta_events:
+        defined = implicit_seq_defined_at.get(seq_name)
+        if defined is not None and meta_pos < defined:
+            raise PlanReorderError(
+                f"Invariant violation: statement {meta_pos} targets implicitly "
+                f"created sequence {seq_name} before its defining statement "
+                f"{defined}",
+                statements=[
+                    {"sql": flat[defined]["sql"], "index": defined},
+                    {"sql": flat[meta_pos]["sql"], "index": meta_pos},
+                ],
+            )
 
 
 # ---------------------------------------------------------------------------

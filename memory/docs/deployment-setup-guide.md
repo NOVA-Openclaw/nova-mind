@@ -193,7 +193,7 @@ cd ~/.openclaw/workspace/nova-mind
 ./agent-install.sh
 ```
 
-`agent-install.sh` automatically builds, validates (`openclaw config validate`), and installs:
+`agent-install.sh` automatically builds, validates (`OPENCLAW_CONFIG_PATH="$cfg" openclaw config validate`), enforces `0600` permissions across every `openclaw.json` write/restore path while deleting temporary `.backup-*` files on validation pass (`#860`, `#869`), and installs:
 - `~/.openclaw/extensions/nova-mind-memory` (`plugins.slots.memory`, migrations `090–098`, `#430`)
 - `~/.openclaw/extensions/memory-extract` (`message_received` inbound extraction + `message_sent` outbound assistant transcript capture, `#726`/`#748`/`#860`)
 - `~/.openclaw/plugins/turn-context` (`before_prompt_build` entity/domain/recall/reminders, `#182`)
@@ -533,9 +533,9 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ### 2. File Permissions
 
 ```bash
-# Secure OpenClaw config directory
+# Secure OpenClaw config directory (agent-install.sh & enable-hooks.sh enforce 0600 on openclaw.json, #869)
 chmod 700 ~/.openclaw/
-chmod 600 ~/.openclaw/postgres.json
+chmod 600 ~/.openclaw/openclaw.json ~/.openclaw/postgres.json
 chmod +x ~/.openclaw/workspace/nova-memory/scripts/*.sh
 
 # Secure log directory

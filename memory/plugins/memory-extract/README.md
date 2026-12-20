@@ -20,7 +20,7 @@ Migrated from a legacy internal hook in `nova-mind#726` and extended with outbou
 
 ## Configuration & Installation
 
-`agent-install.sh` (`_install_memory_extract_plugin`) builds TypeScript in source, deploys clean `dist/` + runtime dependencies to `~/.openclaw/extensions/memory-extract`, enables `hooks.allowConversationAccess: true`, appends `"memory-extract"` to `plugins.allow` when present, wires `extraction.apiKey` to an `op_openrouter` exec `SecretRef` when configured, and always validates and commits the staged registration via `_commit_staged_config` even on fresh staging hosts without `op_openrouter` (D8, `nova-mind#860`).
+`agent-install.sh` (`_install_memory_extract_plugin`) builds TypeScript in source, deploys clean `dist/` + runtime dependencies to `~/.openclaw/extensions/memory-extract`, enables `hooks.allowConversationAccess: true`, appends `"memory-extract"` to `plugins.allow` when present, wires `extraction.apiKey` to an `op_openrouter` exec `SecretRef` when configured, and always validates and commits the staged registration via `_commit_staged_config` (staging a mode-`0600` backup, enforcing `chmod 600` via `_enforce_openclaw_config_mode` on both update and rollback, and deleting the backup immediately on `openclaw config validate` pass — D8 `nova-mind#860`, `nova-mind#869`) even on fresh staging hosts without `op_openrouter`.
 
 See `memory/INSTALLATION.md` ("Exec Secret Provider Requirements") and `memory/docs/memory-extraction-pipeline.md` for `memory-extraction-config.json` and SecretRef setup.
 

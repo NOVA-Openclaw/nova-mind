@@ -174,17 +174,19 @@ See `REMINDERS.md` in this repo for the template.
 
 **Purpose:** Replaces OpenClaw's bundled SQLite `memory-core` behind `plugins.slots.memory = "nova-mind-memory"` (with `dreaming.enabled = false` and `hooks.allowConversationAccess = true`; instant config-only rollback to `"memory-core"`).
 
-- **`memory_search` & `memory_get`:** KNN-split hybrid `ivfflat` (`ivfflat.probes = 10`) + PostgreSQL GIN full-text search over `<agent>_memory` (`memory_embeddings`, `nova_flush_notes`, F1 `visibility='public'` `entity_facts` for conversation audiences, and `channel_transcripts` for `corpus="sessions"`), pinned strictly to `snowflake-arctic-embed2` (1024-dim).
-- **`intent` & `memory_flush_save`:** Standing intents in `nova_intents` (with every-boot read-only import from `~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite`) and pre-compaction flush notes in `nova_flush_notes`.
-- **Five-pass maintenance scheduler & CLI:** Nightly single-flight passes (`sweep`, `dedupe`, `reflect`, `promote`, `intents`) with zero on-disk markdown writes, `/dreaming status|on|off`, and `openclaw memory status|search|index`. See `memory/plugins/nova-mind-memory/README.md`.
+- **`AgentToolResult` envelope across all 4 tools (`#869`):** Every `execute()` return path on `memory_search`, `memory_get`, `intent`, and `memory_flush_save` wraps via `jsonToolResult(payload)` into OpenClaw `2026.12.13`'s required `{ content: [{ type: "text", text: JSON.stringify(payload) }], details: payload }` envelope, satisfying Zod activity recording, Code Mode iterable unwrap, and `isToolResultError` compaction-flush failure classification.
+- **`memory_search` & `memory_get`:** KNN-split hybrid `ivfflat` (`ivfflat.probes = 10`) + PostgreSQL GIN full-text search over `<agent>_memory` (`memory_embeddings`, `nova_flush_notes`, F1 `visibility='public'` `entity_facts` for conversation audiences, and `channel_transcripts` for `corpus="sessions"`), pinned strictly to `snowflake-arctic-embed2` (1024-dim) and weighted per agent by PostgreSQL `memory_type_priorities` (60s TTL cache, overridden by `openclaw.json` `memory_type_priorities`, `#869`).
+- **`intent` & `memory_flush_save`:** Standing intents in `nova_intents` (with service-start read-only import from `~/.openclaw/agents/<id>/agent/openclaw-agent.sqlite`) and pre-compaction flush notes in `nova_flush_notes`.
+- **Five-pass maintenance scheduler & `<5s` CLI (`#869`):** Gateway-only `registerService.start()` DB warmup/hydration/intent-import (zero eager pools in bare `register(api)`, `lifecycle.onDispose` teardown, and in-flight `closeAll()` drain so `openclaw memory status|search|index` exits naturally in `<5s`), nightly single-flight passes (`sweep`, `dedupe`, `reflect`, `promote`, `intents`) with zero on-disk markdown writes, and `/dreaming status|on|off`. See `memory/plugins/nova-mind-memory/README.md`.
 
 ## Semantic Recall Priority Weighting
 
-The `memory_type_priorities` table controls which memory types surface first during semantic recall. Higher priority = more likely to appear in results:
+The `memory_type_priorities` table controls which memory types surface first during semantic recall across both `turn-context` (`proactive-recall.py`) and `nova-mind-memory` (`AgentDbRegistry.typePrioritiesFor(agentId)`, cached per agent for 60s and merged under `openclaw.json` `memory_type_priorities` overrides, `#869`). Higher priority = more likely to appear in results:
 
 | Source Type | Priority | Notes |
 |-------------|----------|-------|
-| workflows | 1.50 | Highest — structural guidance |
+| journal_entry | 7.00 | High-signal introspective syntheses (when configured in per-agent DB) |
+| workflow / workflows | 1.50 | Structural workflow guidance |
 | lessons | 1.30 | Correction learning, high value |
 | tasks | 1.20 | Active work items |
 | entity_fact | 1.00 | Baseline — entity knowledge |

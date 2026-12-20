@@ -51,7 +51,7 @@ This is the actual installer. It:
 - Copies scripts to `~/.openclaw/scripts/` and workspace `scripts/`
 - Installs skills to `~/.openclaw/skills/`
 - Sets up a Python virtual environment with required dependencies
-- Patches OpenClaw config to auto-enable hooks (if `enable-hooks.sh` is present)
+- Patches OpenClaw config to auto-enable hooks (`enable-hooks.sh`), validating via `openclaw config validate`, enforcing `0600` permissions across all `openclaw.json` write/restore paths, and deleting temporary `.backup-*` files on pass (`#860`, `#869`)
 - Configures memory maintenance (triggered from HEARTBEAT idle cascade)
 - Verifies installation is working
 
@@ -720,7 +720,7 @@ The `hooks/` directory contains OpenClaw hooks that automatically extract and ma
 
 ### Available Plugins
 
-- **nova-mind-memory** (Plugin SDK, `kind: "memory"`) - OpenClaw memory-slot plugin (`plugins.slots.memory = "nova-mind-memory"`, `dreaming.enabled = false`, `hooks.allowConversationAccess = true`). Provides KNN-split hybrid `memory_search`, `memory_get` (`<source_type>:<source_id>`, `flush_note:<flush_id>`, `channel_transcripts:<id>`), `intent`, `memory_flush_save`, `openclaw memory status|search|index`, `/dreaming status|on|off`, audience-isolated conversation public facts (F1), and a five-pass maintenance scheduler (`#430`, `#860`). [Source](plugins/nova-mind-memory/)
+- **nova-mind-memory** (Plugin SDK, `kind: "memory"`) - OpenClaw memory-slot plugin (`plugins.slots.memory = "nova-mind-memory"`, `dreaming.enabled = false`, `hooks.allowConversationAccess = true`). Provides `AgentToolResult`-wrapped (`{ content, details }`) KNN-split hybrid `memory_search` (weighted by live per-agent PostgreSQL `memory_type_priorities` with `openclaw.json` override precedence), `memory_get` (`<source_type>:<source_id>`, `flush_note:<flush_id>`, `channel_transcripts:<id>`), `intent`, and `memory_flush_save` tools, `<5s` zero-eager-pool `openclaw memory status|search|index` CLI, `/dreaming status|on|off`, audience-isolated conversation public facts (F1), and a five-pass maintenance scheduler (`#430`, `#860`, `#869`). [Source](plugins/nova-mind-memory/)
 - **memory-extract** (Plugin SDK) - Captures inbound (`message_received`) and outbound (`message_sent`, `#748`) transcripts into `channel_sessions`/`channel_transcripts` with retry-safe post-dedupe `message_count`, spawns `extract_memories.py` for inbound extraction only, and dead-letters failures into `extraction_failures`. [Source](plugins/memory-extract/)
 - **turn-context** (Plugin SDK) - Consolidates the old semantic-recall and agent-turn-context hooks into a single plugin running `before_prompt_build`. Performs entity resolution, semantic recall, domain hints, turn reminder injection, and honorific guard in parallel. [Source](plugins/turn-context/)
 

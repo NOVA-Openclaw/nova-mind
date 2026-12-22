@@ -24,6 +24,17 @@
  * only AGENTS.md-named files for subagent sessions — nameless db: files
  * are silently dropped there (nova-mind#852).
  *
+ * Channel-bound focus agents (nova-mind#718): a DEDICATED focus agent
+ * (agentId 'focus-<slug>', session key agent:focus-<slug>:discord:
+ * channel:<id> — an OpenClaw RouteBindingSchema route, NOT a subagent
+ * spawn) is served by the same focus composition with the HOST PEER's
+ * AGENT rows (a focus agent owns none of its own), domains resolved
+ * Focus[...] label > agent_domains assignment > canonicalized slug
+ * (never NULL — null would leak the host peer's orchestrator domains),
+ * fail-closed unknown-domain NOTICE on unmatched slugs, and native db:
+ * filenames (the AGENTS.md rename stays keyed on the subagent session
+ * shape alone). No path ever gives a focus agent HEARTBEAT.
+ *
  * Tier order and budget (nova-mind#767/#795/#854, final v3 design) apply
  * to ALL sessions: rows are ordered AGENT, UNIVERSAL, GLOBAL, generated
  * domain list, DOMAIN, WORKFLOW, SCOPE; when over budget, WHOLE records
@@ -403,6 +414,53 @@ export function isSubagentSessionKey(sessionKey: unknown): boolean {
 }
 
 /**
+ * Match a dedicated focus-agent id: 'focus-<slug>' (nova-mind#718).
+ *
+ * These are CHANNEL-BOUND route agents (OpenClaw RouteBindingSchema:
+ * agentId "focus-library", match { channel: "discord", peer: { kind:
+ * "channel", id } }) whose session keys are NOT subagent-shaped — a
+ * focus WITHOUT a spawn. Case-insensitive prefix; 'focus' alone (no
+ * hyphen, TC-718-011b) and non-prefixed ids ('my-focus-library',
+ * TC-718-011c) do NOT match. The slug capture drives domain inference
+ * when neither a Focus[...] label nor an agent_domains row supplies
+ * domains; an empty/whitespace slug ('focus-', 'focus-   ') is NOT a
+ * focus agent — it keeps the primary path (TC-ADV-001's fail-safe: no
+ * empty domains ever reach the focus query).
+ *
+ * @returns the slug after 'focus-' when the id is a focus agent, else undefined
+ */
+export function matchFocusAgentId(agentId: unknown): string | undefined {
+  if (typeof agentId !== 'string') {
+    return undefined;
+  }
+  const match = /^focus-(.+)$/i.exec(agentId.trim());
+  return match?.[1];
+}
+
+/**
+ * Host-peer identity seam (nova-mind#718): the peer whose AGENT rows back
+ * every dedicated focus-* agent. A focus agent owns no bootstrap rows of
+ * its own — it runs the HOST PEER's SOUL/IDENTITY paired with the shared
+ * DOMAIN records — so get_agent_focus_bootstrap must receive the host
+ * peer, never the focus agent's own id (whose agents row, if any, has no
+ * AGENT bootstrap records). Default: the OS process user (the deployment
+ * convention — the gateway runs as the peer). Tests override via
+ * setHostPeerOverride (the multi-peer portability seam, TC-718-010) so a
+ * graybeard/newhart gateway is provable without becoming that user.
+ */
+let hostPeerOverride: string | undefined;
+
+/** Override the host-peer identity (test seam; pass undefined to reset). */
+export function setHostPeerOverride(id?: string): void {
+  hostPeerOverride = typeof id === 'string' && id.trim() ? id.trim() : undefined;
+}
+
+/** Resolve the host peer for focus-agent AGENT-row composition. */
+function resolveHostPeer(): string {
+  return hostPeerOverride ?? osUser;
+}
+
+/**
  * Parse a spawn label for its Focus domain list (nova-mind#850 v3 rules):
  * case-insensitive 'Focus[...]', FIRST occurrence only — everything else
  * in the label (including further 'Focus[...]' substrings) is free text.
@@ -493,16 +551,25 @@ export async function readChildSessionEntry(
 }
 
 /**
- * Resolve the focus decision for one bootstrap event (v3 rules):
+ * Resolve the focus decision for one bootstrap event (v3 rules + #718):
  * - isSubagent: session-key shape only (same-agent detection is dropped —
  *   a labeled subagent session is a focus OF THE AGENT IT RUNS AS).
- * - label: event.context.sessionLabel wins; child session entry fallback.
+ * - isFocusAgent/focusSlug (nova-mind#718): a dedicated focus-* route
+ *   agent (channel-bound OR spawned) is a focus WITHOUT a spawn label;
+ *   its AGENT rows come from the host peer and its domains resolve
+ *   label > agent_domains > canonicalized slug (never NULL — null would
+ *   leak the host peer's orchestrator domains, TC-718-006b).
+ * - label: event.context.sessionLabel wins; child session entry fallback
+ *   (subagent sessions only — a channel-bound route session has no
+ *   child entry to read).
  * - focusDomains: parsed from a 'Focus[...]' label, else undefined. An
- *   unlabeled subagent (or a failed label read) gets the agent's own
- *   selection minus HEARTBEAT, with no scope clause.
+ *   unlabeled NON-focus subagent (or a failed label read) gets the
+ *   agent's own selection minus HEARTBEAT, with no scope clause.
  */
 export async function resolveFocusContext(event: Record<string, any>): Promise<{
   isSubagent: boolean;
+  isFocusAgent: boolean;
+  focusSlug: string | undefined;
   label: string | undefined;
   focusDomains: string[] | undefined;
 }> {
@@ -511,8 +578,21 @@ export async function resolveFocusContext(event: Record<string, any>): Promise<{
   const sessionKey = typeof context.sessionKey === 'string' ? context.sessionKey : undefined;
   const isSubagent = sessionKey !== undefined && agentId !== undefined && isSubagentSessionKey(sessionKey);
 
+  // nova-mind#718: focus-agent detection keys on the agent id (never the
+  // session-key shape — channel-bound keys are NOT subagent-shaped).
+  const focusSlug = agentId !== undefined ? matchFocusAgentId(agentId) : undefined;
+  const isFocusAgent = focusSlug !== undefined;
+
   if (!isSubagent) {
-    return { isSubagent: false, label: undefined, focusDomains: undefined };
+    // Channel-bound focus agents carry no spawn label; their domains
+    // resolve later (label-absent) via agent_domains/slug in the handler.
+    return {
+      isSubagent: false,
+      isFocusAgent,
+      focusSlug,
+      label: undefined,
+      focusDomains: undefined,
+    };
   }
 
   let label = typeof context.sessionLabel === 'string' && context.sessionLabel.trim()
@@ -524,7 +604,44 @@ export async function resolveFocusContext(event: Record<string, any>): Promise<{
       label = entry.label.trim();
     }
   }
-  return { isSubagent, label, focusDomains: parseFocusLabel(label) };
+  return {
+    isSubagent,
+    isFocusAgent,
+    focusSlug,
+    label,
+    focusDomains: parseFocusLabel(label),
+  };
+}
+
+/**
+ * Look up a dedicated focus agent's domain assignment (nova-mind#718,
+ * TC-718-003): agent_domains rows joined to the agents table by name.
+ *
+ * Precedence sits BETWEEN the Focus[...] label and the slug: a configured
+ * multi-domain assignment (focus-law -> Delaware Law, Law, Texas Law)
+ * beats slug inference. Runs through queryOwnDb, so ANY failure (missing
+ * view, connection reset — TC-ADV-004) degrades non-fatally to an empty
+ * list and the slug takes over.
+ *
+ * @param focusAgentName the focus-* agent id as spelled in the event
+ * @returns the configured domain list (may be empty; never throws)
+ */
+async function fetchFocusAgentDomains(focusAgentName: string): Promise<string[]> {
+  const result = await queryOwnDb(
+    'SELECT ad.domain_topic AS domain_topic ' +
+      'FROM agent_domains ad JOIN agents a ON a.id = ad.agent_id ' +
+      'WHERE lower(a.name) = lower($1) ' +
+      'ORDER BY ad.domain_topic',
+    [focusAgentName],
+  );
+  const domains: string[] = [];
+  for (const row of result.rows) {
+    const value = row.domain_topic;
+    if (typeof value === 'string' && value.trim()) {
+      domains.push(value.trim());
+    }
+  }
+  return domains;
 }
 
 /** OpenClaw keeps only AGENTS.md-named files for subagent sessions after the hook
@@ -758,6 +875,9 @@ async function fetchLiveDomainList(): Promise<string[]> {
 /**
  * Test-only hooks. Exposed so the synchronous getPool() throw path and the
  * hardcoded pg-env fallback can be exercised without restructuring the hook.
+ * nova-mind#718 adds the host-peer seam (setHostPeerOverride/resolveHostPeer)
+ * so multi-peer portability (graybeard/newhart gateways, TC-718-010) is
+ * provable without becoming that user.
  */
 export const __testing = {
   getPool,
@@ -765,6 +885,8 @@ export const __testing = {
   getPgConfig: () => pgConfig,
   resetPool: () => { pool = null; },
   setPoolConstructor: (ctor: new (...args: any[]) => pg.Pool) => { PoolConstructor = ctor; },
+  setHostPeerOverride,
+  resolveHostPeer,
 };
 
 /**
@@ -787,7 +909,9 @@ export default async function handler(event: Record<string, any>) {
     `[bootstrap-context] Loading context for agent: ${agentName}` +
       (focus.isSubagent
         ? ` (subagent${focus.focusDomains ? `, focus: ${focus.focusDomains.join(', ')}` : ''})`
-        : ''),
+        : focus.isFocusAgent
+          ? ` (focus agent${focus.focusDomains ? `, focus: ${focus.focusDomains.join(', ')}` : ''})`
+          : ''),
   );
 
   // Discovery (v3): the live domain list is generated fresh (needed for
@@ -801,18 +925,66 @@ export default async function handler(event: Record<string, any>) {
   // the unchanged primary query. No path ever gives a subagent HEARTBEAT.
   // Labeled domains are canonicalized against the live list so casing and
   // separator variants match the stored domain spelling.
+  //
+  // nova-mind#718: a DEDICATED focus-* agent (channel-bound route session
+  // or a spawn of the focus agent itself) also uses the focus composition,
+  // with TWO differences from a plain subagent:
+  //   - the AGENT rows come from the HOST PEER (a focus agent owns no
+  //     AGENT bootstrap records — it runs the host peer's SOUL/IDENTITY
+  //     paired with the shared DOMAIN records), and
+  //   - the domains are NEVER NULL: precedence is Focus[...] label >
+  //     agent_domains assignment > canonicalized slug (TC-718-003/006b).
+  //     NULL would make the SQL fall back to the agent's OWN agent_domains
+  //     selection — and for a focus agent with no row that leaks the host
+  //     peer's orchestrator domains (or worse, none). An unknown slug
+  //     passes through UNMATCHED: the SQL finds no DOMAIN/WORKFLOW rows,
+  //     emits its unknown-domain NOTICE, and the composition stays
+  //     fail-closed (TC-718-004).
+  // The dedupe (TC-ADV-006): agent_domains and canonicalization can
+  // produce case/separator duplicates of one domain ("Law" + "law" both
+  // canonicalize to "Law"); the domain array is deduplicated in place,
+  // preserving order, so no duplicate DOMAIN/WORKFLOW/SCOPE selection can
+  // arise.
   let queryName = 'get_agent_bootstrap';
   let params: unknown[] = [agentName];
-  if (focus.isSubagent) {
+  // AGENT-rows owner for the focus composition: the session agent for
+  // plain subagents (SNAP-02: coder keeps its own rows), the host peer
+  // for dedicated focus-* agents (TC-718-001).
+  let agentRowsOwner = agentName;
+  const isFocusTurn = focus.isSubagent || focus.isFocusAgent;
+  let canonicalizedFocusDomains: string[] | undefined;
+  if (isFocusTurn) {
     queryName = 'get_agent_focus_bootstrap';
-    if (focus.focusDomains) {
-      const canonical = canonicalizeFocusDomains(focus.focusDomains, liveDomains);
-      if (canonical.join('\u0000') !== focus.focusDomains.join('\u0000')) {
-        console.log(`[bootstrap-context] Canonicalized focus domains: ${canonical.join(', ')}`);
+    if (focus.isFocusAgent) {
+      agentRowsOwner = resolveHostPeer();
+    }
+    let domains: string[] | undefined = focus.focusDomains;
+    if (domains === undefined && focus.isFocusAgent) {
+      // Label absent: agent_domains assignment first (TC-718-003), then
+      // the slug (TC-718-001). Both degrade non-fatally on failure.
+      const assigned = await fetchFocusAgentDomains(String(agentName));
+      if (assigned.length > 0) {
+        domains = canonicalizeFocusDomains(assigned, liveDomains);
+        console.log(`[bootstrap-context] Focus agent ${agentName}: agent_domains assignment -> ${domains.join(', ')}`);
+      } else if (focus.focusSlug !== undefined) {
+        domains = [focus.focusSlug];
       }
-      params = [agentName, canonical];
+    }
+    if (domains !== undefined) {
+      const canonical = canonicalizeFocusDomains(domains, liveDomains);
+      // Dedupe preserving order (TC-ADV-006): canonicalization folds
+      // case/separator variants onto one spelling, so a mixed-case
+      // agent_domains list ("Law", "law") must not select twice.
+      const deduped = [...new Set(canonical)];
+      if (deduped.join('\u0000') !== domains.join('\u0000')) {
+        console.log(`[bootstrap-context] Canonicalized focus domains: ${deduped.join(', ')}`);
+      }
+      canonicalizedFocusDomains = deduped;
+      params = [agentRowsOwner, deduped];
     } else {
-      params = [agentName, null];
+      // Only reachable for a NON-focus subagent with no label (the
+      // TC-850-DOMAIN-04 rule): the agent's own domain selection.
+      params = [agentRowsOwner, null];
     }
   }
 
@@ -836,7 +1008,10 @@ export default async function handler(event: Record<string, any>) {
     } else {
       console.warn(`[bootstrap-context] DB query failed for '${agentName}', trying fallback files...`);
     }
-    files = await loadFallbackFiles(agentName, focus.isSubagent);
+    // nova-mind#718: a dedicated focus-* agent NEVER heartbeats either
+    // (the host peer already heartbeats) — the fallback exclusion covers
+    // both focus session shapes (TC-718-007).
+    files = await loadFallbackFiles(agentName, isFocusTurn);
 
     if (files.length === 0) {
       console.error('[bootstrap-context] No fallback files, using emergency context');
@@ -853,8 +1028,9 @@ export default async function handler(event: Record<string, any>) {
   // Defense in depth for the v3 absolute rule — no path ever gives a
   // subagent HEARTBEAT (the parent already heartbeats). The focus SQL
   // already excludes it; the hook drops any survivor loudly so SQL drift
-  // can never reintroduce it.
-  if (focus.isSubagent) {
+  // can never reintroduce it. nova-mind#718 extends the same rule to
+  // channel-bound focus agents (TC-718-008).
+  if (isFocusTurn) {
     const heartbeat = files.filter(isHeartbeatBootstrapFile);
     if (heartbeat.length > 0) {
       console.warn(`[bootstrap-context] Dropping ${heartbeat.length} HEARTBEAT row(s) — subagents never heartbeat`);
@@ -865,11 +1041,16 @@ export default async function handler(event: Record<string, any>) {
   // Discovery delivery rule (v3): main/peer sessions and labeled focus
   // threads receive the FOCUS_SPAWNING GLOBAL record (when it exists) and
   // the generated DOMAIN_INDEX record; unlabeled subagents receive neither.
+  // nova-mind#718: a channel-bound focus agent is NOT a subagent session
+  // (main-session delivery applies); a focus-agent subagent with resolved
+  // domains (label, agent_domains or slug) is a focus thread and receives
+  // discovery like any labeled focus. Only a domain-less subagent (the
+  // TC-850-DISCOVER-05 shape) gets neither.
   // Placeholder rank anchors (migration 068) give the generated records a
   // load/drop rank like any other record; missing anchors warn and degrade
   // to NULL (loads last).
   const placeholderRanks = await fetchGeneratedPlaceholderRanks();
-  const includeDiscovery = !focus.isSubagent || focus.focusDomains !== undefined;
+  const includeDiscovery = !isFocusTurn || canonicalizedFocusDomains !== undefined;
   if (!includeDiscovery) {
     files = files.filter((file) => file.path !== FOCUS_SPAWNING_PATH);
   } else if (!files.some((file) => file.path === FOCUS_SPAWNING_PATH)) {

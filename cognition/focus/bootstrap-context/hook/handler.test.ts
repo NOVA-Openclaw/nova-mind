@@ -171,14 +171,28 @@ function makeFakePgPool(options: {
   contextWindow?: number | null;
   placeholderRanks?: Record<string, number>;
   failWith?: { code: string; message: string };
+  /** nova-mind#718: agent_domains assignment for a focus-* agent (TC-718-003). */
+  agentDomains?: string[];
+  /** nova-mind#718: fail ONLY the agent_domains lookup (TC-ADV-004). */
+  agentDomainsFailWith?: { code: string; message: string };
+  /** nova-mind#718: server NOTICEs the fake client emits for the focus query
+   * (TC-718-004: the unknown-domain warning rides a NOTICE, never an error). */
+  notices?: string[];
 }) {
   const calls: PoolCall[] = [];
   class FakePool {
     constructor(_config: unknown) {}
     on() {}
     async connect() {
+      // nova-mind#718: a notice-capable client (an `on` function) so the
+      // unknown-domain NOTICE path is exercisable; existing fixtures that
+      // never set `notices` get the same behavior as the old `on: undefined`
+      // (the listener is simply never invoked).
+      let noticeListener: ((notice: { message?: string }) => void) | undefined;
       return {
-        on: undefined,
+        on: (_event: string, cb: (notice: { message?: string }) => void) => {
+          noticeListener = cb;
+        },
         async query(sql: string, params: unknown[]) {
           calls.push({ sql, params });
           if (options.failWith) {
@@ -201,12 +215,33 @@ function makeFakePgPool(options: {
               ),
             };
           }
+          if (/FROM agent_domains/i.test(sql)) {
+            if (options.agentDomainsFailWith) {
+              const error = new Error(options.agentDomainsFailWith.message) as Error & {
+                code: string;
+              };
+              error.code = options.agentDomainsFailWith.code;
+              throw error;
+            }
+            return {
+              rows: (options.agentDomains ?? []).map((domain_topic) => ({ domain_topic })),
+            };
+          }
           if (/unnest\(abc\.domain_names\)/i.test(sql)) {
             return {
               rows: (options.domains ?? ["Quality Assurance", "Project Management"]).map((d) => ({
                 d,
               })),
             };
+          }
+          // nova-mind#718: the focus SQL emits its unknown-domain NOTICE
+          // server-side; the fake client delivers it to the attached
+          // listener BEFORE the rows resolve (the hook attaches first, so
+          // a synchronous emission lands in `notices`).
+          if (options.notices && /get_agent_focus_bootstrap/i.test(sql)) {
+            for (const message of options.notices) {
+              noticeListener?.({ message });
+            }
           }
           // Mimic the real focus SQL: the SCOPE row carries the
           // GENERATED_SCOPE placeholder anchor as its rank.
@@ -1176,3 +1211,627 @@ describe("nova-mind#850 TC-850-FALLBACK-01..04: DB-unavailable degradation", { c
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// nova-mind#718: channel-bound focus agents (SE #1673, C3)
+// TEST-CASES-ISSUE-718-FOUNDATION.md §3 (TC-718-001..011) + §7
+// (TC-ADV-001, TC-ADV-004, TC-ADV-006).
+//
+// Fixture derivations (every literal explained):
+// - host peer: os.userInfo().username read DYNAMICALLY (the deployment
+//   convention — the gateway runs as the peer; on this host "nova").
+//   Never hardcoded so the suite stays portable to peer hosts.
+// - session keys "agent:focus-library:discord:channel:1494184298235039804"
+//   and "agent:focus-law:discord:channel:1507316562476924968": REAL
+//   channel ids from the focus-library / focus-law route bindings — the
+//   exact RouteBindingSchema shapes (channel, not subagent).
+// - domain fixtures "Library"/"Research"/"Law"/"Delaware Law"/"Texas Law":
+//   the real live-domain spellings (GENERATED/DOMAIN_INDEX.md).
+// ---------------------------------------------------------------------------
+
+/** Rows a host-peer focus composition returns: host AGENT rows (with a
+ * drifted HEARTBEAT row so its exclusion is asserted, TC-718-001/008),
+ * UNIVERSAL/GLOBAL, DOMAIN:Library, and the SCOPE clause. */
+function makeFocusAgentRows(withHeartbeat = true): Record<string, unknown>[] {
+  return [
+    { filename: "SOUL.md", content: "host soul", source: "AGENT", priority_rank: 10, id: 101, side: "local" },
+    { filename: "IDENTITY.md", content: "host identity", source: "AGENT", priority_rank: 20, id: 102, side: "local" },
+    ...(withHeartbeat
+      ? [{ filename: "HEARTBEAT.md", content: "hb", source: "AGENT", priority_rank: 30, id: 103, side: "local" }]
+      : []),
+    { filename: "AUTONOMOUS.md", content: "universal", source: "UNIVERSAL", priority_rank: 110, id: 104, side: "shared" },
+    { filename: "FOCUS_SPAWNING.md", content: "how to spawn a focus thread", source: "GLOBAL", priority_rank: 220, id: 105, side: "shared" },
+    { filename: "LIBRARY.md", content: "library domain record", source: "DOMAIN:Library", priority_rank: 310, id: 106, side: "shared" },
+    { filename: "FOCUS_SCOPE.md", content: "scope clause", source: "SCOPE", priority_rank: 410, id: 107, side: "shared" },
+  ];
+}
+
+/** Seeds a fallback home with the fixed 7-file fallback set (#718-local
+ * twin of the FALLBACK suite's helper — same derivation). */
+function makeFallbackHome718(): string {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "se1673-fallback-home-"));
+  const dir = path.join(home, ".openclaw", "bootstrap-fallback");
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of [
+    "UNIVERSAL_SEED.md",
+    "AGENTS.md",
+    "SOUL.md",
+    "TOOLS.md",
+    "IDENTITY.md",
+    "USER.md",
+    "HEARTBEAT.md",
+  ]) {
+    fs.writeFileSync(path.join(dir, name), `fallback ${name} content\n`);
+  }
+  return home;
+}
+
+describe("nova-mind#718: channel-bound focus agents (TC-718-001..011 + TC-ADV-001/004/006)", { concurrency: false }, () => {
+  const HOST_PEER = os.userInfo().username;
+  const FOCUS_LIBRARY_KEY = "agent:focus-library:discord:channel:1494184298235039804";
+
+  /** Capture console.warn lines while running fn (restored in finally). */
+  async function captureWarns(fn: () => Promise<unknown>): Promise<string[]> {
+    const warnings: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => warnings.push(String(args[0]));
+    try {
+      await fn();
+    } finally {
+      console.warn = originalWarn;
+    }
+    return warnings;
+  }
+
+  it("TC-718-001: channel-bound focus-library composes from the host peer via slug canonicalization (no agent_domains row)", async () => {
+    const mod = await importFreshHandler("focus718-001");
+    const { event, calls } = await runHandler(
+      mod,
+      {
+        rows: makeFocusAgentRows(true),
+        domains: ["Library", "Research", "Law"],
+        agentDomains: [],
+      },
+      { agentId: "focus-library", sessionKey: FOCUS_LIBRARY_KEY },
+    );
+    // NEVER the primary query for a dedicated focus agent.
+    const focusCall = calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(focusCall, "focus composition query is used");
+    assert.ok(!calls.some((call) => /get_agent_bootstrap\(\$1\)/.test(call.sql)),
+      "the primary query must never fire for a channel-bound focus agent");
+    // AGENT rows come from the HOST PEER; the slug canonicalized
+    // "library" -> "Library" against the live domain list.
+    assert.deepStrictEqual(focusCall!.params, [HOST_PEER, ["Library"]]);
+    const files = bootstrapFilesOf({ event, calls });
+    const paths = files.map((file) => file.path);
+    assert.ok(paths.includes("db:AGENT/SOUL.md"), "host peer SOUL delivered");
+    assert.ok(paths.includes("db:AGENT/IDENTITY.md"), "host peer IDENTITY delivered");
+    assert.ok(paths.includes("db:DOMAIN:Library/LIBRARY.md"), "Library DOMAIN row delivered");
+    assert.ok(paths.includes("db:SCOPE/FOCUS_SCOPE.md"), "FOCUS_SCOPE delivered");
+    assert.ok(paths.includes("db:GLOBAL/FOCUS_SPAWNING.md"), "FOCUS_SPAWNING delivered");
+    assert.ok(paths.includes("db:GENERATED/DOMAIN_INDEX.md"), "DOMAIN_INDEX delivered");
+    assert.ok(!paths.includes("db:AGENT/HEARTBEAT.md"), "no HEARTBEAT on any focus path");
+    // Native filenames: the AGENTS.md rename is keyed on the subagent
+    // session shape ALONE (nova-mind#852), and this key is channel-bound.
+    for (const file of files) {
+      assert.strictEqual(file.name, undefined, "channel-bound sessions keep native db: names");
+    }
+  });
+
+  it("TC-718-002: multi-word hyphenated slugs canonicalize across Wave 1-4 spellings", async () => {
+    const mod = await importFreshHandler("focus718-002");
+    const liveDomains = [
+      "Art Critique", "Blockhenge Infrastructure", "Quality Assurance",
+      "Visual Art", "Research", "Law",
+    ];
+    const cases: Array<[string, string]> = [
+      ["focus-art-critique", "Art Critique"],
+      ["focus-blockhenge-infrastructure", "Blockhenge Infrastructure"],
+      ["focus-quality-assurance", "Quality Assurance"],
+      ["focus-visual-art", "Visual Art"],
+      ["focus-research", "Research"],
+      ["focus-law", "Law"],
+    ];
+    for (const [agentId, expected] of cases) {
+      const { calls } = await runHandler(
+        mod,
+        { rows: makeFocusAgentRows(false), domains: liveDomains, agentDomains: [] },
+        { agentId, sessionKey: `agent:${agentId}:discord:channel:1` },
+      );
+      const focusCall = calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.ok(focusCall, `focus query used for ${agentId}`);
+      assert.deepStrictEqual(focusCall!.params, [HOST_PEER, [expected]],
+        `${agentId} canonicalizes to ["${expected}"]`);
+    }
+  });
+
+  it("TC-718-003: agent_domains assignment beats slug inference (multi-domain focus-law)", async () => {
+    const mod = await importFreshHandler("focus718-003");
+    const { calls } = await runHandler(
+      mod,
+      {
+        rows: makeFocusAgentRows(false),
+        domains: ["Delaware Law", "Law", "Texas Law", "Library"],
+        agentDomains: ["Delaware Law", "Law", "Texas Law"],
+      },
+      { agentId: "focus-law", sessionKey: "agent:focus-law:discord:channel:1507316562476924968" },
+    );
+    const focusCall = calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(focusCall);
+    // Derivation: the SQL orders agent_domains rows by domain_topic, so
+    // the assignment arrives alphabetically: Delaware Law, Law, Texas Law
+    // — all three legal domains, NOT the slug's single ["Law"].
+    assert.deepStrictEqual(focusCall!.params, [HOST_PEER, ["Delaware Law", "Law", "Texas Law"]]);
+    const agentDomainsCall = calls.find((call) => /FROM agent_domains/i.test(call.sql));
+    assert.ok(agentDomainsCall, "the agent_domains assignment lookup ran");
+    assert.strictEqual(agentDomainsCall!.params[0], "focus-law");
+  });
+
+  it("TC-718-004: unknown focus-bogus-domain fails closed — NOTICE logged, zero DOMAIN/WORKFLOW rows, never a fallback", async () => {
+    const mod = await importFreshHandler("focus718-004");
+    const noticeMessage =
+      'focus bootstrap for ' + HOST_PEER + ': unknown domain(s) "bogus-domain" — no DOMAIN/WORKFLOW rows were included for them; staying empty rather than falling back to own domains';
+    const warnings = await captureWarns(async () => {
+      const { event, calls } = await runHandler(
+        mod,
+        {
+          rows: makeFocusAgentRows(false).filter(
+            (row) => !String(row.source).startsWith("DOMAIN"),
+          ),
+          domains: ["Library"],
+          agentDomains: [],
+          notices: [noticeMessage],
+        },
+        { agentId: "focus-bogus-domain", sessionKey: "agent:focus-bogus-domain:discord:channel:999" },
+      );
+      const focusCall = calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.ok(focusCall);
+      // NEVER null domains (null would leak host orchestrator domains)
+      // and NEVER the primary query.
+      assert.deepStrictEqual(focusCall!.params, [HOST_PEER, ["bogus-domain"]]);
+      assert.ok(!calls.some((call) => /get_agent_bootstrap\(\$1\)/.test(call.sql)));
+      const files = bootstrapFilesOf({ event, calls });
+      const paths = files.map((file) => file.path);
+      // Zero DOMAIN/WORKFLOW rows: fail closed, no orchestrator leakage.
+      assert.ok(!paths.some((p) => p.includes("DOMAIN:")), "no DOMAIN rows leak");
+      assert.ok(!paths.some((p) => p.startsWith("db:WORKFLOW:")), "no WORKFLOW rows leak");
+      // The sparse composition is NOT mistaken for a DB failure:
+      // UNIVERSAL/GLOBAL/host AGENT/SCOPE/DOMAIN_INDEX all delivered.
+      assert.ok(paths.includes("db:UNIVERSAL/AUTONOMOUS.md"));
+      assert.ok(paths.includes("db:GLOBAL/FOCUS_SPAWNING.md"));
+      assert.ok(paths.includes("db:AGENT/SOUL.md"));
+      assert.ok(paths.includes("db:SCOPE/FOCUS_SCOPE.md"));
+      assert.ok(paths.includes("db:GENERATED/DOMAIN_INDEX.md"));
+      assert.ok(!paths.includes("db:AGENT/HEARTBEAT.md"));
+    });
+    // The server NOTICE is logged through console.warn.
+    assert.ok(
+      warnings.some((w) => w.includes('unknown domain(s) "bogus-domain"')),
+      "the unknown-domain NOTICE is logged",
+    );
+  });
+
+  it("TC-718-005: filename contract decision table — rename keys on the subagent session shape ALONE", async () => {
+    const mod = await importFreshHandler("focus718-005");
+    const pool = { rows: makeFocusAgentRows(false), domains: ["Library"], agentDomains: [] };
+    // (a) channel-bound focus-library: native names.
+    const a = await runHandler(
+      mod, pool,
+      { agentId: "focus-library", sessionKey: FOCUS_LIBRARY_KEY },
+    );
+    assert.ok(a.calls.find((c) => c.sql.includes("get_agent_focus_bootstrap")));
+    for (const file of bootstrapFilesOf(a)) {
+      assert.strictEqual(file.name, undefined, "(a) channel-bound keeps native names");
+    }
+    // (b) main/direct session of a focus agent: still native names.
+    const b = await runHandler(
+      mod, pool,
+      { agentId: "focus-library", sessionKey: "agent:focus-library:main" },
+    );
+    assert.ok(b.calls.find((c) => c.sql.includes("get_agent_focus_bootstrap")));
+    for (const file of bootstrapFilesOf(b)) {
+      assert.strictEqual(file.name, undefined, "(b) main session keeps native names");
+    }
+    // (c) spawned same-agent focus (nova subagent + Focus[Library] label):
+    // AGENTS.md per the #852 allowlist.
+    const c = await runHandler(
+      mod, pool,
+      { agentId: "nova", sessionKey: "agent:nova:subagent:uuid-1", sessionLabel: "Focus[Library]" },
+    );
+    const cFocus = c.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(cFocus!.params, ["nova", ["Library"]]);
+    for (const file of bootstrapFilesOf(c)) {
+      assert.strictEqual(file.name, "AGENTS.md", "(c) subagent sessions rename to AGENTS.md");
+    }
+    // (d) spawned subagent OF a focus agent: AGENTS.md (isSubagent shape).
+    const d = await runHandler(
+      mod, pool,
+      { agentId: "focus-library", sessionKey: "agent:focus-library:subagent:uuid-2" },
+    );
+    const dFocus = d.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(dFocus!.params, [HOST_PEER, ["Library"]]);
+    for (const file of bootstrapFilesOf(d)) {
+      assert.strictEqual(file.name, "AGENTS.md", "(d) focus-agent subagent renames to AGENTS.md");
+    }
+  });
+
+  it("TC-718-006: spawned subagent of a focus agent — label beats slug; slug (never NULL) when unlabeled", async () => {
+    const mod = await importFreshHandler("focus718-006");
+    const pool = { rows: makeFocusAgentRows(false), domains: ["Library", "Research"], agentDomains: [] };
+    // (a) explicit Focus[Research] spawn label wins over the slug.
+    const a = await runHandler(
+      mod, pool,
+      {
+        agentId: "focus-library",
+        sessionKey: "agent:focus-library:subagent:uuid-a",
+        sessionLabel: "Focus[Research]",
+      },
+    );
+    const aFocus = a.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(aFocus!.params, [HOST_PEER, ["Research"]]);
+    for (const file of bootstrapFilesOf(a)) {
+      assert.strictEqual(file.name, "AGENTS.md");
+    }
+    // (b) no label anywhere: the slug resolves ["Library"] — NOT null
+    // (null would leak the host peer's orchestrator domains) — and the
+    // AGENT rows still come from the host peer.
+    const home = await makeFakeAgentHome("focus-library", "agent:focus-library:subagent:uuid-b", {
+      label: "helpful task without focus marker",
+    });
+    try {
+      const b = await runHandler(
+        mod, pool,
+        { agentId: "focus-library", sessionKey: "agent:focus-library:subagent:uuid-b" },
+        home,
+      );
+      const bFocus = b.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.deepStrictEqual(bFocus!.params, [HOST_PEER, ["Library"]]);
+      for (const file of bootstrapFilesOf(b)) {
+        assert.strictEqual(file.name, "AGENTS.md");
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("TC-718-007: DB-unavailable fallback excludes HEARTBEAT for BOTH focus session shapes", async () => {
+    const mod = await importFreshHandler("focus718-007");
+    const home = makeFallbackHome718();
+    try {
+      const warnings = await captureWarns(async () => {
+        // (a) channel-bound: native filenames, HEARTBEAT dropped.
+        const a = await runHandler(
+          mod,
+          { failWith: { code: "ECONNREFUSED", message: "connection refused" } },
+          { agentId: "focus-library", sessionKey: "agent:focus-library:discord:channel:1494" },
+          home,
+        );
+        const aFiles = bootstrapFilesOf(a);
+        assert.ok(aFiles.length > 0, "fallback layer still delivers");
+        assert.ok(
+          !aFiles.some((file) => file.path === "fallback:HEARTBEAT.md"),
+          "(a) channel-bound focus agent never receives fallback HEARTBEAT",
+        );
+        for (const file of aFiles) {
+          assert.strictEqual(file.name, undefined, "(a) fallback files keep native names");
+        }
+        // (b) subagent: AGENTS.md, HEARTBEAT dropped.
+        const b = await runHandler(
+          mod,
+          { failWith: { code: "ECONNREFUSED", message: "connection refused" } },
+          { agentId: "focus-library", sessionKey: "agent:focus-library:subagent:uuid" },
+          home,
+        );
+        const bFiles = bootstrapFilesOf(b);
+        assert.ok(bFiles.length > 0);
+        assert.ok(
+          !bFiles.some((file) => file.path === "fallback:HEARTBEAT.md"),
+          "(b) focus-agent subagent never receives fallback HEARTBEAT",
+        );
+        for (const file of bFiles) {
+          assert.strictEqual(file.name, "AGENTS.md", "(b) subagent fallback renames to AGENTS.md");
+        }
+      });
+      assert.ok(
+        warnings.some((w) => w.includes("Dropping fallback HEARTBEAT")),
+        "the drop is loud in both shapes",
+      );
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("TC-718-008: defense-in-depth HEARTBEAT filter strips a drifted row on the channel-bound DB path", async () => {
+    const mod = await importFreshHandler("focus718-008");
+    const warnings = await captureWarns(async () => {
+      const { event } = await runHandler(
+        mod,
+        { rows: makeFocusAgentRows(true), domains: ["Research"], agentDomains: [] },
+        { agentId: "focus-research", sessionKey: "agent:focus-research:discord:channel:1503" },
+      );
+      const files = bootstrapFilesOf({ event, calls: [] });
+      assert.ok(
+        !files.some((file) => file.path === "db:AGENT/HEARTBEAT.md"),
+        "a drifted HEARTBEAT row never survives the channel-bound focus path",
+      );
+      assert.ok(files.some((file) => file.path === "db:AGENT/SOUL.md"), "the rest survives");
+    });
+    assert.ok(
+      warnings.some((w) => w.includes("Dropping") && w.includes("HEARTBEAT")),
+      "the strip is logged loudly",
+    );
+  });
+
+  it("TC-718-009: per-agent OpenClaw caps and the model-aware budget apply to focus-library", async () => {
+    const mod = await importFreshHandler("focus718-009");
+    const { resolveOpenClawCaps, CHARS_PER_TOKEN, CONTEXT_WINDOW_SHARE } = mod;
+    const cfg = {
+      agents: {
+        defaults: { bootstrapTotalMaxChars: 60000 },
+        entries: { "focus-library": { bootstrapTotalMaxChars: 2000 } },
+      },
+    };
+    // Derivation: per-file falls to OpenClaw's built-in 20,000 (no
+    // bootstrapMaxChars override anywhere); the per-agent entry binds the
+    // total at 2,000.
+    assert.deepStrictEqual(resolveOpenClawCaps(cfg, "focus-library"), {
+      perFile: 20000,
+      total: 2000,
+    });
+    // Budget: min(entry total 2000, 20% * 1,000,000 tok * 4 chars/tok)
+    //     = min(2000, 800000) = 2000.
+    const windowChars = Math.floor(1_000_000 * CHARS_PER_TOKEN * CONTEXT_WINDOW_SHARE);
+    assert.strictEqual(Math.min(2000, windowChars), 2000);
+    // Ranked records totaling > 2000: rows 900 chars each at ranks
+    // 210,220,230,240 -> 9 + 13 + 900 + 900 = 1822 fit; the tail drops
+    // WHOLE from the highest rank (230, 240), one warning per drop, and
+    // SOUL/IDENTITY (ranks 10/20) survive intact.
+    const rows = [
+      { filename: "SOUL.md", content: "host soul", source: "AGENT", priority_rank: 10, id: 201, side: "local" },
+      { filename: "IDENTITY.md", content: "host identity", source: "AGENT", priority_rank: 20, id: 202, side: "local" },
+      { filename: "G1.md", content: "g".repeat(900), source: "GLOBAL", priority_rank: 210, id: 203, side: "shared" },
+      { filename: "G2.md", content: "g".repeat(900), source: "GLOBAL", priority_rank: 220, id: 204, side: "shared" },
+      { filename: "G3.md", content: "g".repeat(900), source: "GLOBAL", priority_rank: 230, id: 205, side: "shared" },
+      { filename: "G4.md", content: "g".repeat(900), source: "GLOBAL", priority_rank: 240, id: 206, side: "shared" },
+    ];
+    const warnings = await captureWarns(async () => {
+      const { event } = await runHandler(
+        mod,
+        { rows, domains: ["Library"], agentDomains: [], contextWindow: 1_000_000 },
+        {
+          agentId: "focus-library",
+          sessionKey: FOCUS_LIBRARY_KEY,
+          cfg,
+          model: "gemini-4-carbon",
+          modelProvider: "google",
+        },
+      );
+      const files = bootstrapFilesOf({ event, calls: [] });
+      const paths = files.map((file) => file.path);
+      assert.ok(paths.includes("db:AGENT/SOUL.md"), "SOUL survives the binding budget");
+      assert.ok(paths.includes("db:AGENT/IDENTITY.md"), "IDENTITY survives the binding budget");
+      assert.ok(!paths.includes("db:GLOBAL/G3.md"), "rank 230 drops whole from the tail");
+      assert.ok(!paths.includes("db:GLOBAL/G4.md"), "rank 240 drops whole from the tail");
+    });
+    const dropWarnings = warnings.filter((w) => w.includes("budget drop"));
+    assert.ok(dropWarnings.some((w) => w.includes("db:GLOBAL/G3.md")), "one warning per drop: G3");
+    assert.ok(dropWarnings.some((w) => w.includes("db:GLOBAL/G4.md")), "one warning per drop: G4");
+    assert.ok(dropWarnings.every((w) => w.includes("budget 2000")), "the budget is the entry's 2000");
+  });
+
+  it("TC-718-010: multi-peer portability — hostPeer follows the peer host identity, never hardcoded", async () => {
+    const mod = await importFreshHandler("focus718-010");
+    try {
+      // Graybeard's gateway: shared DOMAIN records pair with GRAYBEARD's
+      // own SOUL/IDENTITY (via the injectable host-peer seam).
+      mod.__testing.setHostPeerOverride("graybeard");
+      const gb = await runHandler(
+        mod,
+        { rows: makeFocusAgentRows(false), domains: ["Research"], agentDomains: [] },
+        { agentId: "focus-research", sessionKey: "agent:focus-research:discord:channel:1" },
+      );
+      const gbFocus = gb.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.deepStrictEqual(gbFocus!.params, ["graybeard", ["Research"]]);
+      // Newhart's gateway: same shared records, newhart's AGENT rows.
+      mod.__testing.setHostPeerOverride("newhart");
+      const nh = await runHandler(
+        mod,
+        { rows: makeFocusAgentRows(false), domains: ["Research"], agentDomains: [] },
+        { agentId: "focus-research", sessionKey: "agent:focus-research:discord:channel:1" },
+      );
+      const nhFocus = nh.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.deepStrictEqual(nhFocus!.params, ["newhart", ["Research"]]);
+    } finally {
+      mod.__testing.setHostPeerOverride(undefined);
+    }
+    // Default (no override): the OS process user IS the host peer.
+    const mod2 = await importFreshHandler("focus718-010-default");
+    const def = await runHandler(
+      mod2,
+      { rows: makeFocusAgentRows(false), domains: ["Research"], agentDomains: [] },
+      { agentId: "focus-research", sessionKey: "agent:focus-research:discord:channel:1" },
+    );
+    const defFocus = def.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(defFocus!.params, [HOST_PEER, ["Research"]]);
+  });
+
+  it("TC-718-011: non-focus ids keep the primary path; SNAP-01/SNAP-02 stay verbatim", async () => {
+    const mod = await importFreshHandler("focus718-011");
+    const pool = { rows: makeFocusRows(true, false), domains: ["Library"] };
+    // (a) plain nova channel session: primary query, HEARTBEAT kept,
+    // native names (SNAP-01 parity).
+    const a = await runHandler(mod, pool, { agentId: "nova", sessionKey: "agent:nova:discord:channel:123" });
+    const primaryA = a.calls.find((call) => call.sql.includes("get_agent_bootstrap($1)"));
+    assert.ok(primaryA, "(a) main sessions keep the primary query");
+    assert.deepStrictEqual(primaryA!.params, ["nova"]);
+    const aPaths = bootstrapFilesOf(a).map((file) => file.path);
+    assert.ok(aPaths.includes("db:AGENT/HEARTBEAT.md"), "(a) main sessions keep HEARTBEAT");
+    assert.ok(bootstrapFilesOf(a).every((file) => file.name === undefined), "(a) native names");
+    // (b) "focus" (no hyphen) and (c) "my-focus-library": NOT focus agents.
+    for (const agentId of ["focus", "my-focus-library"]) {
+      const r = await runHandler(
+        mod, pool,
+        { agentId, sessionKey: `agent:${agentId}:discord:channel:5` },
+      );
+      const primary = r.calls.find((call) => call.sql.includes("get_agent_bootstrap($1)"));
+      assert.ok(primary, `(${agentId}) keeps the primary query`);
+      assert.ok(
+        !r.calls.some((call) => call.sql.includes("get_agent_focus_bootstrap")),
+        `(${agentId}) never triggers the focus composition`,
+      );
+      assert.deepStrictEqual(primary!.params, [agentId]);
+    }
+    // (d) named cross-agent subagent coder: SNAP-02 verbatim — own rows,
+    // NULL domains, AGENTS.md, no HEARTBEAT.
+    const d = await runHandler(
+      mod, pool,
+      { agentId: "coder", sessionKey: "agent:coder:subagent:uuid" },
+    );
+    const dFocus = d.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(dFocus, "(d) subagent sessions use the focus composition");
+    assert.deepStrictEqual(dFocus!.params, ["coder", null], "(d) SNAP-02 params verbatim");
+    const dFiles = bootstrapFilesOf(d);
+    for (const file of dFiles) {
+      assert.strictEqual(file.name, "AGENTS.md", "(d) SNAP-02 AGENTS.md verbatim");
+    }
+    assert.ok(
+      !dFiles.some((file) => file.path === "db:AGENT/HEARTBEAT.md"),
+      "(d) named subagents never carry HEARTBEAT",
+    );
+  });
+
+  it("TC-ADV-001: malformed focus ids and SQL-injection payloads degrade safely, bound via parameters", async () => {
+    const mod = await importFreshHandler("focus718-adv001");
+    const liveDomains = ["Library", "Research"];
+    // "focus-" and "focus-   ": no slug -> NOT focus agents -> primary
+    // path, never an empty/null domain array on the focus query.
+    for (const agentId of ["focus-", "focus-   "]) {
+      const r = await runHandler(
+        mod,
+        { rows: makeFocusAgentRows(false), domains: liveDomains, agentDomains: [] },
+        { agentId, sessionKey: `agent:${agentId}:discord:channel:7` },
+      );
+      assert.ok(
+        r.calls.some((call) => call.sql.includes("get_agent_bootstrap($1)")),
+        `${JSON.stringify(agentId)} keeps the primary path (no empty focus domains)`,
+      );
+      assert.ok(
+        !r.calls.some((call) => call.sql.includes("get_agent_focus_bootstrap")),
+        `${JSON.stringify(agentId)} never reaches the focus query`,
+      );
+      assert.ok(Array.isArray(r.event.context.bootstrapFiles));
+    }
+    // "focus---": punctuation-only slug -> focus path with the UNMATCHED
+    // slug passed through (fail closed server-side via the NOTICE, never
+    // an exception, never empty domains).
+    const punctuation = await runHandler(
+      mod,
+      { rows: makeFocusAgentRows(false), domains: liveDomains, agentDomains: [] },
+      { agentId: "focus---", sessionKey: "agent:focus---:discord:channel:7" },
+    );
+    const punctFocus = punctuation.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(punctFocus, "punctuation slug still uses the focus composition");
+    assert.deepStrictEqual(punctFocus!.params, [HOST_PEER, ["--"]]);
+    // "FOCUS-LIBRARY": case-insensitive prefix resolves to Library.
+    const upper = await runHandler(
+      mod,
+      { rows: makeFocusAgentRows(false), domains: liveDomains, agentDomains: [] },
+      { agentId: "FOCUS-LIBRARY", sessionKey: "agent:FOCUS-LIBRARY:discord:channel:7" },
+    );
+    const upperFocus = upper.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(upperFocus, "uppercase prefix is a focus agent");
+    assert.deepStrictEqual(upperFocus!.params, [HOST_PEER, ["Library"]]);
+    // SQL-injection slug: bound via $1/$2 — the payload rides params,
+    // never the SQL text; unknown domain -> fail-closed 0 DOMAIN rows.
+    const injection = "focus-'; DROP TABLE agents; --";
+    const warnings = await captureWarns(async () => {
+      const r = await runHandler(
+        mod,
+        {
+          rows: makeFocusAgentRows(false).filter((row) => !String(row.source).startsWith("DOMAIN")),
+          domains: liveDomains,
+          agentDomains: [],
+          notices: [
+            `focus bootstrap for ${HOST_PEER}: unknown domain(s) "'; DROP TABLE agents; --"`,
+          ],
+        },
+        { agentId: injection, sessionKey: `agent:${injection}:discord:channel:7` },
+      );
+      const injFocus = r.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.ok(injFocus, "injection-slug agent uses the focus composition");
+      assert.deepStrictEqual(injFocus!.params, [HOST_PEER, ["'; DROP TABLE agents; --"]]);
+      assert.ok(!injFocus!.sql.includes("DROP TABLE"), "the payload never reaches the SQL text");
+      const paths = bootstrapFilesOf(r).map((file) => file.path);
+      assert.ok(!paths.some((p) => p.includes("DOMAIN:")), "zero DOMAIN rows for the unknown domain");
+      assert.ok(!paths.some((p) => p.startsWith("db:WORKFLOW:")), "zero WORKFLOW rows");
+    });
+    assert.ok(
+      warnings.some((w) => w.includes("DROP TABLE agents")),
+      "the unknown-domain NOTICE (carrying the payload verbatim as DATA) is logged",
+    );
+    // "focus-library:extra": a slug with a colon still binds as one param.
+    const colon = await runHandler(
+      mod,
+      { rows: makeFocusAgentRows(false), domains: liveDomains, agentDomains: [] },
+      { agentId: "focus-library:extra", sessionKey: "agent:focus-library:extra:discord:channel:7" },
+    );
+    const colonFocus = colon.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.ok(colonFocus);
+    assert.deepStrictEqual(colonFocus!.params, [HOST_PEER, ["library:extra"]]);
+    assert.ok(!colonFocus!.sql.includes("library:extra"), "the slug binds, never interpolates");
+  });
+
+  it("TC-ADV-004: agent_domains lookup failure degrades non-fatally to slug canonicalization", async () => {
+    const mod = await importFreshHandler("focus718-adv004");
+    const warnings = await captureWarns(async () => {
+      const { event, calls } = await runHandler(
+        mod,
+        {
+          rows: makeFocusAgentRows(false),
+          domains: ["Library"],
+          agentDomainsFailWith: { code: "42P01", message: "relation does not exist" },
+        },
+        { agentId: "focus-library", sessionKey: FOCUS_LIBRARY_KEY },
+      );
+      const focusCall = calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+      assert.ok(focusCall, "the failure never crashes the bootstrap");
+      assert.deepStrictEqual(focusCall!.params, [HOST_PEER, ["Library"]],
+        "slug canonicalization (library -> Library) takes over");
+      assert.ok(
+        !calls.some((call) => /get_agent_bootstrap\(\$1\)/.test(call.sql)),
+        "the primary query is never a fallback",
+      );
+      assert.ok(bootstrapFilesOf({ event, calls }).length > 0, "context still delivers");
+    });
+    assert.ok(
+      warnings.some((w) => w.includes("Auxiliary query failed")),
+      "the agent_domains failure is logged as a non-fatal warning",
+    );
+  });
+
+  it("TC-ADV-006: duplicate/overlapping domain spellings dedupe deterministically", async () => {
+    const mod = await importFreshHandler("focus718-adv006");
+    // Case 1: a live list carrying BOTH spellings — the exact-match rule
+    // keeps the slug verbatim, deterministically (canonicalizeFocusDomains
+    // returns the exact match before the fold-key map).
+    const r1 = await runHandler(
+      mod,
+      { rows: makeFocusAgentRows(false), domains: ["Project Management", "project-management"], agentDomains: [] },
+      { agentId: "focus-project-management", sessionKey: "agent:focus-project-management:discord:channel:1" },
+    );
+    const f1 = r1.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(f1!.params, [HOST_PEER, ["project-management"]],
+      "exact live-list match is deterministic");
+    // Case 2: an agent_domains assignment with mixed-case duplicates —
+    // canonicalization folds both onto "Law" and the handler DEDUPES the
+    // domain array (order preserved), so no duplicate selection arises.
+    const r2 = await runHandler(
+      mod,
+      { rows: makeFocusAgentRows(false), domains: ["Law"], agentDomains: ["Law", "law"] },
+      { agentId: "focus-law", sessionKey: "agent:focus-law:discord:channel:1" },
+    );
+    const f2 = r2.calls.find((call) => call.sql.includes("get_agent_focus_bootstrap"));
+    assert.deepStrictEqual(f2!.params, [HOST_PEER, ["Law"]],
+      "mixed-case duplicates collapse to exactly one domain");
+  });
+});

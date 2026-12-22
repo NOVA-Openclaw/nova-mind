@@ -4461,6 +4461,66 @@ $$;
 COMMENT ON FUNCTION get_agent_focus_bootstrap(text, text[]) IS 'Focus (same-agent subagent) bootstrap: UNIVERSAL + GLOBAL + agent AGENT rows minus HEARTBEAT + labeled focus domains'' DOMAIN/WORKFLOW rows (or the agent''s own domains when no domains are supplied) + FOCUS_SCOPE clause in focus mode. Sibling of get_agent_bootstrap, which stays untouched. See nova-mind#850.';
 
 --
+-- Name: recommended_model_for_domain(text, text); Type: FUNCTION; Schema: -; Owner: -
+--
+-- Peer-DB wrapper for shared_memory.recommended_model_for_domain
+-- (nova-mind#858 Part 1): every peer (and standalone install) must be able
+-- to run the per-domain model recommendation query that
+-- GLOBAL/FOCUS_SPAWNING.md and GENERATED/DOMAIN_INDEX.md publish — without
+-- connecting to shared_memory and without 42883 function-not-found errors.
+--
+-- WHY plpgsql + to_regclass guards instead of the shared original's plain
+-- LANGUAGE sql body: the three shared_* relations are out-of-band FDW
+-- FOREIGN tables on peers (like shared_ai_models / shared_bootstrap_
+-- context — never CREATE TABLE declarations in this file). A LANGUAGE sql
+-- body would hard-reference them at CREATE FUNCTION time and fail with
+-- 42P01 on every standalone/zero-table database (TC-866-030's gate); the
+-- guards defer resolution to call time and degrade to ZERO rows when any
+-- of the three tables is absent (TC-858-004/007).
+-- WHY EXECUTE ... USING: the domain and tier inputs are caller-supplied
+-- text; they ride bound parameters (never string concatenation), so the
+-- dynamic SQL is SQL-injection immune by construction (TC-ADV-003).
+
+CREATE OR REPLACE FUNCTION recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary'::text)
+ RETURNS TABLE(category text, scope text, model_id text, thinking text, fallback_models text[], evidence_source text, evidence_ref text, approved_at timestamp with time zone)
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+BEGIN
+    -- Standalone/zero-table safety (TC-858-004/007): the peer FDW stack is
+    -- deployed out-of-band (migration 070 creates the foreign tables); any
+    -- absent table degrades the call to zero rows, never an exception.
+    IF to_regclass('public.shared_domain_categories') IS NULL
+       OR to_regclass('public.shared_domain_category_members') IS NULL
+       OR to_regclass('public.shared_category_model_recommendations') IS NULL
+    THEN
+        RETURN;
+    END IF;
+    RETURN QUERY EXECUTE $query$
+        SELECT c.name::text AS category,
+               CASE WHEN r.domain_topic IS NULL THEN 'category'::text ELSE 'domain'::text END AS scope,
+               r.model_id::text AS model_id,
+               r.thinking::text AS thinking,
+               r.fallback_models::text[] AS fallback_models,
+               r.evidence_source::text AS evidence_source,
+               r.evidence_ref::text AS evidence_ref,
+               r.approved_at::timestamp with time zone AS approved_at
+        FROM shared_domain_category_members m
+        JOIN shared_domain_categories c ON c.id = m.category_id
+        JOIN shared_category_model_recommendations r ON r.category_id = m.category_id
+        WHERE lower(m.domain_topic) = lower($1)
+          AND r.tier = $2
+          AND (r.domain_topic IS NULL OR r.domain_topic = m.domain_topic)
+        ORDER BY (r.domain_topic IS NULL), r.approved_at DESC
+        LIMIT 1
+    $query$
+    USING p_domain, p_tier;
+END;
+$function$;
+
+COMMENT ON FUNCTION recommended_model_for_domain(text, text) IS 'Per-domain model recommendation lookup, federated from shared_memory via the shared_domain_* FDW tables (nova-mind#858). Contract parity with shared_memory.recommended_model_for_domain: domain-specific override rows beat category defaults (ORDER BY domain_topic IS NULL), approved_at DESC breaks ties, LIMIT 1. Degrades to zero rows when the FDW tables are absent (standalone installs); inputs are bound via EXECUTE USING (injection-immune).';
+
+--
 -- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
 --
 -- Minimal-shift rank move/insert (RANK-07): a free target shifts nothing;

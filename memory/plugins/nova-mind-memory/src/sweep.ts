@@ -54,6 +54,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import type { AgentDbRegistry, AgentPoolLike } from "./agent-db.js";
 import { MAINTENANCE_BATCH_LIMIT } from "./maintenance.js";
@@ -62,8 +63,23 @@ import { MAINTENANCE_BATCH_LIMIT } from "./maintenance.js";
 export const MAX_EXTRACTION_RETRIES = 5;
 /** Sweep window in days (derivation in the module header). */
 export const SWEEP_WINDOW_DAYS = 7;
-/** Cost bound for one store read pass (single bounded SELECT). */
+/** Cost bound for one store read pass: the globally-newest
+ * QUALIFYING candidates kept across all matching channel sessions
+ * (pre-#882 this was a SQL LIMIT applied BEFORE the strict content
+ * filter; #882 D1 applies it after, so the batch is 200 real
+ * candidates, not 200 rows some of which the filter then drops). */
 const SWEEP_STORE_BATCH = 200;
+
+/** v47 `event_zstd` decompression cap.  WHY a cap at all: the store's
+ * CHECK only bounds the COMPRESSED blob (length(event_zstd) <= 4 MiB),
+ * and zstd ratios make that bound meaningless for the EXPANDED size —
+ * Buffer.alloc(6 MiB, 0x41) compresses to 211 bytes (verified on Node
+ * v24.24.0).  The v47 CHECK's own `event_utf8_bytes BETWEEN 1 AND
+ * 4194304` bound is the schema's declared payload ceiling, so 4 MiB is
+ * the exact maximum a legitimate row can claim; anything expanding
+ * beyond it is corrupt or hostile and zstdDecompressSync rejects it
+ * with ERR_BUFFER_TOO_LARGE. */
+const EVENT_ZSTD_MAX_OUTPUT_BYTES = 4_194_304;
 
 /** Resolve the per-agent session store path (openclaw-agent-db.paths.ts:35).
  * D6 parity twin of intents.ts resolveMemoryCoreStorePath: the state root is
@@ -87,10 +103,285 @@ export interface MissedMessage {
   timestamp: string;
 }
 
+/* ── #882 D1: query builders (single source of truth) ──
+ *
+ * WHY exported: TC-882-001's EXPLAIN QUERY PLAN kill-check must run
+ * against the EXACT SQL this module executes — a hand-copied twin in
+ * the test would drift.  The builders are also the seam that lets the
+ * D2 worker receive its SQL via workerData instead of re-deriving it.
+ *
+ * The two-query split exists because `transcript_events` carries only
+ * PRIMARY KEY (session_id, seq) — no index on created_at — so any
+ * single query that filters transcripts by recency degenerates to
+ * `SCAN transcript_events` + `USE TEMP B-TREE FOR ORDER BY` over the
+ * whole 700 MB–1.8 GB table (nova-mind#882, verified by EXPLAIN on the
+ * live v47 store).  Query (1) finds the (few) active channel sessions
+ * from the small session_nodes table; query (2) walks each session's
+ * events through the PRIMARY KEY index in seq DESC order, which is
+ * created_at DESC order within a session (seq is the append counter),
+ * so the scan stops at the window cutoff without ever touching older
+ * rows. */
+
+/** CHANNEL CONVERSATIONS ONLY — INVERTED + POSITIVE FILTER (C8c review
+ * item 1, unchanged semantics from the pre-#882 query): exclude the
+ * KNOWN non-conversation kinds, then require a positive peer-kind
+ * match so unknown automation names (nova-daily-report,
+ * hermes-digest, ...) don't slip through.  The peer-kind grammar is
+ * derived from host source: src/routing/session-key.ts:234
+ * constructs all channel session keys as
+ *   agent:<agentId>:<channel>:<peerKind>:<peerId>
+ * with peerKind IN ('channel','direct','dm','group') — the
+ * ParsedSessionDeliveryRoute type (src/sessions/session-key-utils.ts:60-66).
+ * Exclusion list from src/sessions/session-key-utils.ts:
+ * isCronSessionKey (:90-93), isSubagentSessionKey (:112-114), and the
+ * observed kinds in the live store (heartbeat, main, agent_chat:*,
+ * daily-*, acp:*, boot, null/unmapped).
+ *
+ * NOTE (C8c review item: DM gap investigation, 2026-12-04 — carried
+ * over verbatim): dmScope defaults to "main" (session-key.ts:193), so
+ * DMs route into agent:<id>:main and the transcript store cannot
+ * reliably distinguish DM turns from system traffic there; the
+ * filter correctly excludes main and null sessions.  DM sweeping
+ * needs dmScope set per-peer or a C12 live-delivery investigation. */
+const CHANNEL_SESSION_KEY_FILTER_SQL =
+  `session_key IS NOT NULL ` +
+  `AND session_key NOT LIKE 'agent:%:heartbeat%' ` +
+  `AND session_key NOT LIKE 'agent:%:main%' ` +
+  `AND session_key NOT LIKE 'agent:%:cron:%' ` +
+  `AND session_key NOT LIKE 'agent:%:subagent:%' ` +
+  `AND session_key NOT LIKE 'agent:%:agent_chat%' ` +
+  `AND session_key NOT LIKE 'agent:%:daily-%' ` +
+  `AND session_key NOT LIKE 'agent:%:acp%' ` +
+  `AND session_key NOT LIKE 'agent:%:boot%' ` +
+  // Positive shape: agent:<agent>:<channel|direct|dm|group>:<peerId>
+  `AND (session_key LIKE 'agent:%:channel:%' ` +
+  `OR session_key LIKE 'agent:%:direct:%' ` +
+  `OR session_key LIKE 'agent:%:dm:%' ` +
+  `OR session_key LIKE 'agent:%:group:%')`;
+
+/**
+ * Query (1) — session discovery (#882 D1): the active CHANNEL sessions
+ * in the window, from session_nodes only (never transcript_events).
+ * Fan-out dedupe: two session_keys can point at one current_session_id
+ * (C8b lesson) — GROUP BY + MIN(session_key) keeps one row per session
+ * id, so its events are never scanned (or counted) twice.
+ *
+ * `hasUpdatedAt` (from PRAGMA table_info(session_nodes)) drops the
+ * `updated_at >= ?` predicate on legacy stores that predate the column
+ * — a missing column must degrade to unpruned discovery, never to a
+ * SQLite error.  When true, callers MUST bind the epoch-ms cutoff as
+ * the sole parameter.
+ *
+ * KEY HISTORY (C12b-2 item 5, read-only investigation 2026-12-04 —
+ * carried over): discovery keys on current_session_id, which CHANGES
+ * across rotations, but the host's rotation path ARCHIVES the old
+ * generation AND removes its live rows (483 archived sessions, 0
+ * still hold transcript_events; 37/37 live channel sessions join).
+ * DEPENDENCY: if the host ever keeps old-generation rows live, this
+ * discovery would silently drop them (counts in
+ * se-runs/1509/c12b2-item4-counts.md).
+ *
+ * @param hasUpdatedAt whether session_nodes carries updated_at (v47+)
+ * @returns the discovery SQL; one `?` (the cutoff) iff hasUpdatedAt
+ */
+export function buildSessionDiscoverySql(hasUpdatedAt: boolean): string {
+  return (
+    `SELECT current_session_id AS session_id, MIN(session_key) AS session_key ` +
+    `FROM session_nodes ` +
+    `WHERE ` +
+    (hasUpdatedAt ? `updated_at >= ? AND ` : ``) +
+    CHANNEL_SESSION_KEY_FILTER_SQL +
+    ` GROUP BY current_session_id`
+  );
+}
+
+/**
+ * Query (2) — per-session backward event scan (#882 D1).  `ORDER BY
+ * seq DESC` rides the PRIMARY KEY (session_id, seq) autoindex
+ * (`sqlite_autoindex_transcript_events_1`) with zero temp B-tree —
+ * the plan TC-882-001 pins.  `hasEventZstd` (from PRAGMA
+ * table_info(transcript_events)) omits the v47 column on pre-v47
+ * stores so the query never references a column that does not exist.
+ *
+ * @param hasEventZstd whether transcript_events carries event_zstd (v47+)
+ * @returns the backward-scan SQL; one `?` (the session_id)
+ */
+export function buildTranscriptScanSql(hasEventZstd: boolean): string {
+  return (
+    `SELECT seq, created_at, message_role, event_json` +
+    (hasEventZstd ? `, event_zstd` : ``) +
+    ` FROM transcript_events ` +
+    `WHERE session_id = ? AND message_role IN ('user','assistant') ` +
+    `ORDER BY seq DESC`
+  );
+}
+
+/** The minimal DatabaseSync surface the D1 scan needs (the D2 worker
+ * hands the same shape in). */
+interface DatabaseSyncLike {
+  prepare(sql: string): {
+    all(...params: unknown[]): unknown[];
+    iterate(...params: unknown[]): IterableIterator<Record<string, unknown>>;
+  };
+  close(): void;
+}
+
+/** One in-window candidate row decoded from the store (pre-filter). */
+interface StoreCandidate {
+  createdAt: number;
+  sessionKey: string | null;
+  eventJson: string;
+}
+
+/**
+ * Decode one transcript row into its JSON text, per the v47 3-branch
+ * CHECK layout: inline `event_json`, zstd-compressed `event_zstd`, or
+ * the both-NULL pruned/navigation-only row (skipped).  Returns null
+ * for rows this sweep cannot use (pruned rows, corrupt/oversize
+ * blobs) — a per-row null never aborts the session scan.
+ *
+ * @param row     one transcript_events row (event_json / event_zstd)
+ * @param hasZstd whether the store carries the v47 event_zstd column
+ * @returns the decoded JSON text, or null to skip the row
+ */
+function decodeTranscriptRow(
+  row: Record<string, unknown>,
+  hasZstd: boolean
+): string | null {
+  if (row.event_json != null) return String(row.event_json);
+  if (!hasZstd || row.event_zstd == null) return null; // both-NULL pruned row
+  try {
+    // The 4 MiB cap is the defense against decompression bombs (see
+    // EVENT_ZSTD_MAX_OUTPUT_BYTES): oversize/corrupt blobs throw here
+    // and the row is skipped, never the whole scan.
+    return zstdDecompressSync(Buffer.from(row.event_zstd as Buffer), {
+      maxOutputLength: EVENT_ZSTD_MAX_OUTPUT_BYTES,
+    }).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The D1 scan body: discovery + per-session backward iteration +
+ * decode + strict filtering + global top-SWEEP_STORE_BATCH merge.
+ *
+ * Strict-filter semantics are the pre-#882 rules, verbatim (TC-882-006
+ * parity); the batch cap now applies to QUALIFYING candidates (post-
+ * filter), per the #882 D1 requirement.
+ *
+ * Early-stop rule (TC-882-002): the per-session loop breaks ONLY on
+ * `created_at < cutoff` — a non-qualifying role, stopReason, or short
+ * content is a `continue`, never a `break`, because seq DESC is
+ * created_at DESC within a session and stopping early would silently
+ * drop newer qualifying rows behind the non-qualifying one.
+ *
+ * @param db     an open readOnly DatabaseSync on the session store
+ * @param cutoff epoch-ms window floor (now - windowMs)
+ * @returns the window's missed messages, newest first, capped at
+ *          SWEEP_STORE_BATCH across all sessions
+ */
+function scanMissedWindow(db: DatabaseSyncLike, cutoff: number): MissedMessage[] {
+  const nodeColumns = db.prepare("PRAGMA table_info(session_nodes)").all() as Array<{
+    name?: unknown;
+  }>;
+  const hasUpdatedAt = nodeColumns.some((c) => c.name === "updated_at");
+  const eventColumns = db.prepare("PRAGMA table_info(transcript_events)").all() as Array<{
+    name?: unknown;
+  }>;
+  const hasZstd = eventColumns.some((c) => c.name === "event_zstd");
+
+  const discovery = db.prepare(buildSessionDiscoverySql(hasUpdatedAt));
+  const sessions = (
+    hasUpdatedAt ? discovery.all(cutoff) : discovery.all()
+  ) as Array<{ session_id?: unknown; session_key?: unknown }>;
+
+  const scan = db.prepare(buildTranscriptScanSql(hasZstd));
+  const candidates: StoreCandidate[] = [];
+  for (const session of sessions) {
+    const sessionId = session.session_id == null ? null : String(session.session_id);
+    if (!sessionId) continue;
+    const sessionKey = session.session_key == null ? null : String(session.session_key);
+    for (const row of scan.iterate(sessionId)) {
+      const createdAt = Number(row.created_at);
+      // Early stop at the window floor (created_at is NOT NULL in the
+      // v47 schema; a non-numeric value means the row is unusable).
+      if (!Number.isFinite(createdAt) || createdAt < cutoff) break;
+      const eventJson = decodeTranscriptRow(row, hasZstd);
+      if (eventJson === null) continue;
+      candidates.push({ createdAt, sessionKey, eventJson });
+      // Bound the merge buffer: 4x the batch is the trim point, so a
+      // pathological in-window volume cannot grow memory unbounded.
+      if (candidates.length >= SWEEP_STORE_BATCH * 4) {
+        candidates.sort((a, b) => b.createdAt - a.createdAt);
+        candidates.length = SWEEP_STORE_BATCH;
+      }
+    }
+  }
+  candidates.sort((a, b) => b.createdAt - a.createdAt);
+  if (candidates.length > SWEEP_STORE_BATCH) candidates.length = SWEEP_STORE_BATCH;
+
+  const missed: MissedMessage[] = [];
+  for (const candidate of candidates) {
+    try {
+      const event = JSON.parse(candidate.eventJson);
+      const message = event?.message;
+      if (!message || typeof message.content !== "string" || !message.content.trim()) {
+        continue;
+      }
+      const content = message.content;
+      const role = message.role === "assistant" ? "assistant" : "user";
+      // ── STRICT FILTERING (C8b review item 3, pre-#882 verbatim) ──
+      if (role === "user") {
+        // Inbound: only genuine channel-sender messages.  Exclude:
+        //  - "Continue the" (compaction continuation prompts)
+        //  - "[Subagent Com..." (subagent completion reports)
+        //  - "[Inter-sessi..." (inter-session injected prompts)
+        //  - "[{" (tool-result JSON payloads)
+        //  - null/empty content
+        if (content.startsWith("Continue the") ||
+            content.startsWith("[Subagent") ||
+            content.startsWith("[Inter-sessi") ||
+            content.startsWith("[{\"") ||
+            content.length < 10) {
+          continue;
+        }
+      } else {
+        // Outbound: only clearly final assistant text.  The store
+        // does not mark delivery (verified: stopReason carries
+        // toolUse/stop/null/error/aborted but no delivered flag), so
+        // outbound is LIMITED to stopReason='stop' with non-empty,
+        // non-silent content.  toolUse turns, errors, aborts, and
+        // silent markers (NO_REPLY, HEARTBEAT_OK) are excluded.
+        // VALIDATED (C12b-2 item 4, 2026-12-04) against the archive's
+        // openclawDelivery markers: every delivered turn had
+        // stopReason='stop' (291/291, zero false drops); counts in
+        // se-runs/1509/c12b2-item4-counts.md; no content read out.
+        if (message.stopReason !== "stop") continue;
+        if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
+      }
+      missed.push({
+        eventId: String(event.id ?? ""),
+        sessionKey: candidate.sessionKey,
+        role,
+        content,
+        timestamp: String(message.timestamp ?? event.timestamp ?? new Date().toISOString()),
+      });
+    } catch {
+      /* one malformed event never blocks the sweep */
+    }
+  }
+  return missed;
+}
+
 /**
  * Read the window's user/assistant message events from the session
- * store (fixture in tests, live in production) — C7 harmlessness rules:
- * readOnly MODE, 250ms busy timeout, warn-and-skip, ONE bounded SELECT.
+ * store (fixture in tests, live in production) — C7 harmlessness
+ * rules: readOnly MODE, 250ms busy timeout, warn-and-skip, bounded
+ * reads.  #882 D1: two PK-indexed queries (session_nodes discovery +
+ * per-session backward scan) instead of the old full-table LEFT JOIN;
+ * see the builders above for the plan and scanMissedWindow for the
+ * semantics.
  */
 export async function readMissedWindow(params: {
   agentId: string;
@@ -104,146 +395,9 @@ export async function readMissedWindow(params: {
   const cutoff = Date.now() - windowMs;
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(storePath, { readOnly: true, timeout: 250 });
+    const db = new DatabaseSync(storePath, { readOnly: true, timeout: 250 }) as unknown as DatabaseSyncLike;
     try {
-      // ONE bounded SELECT: recent message events in CHANNEL sessions only.
-      // created_at is epoch MILLISECONDS (verified on the live store).
-      //
-      // KEY HISTORY (C12b-2 item 5, read-only investigation 2026-12-04):
-      // the join is on session_nodes.current_session_id — a session key's
-      // id CHANGES across rotations, so in principle old-generation events
-      // would stop joining.  Measured on the live store: this CANNOT miss
-      // channel events, because the host's rotation path ARCHIVES the old
-      // generation AND removes its live rows (483 archived sessions, 0 of
-      // them still hold transcript_events; 0 channel-conversation events
-      // orphaned by rotation; 37/37 live channel sessions join).  Channel
-      // keys rotate at most once per archive record (0 channel keys with
-      // >1 archived generation; only 5 agent_chat/main-shaped keys have
-      // multi-generation archives).  DEPENDENCY: if the host ever changes
-      // rotation to KEEP old-generation rows live, this join would
-      // silently drop them — the counts are recorded in
-      // se-runs/1509/c12b2-item4-counts.md (item 5 section).
-      const rows = db
-        .prepare(
-          `SELECT te.event_json AS event_json, sn.session_key AS session_key ` +
-            `FROM transcript_events te ` +
-            // One session_key per session_id (fan-out dedupe, C8b lesson).
-            `LEFT JOIN (SELECT current_session_id, MIN(session_key) AS session_key ` +
-            `FROM session_nodes GROUP BY current_session_id) sn ` +
-            `ON sn.current_session_id = te.session_id ` +
-            `WHERE te.message_role IN ('user','assistant') ` +
-            `AND te.created_at >= ? ` +
-            // NOTE (C8c review item: DM gap investigation, 2026-12-04):
-            // dmScope defaults to "main" (session-key.ts:193), so I)ruid's
-            // DMs route into agent:nova:main.  The transcript store CANNOT
-            // reliably distinguish DM turns from system traffic there:
-            //   * senderIsOwner=true marks owner DMs, but only 4 such
-            //     events exist in the 7d window (sparse), 165 more have
-            //     no senderIsOwner value at all, and NO transport/channel
-            //     metadata is present to identify which DM conversation
-            //     a main-session event belongs to.
-            //   * modelPromptProjection exists on BOTH DM and cron events.
-            //   * Mapping a main-session event to the correct
-            //     channel_sessions row is impossible without channel
-            //     identity — the dedupe would break.
-            //   * null/unmapped events (1966/7d) are orphaned session_ids
-            //     with no session_nodes entry at all.
-            // CONCLUSION: DM sweeping from the transcript store requires
-            // either (a) setting dmScope to per-peer/per-channel-peer in
-            // the config (so DMs get their own session keys), or (b) a
-            // C12 harness investigation with live delivery data.  The
-            // filter as-is correctly excludes main and null sessions.
-            //
-            // CHANNEL CONVERSATIONS ONLY — INVERTED FILTER (C8c review
-            // item 1): exclude the KNOWN non-conversation kinds, then
-            // require a positive peer-kind match so unknown automation
-            // names (nova-daily-report, hermes-digest, ...) don't slip
-            // through.  The peer-kind grammar is derived from host
-            // source: src/routing/session-key.ts:234 constructs all
-            // channel session keys as
-            //   agent:<agentId>:<channel>:<peerKind>:<peerId>
-            // with peerKind IN ('channel','direct','dm','group') — the
-            // ParsedSessionDeliveryRoute type
-            // (src/sessions/session-key-utils.ts:60-66).  Exclusion list
-            // from src/sessions/session-key-utils.ts: isCronSessionKey
-            // (:90-93), isSubagentSessionKey (:112-114), and the
-            // observed kinds in the live store (heartbeat, main,
-            // agent_chat:*, daily-*, acp:*, boot, null/unmapped).
-            `AND sn.session_key IS NOT NULL ` +
-            `AND sn.session_key NOT LIKE 'agent:%:heartbeat%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:main%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:cron:%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:subagent:%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:agent_chat%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:daily-%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:acp%' ` +
-            `AND sn.session_key NOT LIKE 'agent:%:boot%' ` +
-            // Positive shape: <provider>:<channel|direct|dm|group>:<id>
-            // (session-key.ts:234, peerKind set from the host source).
-            `AND (sn.session_key LIKE 'agent:%:channel:%' ` +
-            `OR sn.session_key LIKE 'agent:%:direct:%' ` +
-            `OR sn.session_key LIKE 'agent:%:dm:%' ` +
-            `OR sn.session_key LIKE 'agent:%:group:%') ` +
-            `ORDER BY te.created_at DESC LIMIT ?`
-        )
-        .all(cutoff, SWEEP_STORE_BATCH) as Array<{ event_json: string; session_key: string | null }>;
-      const missed: MissedMessage[] = [];
-      for (const row of rows) {
-        try {
-          const event = JSON.parse(row.event_json);
-          const message = event?.message;
-          if (!message || typeof message.content !== "string" || !message.content.trim()) {
-            continue;
-          }
-          const content = message.content;
-          const role = message.role === "assistant" ? "assistant" : "user";
-          // ── STRICT FILTERING (C8b review item 3) ──
-          if (role === "user") {
-            // Inbound: only genuine channel-sender messages.  Exclude:
-            //  - "Continue the" (compaction continuation prompts)
-            //  - "[Subagent Com..." (subagent completion reports)
-            //  - "[Inter-sessi..." (inter-session injected prompts)
-            //  - "[{" (tool-result JSON payloads)
-            //  - null/empty content
-            if (content.startsWith("Continue the") ||
-                content.startsWith("[Subagent") ||
-                content.startsWith("[Inter-sessi") ||
-                content.startsWith("[{\"") ||
-                content.length < 10) {
-              continue;
-            }
-          } else {
-            // Outbound: only clearly final assistant text.  The store
-            // does not mark delivery (verified: stopReason carries
-            // toolUse/stop/null/error/aborted but no delivered flag), so
-            // outbound is LIMITED to stopReason='stop' with non-empty,
-            // non-silent content.  toolUse turns, errors, aborts, and
-            // silent markers (NO_REPLY, HEARTBEAT_OK) are excluded.
-            // VALIDATED (C12b-2 item 4, 2026-12-04) against the archive's
-            // openclawDelivery markers — the live delivery ledger is NOT
-            // deployed (conversation_deliveries: 1 row total; C1 live
-            // capture records inbound user rows only: 45,770 user, 0
-            // assistant in channel_transcripts).  Over 7 archived channel
-            // sessions (663 assistant messages, 291 delivered): every
-            // delivered turn had stopReason='stop' (291/291, zero false
-            // drops); the 372 undelivered turns are exactly the toolUse/
-            // error/aborted classes this filter excludes.  Counts recorded
-            // in se-runs/1509/c12b2-item4-counts.md; no content read out.
-            if (message.stopReason !== "stop") continue;
-            if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
-          }
-          missed.push({
-            eventId: String(event.id ?? ""),
-            sessionKey: row.session_key ? String(row.session_key) : null,
-            role,
-            content,
-            timestamp: String(message.timestamp ?? event.timestamp ?? new Date().toISOString()),
-          });
-        } catch {
-          /* one malformed event never blocks the sweep */
-        }
-      }
-      return missed;
+      return scanMissedWindow(db, cutoff);
     } finally {
       db.close();
     }

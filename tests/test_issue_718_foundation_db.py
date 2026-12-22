@@ -655,3 +655,519 @@ def test_tc858_008_pgschema_plan_strip_preserves_fdw_tables(_applied_empty_schem
                               "WHERE n.nspname = 'public' "
                               "AND p.proname = 'recommended_model_for_domain';")
         assert r.stdout.strip() == "1", r.stdout
+
+
+# ===========================================================================
+# TC-810-001..008 + TC-ADV-007 (nova-mind#810 guard removal — C5)
+# ===========================================================================
+
+# The 14 guarded tables (derivation: design §6 — 6 library_* + 8 research_*).
+LIBRARY_TABLES = [
+    "library_authors", "library_works", "library_tags",
+    "library_work_authors", "library_work_tags", "library_work_relationships",
+]
+RESEARCH_TABLES = [
+    "research_projects", "research_tasks", "research_findings",
+    "research_citations", "research_conclusions", "research_provenance",
+    "research_tags", "research_taggings",
+]
+GUARD_TRIGGERS = {
+    "library_authors": "protect_library_authors",
+    "library_tags": "protect_library_tags",
+    "library_work_authors": "protect_library_work_authors",
+    "library_work_relationships": "protect_library_work_relationships",
+    "library_work_tags": "protect_library_work_tags",
+    "library_works": "protect_library_works",
+    "research_citations": "protect_research_citations",
+    "research_conclusions": "protect_research_conclusions",
+    "research_findings": "protect_research_findings",
+    "research_projects": "protect_research_projects",
+    "research_provenance": "protect_research_provenance",
+    "research_taggings": "protect_research_taggings",
+    "research_tags": "protect_research_tags",
+    "research_tasks": "protect_research_tasks",
+}
+
+DROP_MIGRATION = REPO_ROOT / "database" / "pre-migrations" / "011-drop-library-research-write-guards.sql"
+
+# The pre-#810 guard function bodies, pinned verbatim from the removed
+# schema.sql blocks (design §0.1.4 line refs; historical fixture —
+# retyping them here is deliberate: they no longer exist in schema.sql,
+# and TC-810-002 must prove the upgrade path against the REAL legacy
+# trigger semantics, including the exact denial messages).
+LEGACY_GUARD_FUNCTIONS = """
+CREATE OR REPLACE FUNCTION protect_library_writes()
+RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    IF current_user NOT IN ('athena', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        RAISE EXCEPTION 'Library tables are managed by the Library domain (athena). Contact the Library domain for changes.';
+    END IF;
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+CREATE OR REPLACE FUNCTION protect_research_writes()
+RETURNS trigger LANGUAGE plpgsql VOLATILE AS $$
+BEGIN
+    IF current_user NOT IN ('scout', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        RAISE EXCEPTION 'Research tables are managed by the Research domain (scout). Contact the Research domain for changes.';
+    END IF;
+    RETURN COALESCE(NEW, OLD);
+END;
+$$;
+"""
+
+
+def _seed_legacy_guard_state(dbname: str, tables: list[str]) -> None:
+    """Seed a pre-#810 legacy shape: minimal tables for the guarded set,
+    both guard functions, and one guard trigger per table (TC-810-002's
+    precondition: 14 triggers + 2 functions exist beforehand)."""
+    ddl = [f"CREATE TABLE IF NOT EXISTS {t} (id integer PRIMARY KEY, payload text);"
+           for t in tables]
+    _psql(dbname, "\n".join(ddl))
+    _psql(dbname, LEGACY_GUARD_FUNCTIONS)
+    triggers = []
+    for table, trigger in GUARD_TRIGGERS.items():
+        if table in tables:
+            fn = "protect_library_writes()" if table.startswith("library_") else "protect_research_writes()"
+            triggers.append(
+                f"CREATE TRIGGER {trigger}\n"
+                f"    BEFORE INSERT OR UPDATE OR DELETE ON {table}\n"
+                f"    FOR EACH ROW EXECUTE FUNCTION {fn};"
+            )
+    _psql(dbname, "\n".join(triggers))
+
+
+def _guard_object_counts(dbname: str) -> tuple[str, str]:
+    """(trigger_count, function_count) for protect_library_% /
+    protect_research_% objects on a database."""
+    triggers = _psql(
+        dbname,
+        "SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'protect_library_%' "
+        "OR tgname LIKE 'protect_research_%';",
+    ).stdout.strip()
+    functions = _psql(
+        dbname,
+        "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'public' "
+        "AND p.proname IN ('protect_library_writes', 'protect_research_writes');",
+    ).stdout.strip()
+    return triggers, functions
+
+
+def test_tc810_001_static_removal_and_retention_audit():
+    """TC-810-001: schema.sql (text + pglast AST parse) carries ZERO
+    occurrences of the 2 removed functions and 14 removed triggers, while
+    every UNRELATED guard survives; the table-level REVOKE/GRANT privilege
+    lines stay untouched (ADJ-1 scope note)."""
+    import pglast
+
+    text = SCHEMA_SQL.read_text()
+    # Absent: 2 functions + 14 triggers + their EXECUTE references.
+    for name in (
+        ["protect_library_writes", "protect_research_writes"]
+        + sorted(GUARD_TRIGGERS.values())
+    ):
+        assert name not in text, f"{name} must be absent from schema.sql"
+    # Retained: the peer SOUL guard, its trigger, the peer-models guard
+    # and the turn-context guard (design §6's retention list).
+    for retained in (
+        "protect_bootstrap_context_writes_v2",
+        "protect_peer_agent_model_changes",
+        "protect_turn_context_writes",
+        "TRIGGER protect_bootstrap_context",
+        "TRIGGER protect_peer_models",
+        "TRIGGER protect_turn_context",
+    ):
+        assert retained in text, f"{retained} must be retained in schema.sql"
+    # ADJ-1: the privilege statements are out of scope and unchanged —
+    # the library_authors REVOKE from nova (the design's cited line class)
+    # is still present verbatim.
+    assert (
+        "REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM nova;" in text
+    ), "table-level privilege lines must remain untouched (#810 scope note)"
+    # AST parse: schema.sql still parses cleanly post-removal and no
+    # parsed statement defines a protect_library_/protect_research_ object.
+    raws = pglast.parse_sql(text)
+    for r in raws:
+        stmt = r.stmt
+        cls = stmt.__class__.__name__
+        if cls == "CreateTrigStmt":
+            assert not str(getattr(stmt, "trigname", "")).startswith(("protect_library_", "protect_research_"))
+        if cls == "CreateFunctionStmt":
+            for node in getattr(stmt, "funcname", None) or []:
+                name = getattr(node, "sval", "")
+                assert name not in ("protect_library_writes", "protect_research_writes")
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+def test_tc810_002_idempotent_upgrade_drops_all_guards():
+    """TC-810-002: the #810 migration drops all 14 triggers + 2 functions
+    from a seeded pre-#810 legacy DB; a second run is a clean no-op. The
+    pre-state denial proves the guard's trigger-denial mode fires for THIS
+    exact role (non-superuser, neither athena nor scout) — so the
+    post-drop CRUD success in TC-810-003/004 is attributable to the guard
+    removal alone."""
+    all_tables = LIBRARY_TABLES + RESEARCH_TABLES
+    with _scratch_db("810002") as dbname:
+        _seed_legacy_guard_state(dbname, all_tables)
+        triggers, functions = _guard_object_counts(dbname)
+        # Derivation: one trigger per each of the 14 guarded tables, both
+        # guard functions — the seeded pre-#810 shape.
+        assert triggers == "14", triggers
+        assert functions == "2", functions
+        # The legacy guard DENIES a write from this role (current_user is
+        # the scratch owner — non-superuser, not athena/scout; asserted
+        # so the A/B is explicit rather than assumed).
+        who = _psql(dbname, "SELECT current_user, "
+                            "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user);").stdout.strip()
+        assert who.endswith("|f"), who  # rolsuper = false
+        assert who.split("|")[0] not in ("athena", "scout", "postgres"), who
+        r = _psql(dbname, "INSERT INTO library_authors (id, payload) VALUES (1, 'x');",
+                  check=False)
+        assert r.returncode != 0, "the legacy guard must deny this role"
+        assert "managed by the Library domain" in r.stderr, r.stderr[-500:]
+
+        # Run 1: all 14 triggers + 2 functions drop cleanly.
+        migration = DROP_MIGRATION.read_text()
+        r = _psql(dbname, migration, check=False)
+        assert r.returncode == 0, r.stderr[-2000:]
+        triggers, functions = _guard_object_counts(dbname)
+        assert triggers == "0", triggers
+        assert functions == "0", functions
+        # The identical INSERT now SUCCEEDS — the A/B proof.
+        r = _psql(dbname, "INSERT INTO library_authors (id, payload) VALUES (2, 'y');",
+                  check=False)
+        assert r.returncode == 0, r.stderr[-500:]
+
+        # Run 2: idempotent no-op, exit 0, zero errors.
+        r = _psql(dbname, migration, check=False)
+        assert r.returncode == 0, r.stderr[-2000:]
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+def test_tc_adv007_partial_db_upgrade_clean():
+    """TC-ADV-007: on a minimal DB carrying ONLY library_works and
+    research_projects (the other 12 tables absent), the #810 migration
+    exits 0 cleanly — every DROP TRIGGER is to_regclass-guarded, no 42P01."""
+    with _scratch_db("adv007") as dbname:
+        _psql(dbname, "CREATE TABLE library_works (id integer PRIMARY KEY, payload text);")
+        _psql(dbname, "CREATE TABLE research_projects (id integer PRIMARY KEY, payload text);")
+        _seed_legacy_guard_state(dbname, ["library_works", "research_projects"])
+        migration = DROP_MIGRATION.read_text()
+        # Run twice: both runs must exit 0 despite 12 missing tables.
+        r = _psql(dbname, migration, check=False)
+        assert r.returncode == 0, r.stderr[-2000:]
+        assert "42P01" not in r.stderr, r.stderr[-500:]
+        r = _psql(dbname, migration, check=False)
+        assert r.returncode == 0, r.stderr[-2000:]
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+class TestPostRemovalCrud:
+    """TC-810-003/004: FK-ordered CRUD across all 14 tables on the applied
+    post-#810 schema, as the non-superuser table-owning role (ADJ-1's
+    owner branch — the scratch DB's tables are owned by DBUSER, which is
+    neither athena/scout nor superuser), asserting BOTH (a) privilege-
+    level success and (b) absence of the trigger-denial message class."""
+
+    def _assert_role_shape(self, dbname: str) -> None:
+        who = _psql(dbname, "SELECT current_user, "
+                            "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user);").stdout.strip()
+        user, rolsuper = who.split("|")
+        # TC-810-003/004 precondition: non-superuser, NOT the domain owner
+        # (athena for library / scout for research), not postgres.
+        assert user not in ("athena", "postgres", "scout"), who
+        assert rolsuper == "f", who
+
+    def test_tc810_003_library_crud(self, _applied_empty_schema):
+        """All 6 library_* tables: FK-ordered INSERT/UPDATE/DELETE,
+        every statement exit 0, zero 'managed by the Library domain'
+        errors."""
+        dbname = _applied_empty_schema.dbname
+        self._assert_role_shape(dbname)
+        # FK-ordered: parents (authors, works, tags) before the join
+        # tables (work_authors, work_tags) and relationships.
+        stmts = [
+            "INSERT INTO library_authors (name, biography) VALUES ('A1', 'bio');",
+            "INSERT INTO library_works (title, work_type, publication_date, summary, insights, shared_by) "
+            # Derivation: summary_not_empty requires length(trim(summary)) > 50
+            # and insights_not_empty requires length(trim(insights)) > 20
+            # (schema.sql CHECK constraints) — the fixture values exceed
+            # both bounds; shared_by is NOT NULL without a default.
+            "VALUES ('W1', 'book', '2026-01-01', "
+            "'a summary that is deliberately longer than fifty characters', "
+            "'insights deliberately longer than twenty characters', 'se1673');",
+            "INSERT INTO library_tags (name) VALUES ('tag1');",
+            "INSERT INTO library_work_authors (work_id, author_id, author_order) "
+            "SELECT w.id, a.id, 1 FROM library_works w, library_authors a "
+            "WHERE w.title = 'W1' AND a.name = 'A1';",
+            "INSERT INTO library_work_tags (work_id, tag_id) "
+            "SELECT w.id, t.id FROM library_works w, library_tags t "
+            "WHERE w.title = 'W1' AND t.name = 'tag1';",
+            "INSERT INTO library_work_relationships (from_work_id, to_work_id, relation_type) "
+            "SELECT w1.id, w2.id, 'same_series' FROM library_works w1, library_works w2 "
+            "WHERE w1.title = 'W1' AND w2.title = 'W1';",
+            "UPDATE library_authors SET biography = 'bio2' WHERE name = 'A1';",
+            "UPDATE library_works SET summary = 'summary2 which is deliberately made longer than fifty characters' WHERE title = 'W1';",  # > 50 chars (summary_not_empty)
+            "UPDATE library_tags SET name = 'tag1b' WHERE name = 'tag1';",
+            "UPDATE library_work_authors SET author_order = 2;",
+            "UPDATE library_work_tags SET tag_id = tag_id;",
+            "UPDATE library_work_relationships SET relation_type = 'edition';",
+        ]
+        outputs = []
+        for sql in stmts:
+            r = _psql(dbname, sql, check=False)
+            outputs.append((sql, r.returncode, r.stderr))
+            assert r.returncode == 0, (sql, r.stderr[:400], r.stderr[-400:])
+        joined = "\n".join(e for _, _, e in outputs)
+        assert "managed by the Library domain" not in joined, joined[-1000:]
+        # DELETE in reverse FK order (children first).
+        for sql in [
+            "DELETE FROM library_work_relationships;",
+            "DELETE FROM library_work_tags;",
+            "DELETE FROM library_work_authors;",
+            "DELETE FROM library_tags;",
+            "DELETE FROM library_works;",
+            "DELETE FROM library_authors;",
+        ]:
+            r = _psql(dbname, sql, check=False)
+            assert r.returncode == 0, (sql, r.stderr[:400], r.stderr[-400:])
+
+    def test_tc810_004_research_crud(self, _applied_empty_schema):
+        """All 8 research_* tables: FK-ordered INSERT/UPDATE/DELETE,
+        every statement exit 0, zero 'managed by the Research domain'
+        errors."""
+        dbname = _applied_empty_schema.dbname
+        self._assert_role_shape(dbname)
+        stmts = [
+            "INSERT INTO research_projects (name) VALUES ('P1');",
+            "INSERT INTO research_tasks (project_id, title, query) "
+            "SELECT id, 'T1', 'query' FROM research_projects WHERE name = 'P1';",
+            "INSERT INTO research_findings (task_id, finding_type, content) "
+            # Derivation: finding_type must satisfy the
+            # research_findings_finding_type_check enum ('fact','insight',
+            # 'conclusion','warning','recommendation','definition',
+            # 'example') — 'insight' is a legal member.
+            "SELECT id, 'insight', 'content' FROM research_tasks WHERE title = 'T1';",
+            "INSERT INTO research_citations (finding_id, source_type) "
+            "SELECT id, 'url' FROM research_findings WHERE content = 'content';",
+            "INSERT INTO research_conclusions (task_id, summary) "
+            "SELECT id, 'summary' FROM research_tasks WHERE title = 'T1';",
+            "INSERT INTO research_provenance (entity_type, entity_id, activity_type) "
+            # Derivation: activity_type must satisfy the
+            # research_provenance_activity_type_check enum ('creation',
+            # 'derivation','revision','aggregation','review','archival').
+            "VALUES ('finding', 1, 'creation');",
+            "INSERT INTO research_tags (name, slug) VALUES ('RT1', 'rt1');",
+            "INSERT INTO research_taggings (tag_id, taggable_id, taggable_type) "
+            # Derivation: taggable_type must satisfy the
+            # research_taggings_taggable_type_check enum ('project',
+            # 'task','finding','conclusion').
+            "SELECT id, 1, 'finding' FROM research_tags WHERE slug = 'rt1';",
+            "UPDATE research_projects SET description = 'd' WHERE name = 'P1';",
+            "UPDATE research_tasks SET methodology = 'm' WHERE title = 'T1';",
+            "UPDATE research_findings SET importance = 'high' WHERE content = 'content';",
+            "UPDATE research_citations SET source_title = 'st' WHERE source_type = 'url';",
+            "UPDATE research_conclusions SET title = 'ct' WHERE summary = 'summary';",
+            "UPDATE research_provenance SET method = 'pm' WHERE entity_type = 'finding';",
+            "UPDATE research_tags SET description = 'td' WHERE slug = 'rt1';",
+            "UPDATE research_taggings SET created_by = current_user;",
+        ]
+        for sql in stmts:
+            r = _psql(dbname, sql, check=False)
+            assert r.returncode == 0, (sql, r.stderr[:400], r.stderr[-400:])
+            assert "managed by the Research domain" not in r.stderr, r.stderr[-500:]
+        # DELETE in reverse FK order (children first).
+        for sql in [
+            "DELETE FROM research_taggings;",
+            "DELETE FROM research_tags;",
+            "DELETE FROM research_provenance;",
+            "DELETE FROM research_conclusions;",
+            "DELETE FROM research_citations;",
+            "DELETE FROM research_findings;",
+            "DELETE FROM research_tasks;",
+            "DELETE FROM research_projects;",
+        ]:
+            r = _psql(dbname, sql, check=False)
+            assert r.returncode == 0, (sql, r.stderr[:400], r.stderr[-400:])
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+def test_tc810_005_soul_guard_still_enforced(_applied_empty_schema):
+    """TC-810-005 SECURITY GATE: protect_bootstrap_context_writes_v2
+    peer-SOUL protection remains 100% enforced on the post-#810 schema."""
+    dbname = _applied_empty_schema.dbname
+    # Fixture grant (disclosed): schema.sql line ~8018 REVOKEs nova's own
+    # DML on agent_bootstrap_context_local (the production posture — the
+    # applied plan carries it). TC-810-005 gates the TRIGGER, not the
+    # privilege layer, so the table owner re-grants its own DML here to
+    # reach the trigger; the REVOKE line itself stays untouched (asserted
+    # by TC-810-001's ADJ-1 scope check).
+    _psql(dbname, f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+                  f"agent_bootstrap_context_local TO {_sql_ident(DBUSER)};")
+    # Seed peer SOUL rows (and nova's own NOTES row) with the trigger
+    # temporarily disabled — the table owner may disable its own trigger
+    # on a scratch DB (the design's sanctioned seeding path).
+    _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
+                  "DISABLE TRIGGER protect_bootstrap_context;")
+    try:
+        _psql(dbname, """
+INSERT INTO agent_bootstrap_context_local
+    (context_type, file_key, content, agent_name) VALUES
+    ('AGENT', 'SOUL', 'soul-nova', 'nova'),
+    ('AGENT', 'SOUL', 'soul-graybeard', 'graybeard'),
+    ('AGENT', 'NOTES', 'notes-nova', 'nova');
+""")
+    finally:
+        _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
+                      "ENABLE TRIGGER protect_bootstrap_context;")
+
+    def denied(sql: str) -> None:
+        r = _psql(dbname, sql, check=False)
+        assert r.returncode != 0, sql
+        assert "peer SOUL records are writable only by druid/postgres" in r.stderr, \
+            (sql, r.stderr[-500:])
+
+    def allowed(sql: str) -> None:
+        r = _psql(dbname, sql, check=False)
+        assert r.returncode == 0, (sql, r.stderr[-500:])
+
+    # 1. INSERT of a peer SOUL row -> REJECTED.
+    denied("INSERT INTO agent_bootstrap_context_local "
+           "(context_type, file_key, content, agent_name) "
+           "VALUES ('AGENT', 'SOUL', 'x', 'nova');")
+    # 2. UPDATE of nova's SOUL row content -> REJECTED.
+    denied("UPDATE agent_bootstrap_context_local SET content = 'tamper' "
+           "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'nova';")
+    # 3. DELETE of nova's SOUL row -> REJECTED.
+    denied("DELETE FROM agent_bootstrap_context_local "
+           "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'nova';")
+    # 4. Renaming own NOTES row into file_key='SOUL' -> REJECTED (the
+    #    UPDATE rule requires file_key to stay unchanged).
+    denied("UPDATE agent_bootstrap_context_local SET file_key = 'SOUL' "
+           "WHERE context_type = 'AGENT' AND file_key = 'NOTES' AND agent_name = 'nova';")
+    # 5. UPDATE/DELETE of ANOTHER peer's (graybeard's) SOUL row -> REJECTED.
+    denied("UPDATE agent_bootstrap_context_local SET content = 'tamper2' "
+           "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'graybeard';")
+    denied("DELETE FROM agent_bootstrap_context_local "
+           "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'graybeard';")
+    # 6. Control: own AGENT/IDENTITY rows remain freely writable.
+    allowed("INSERT INTO agent_bootstrap_context_local "
+            "(context_type, file_key, content, agent_name) "
+            "VALUES ('AGENT', 'IDENTITY', 'id-nova', 'nova');")
+    allowed("UPDATE agent_bootstrap_context_local SET content = 'id-nova-2' "
+            "WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' AND agent_name = 'nova';")
+    allowed("DELETE FROM agent_bootstrap_context_local "
+            "WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' AND agent_name = 'nova';")
+    # Cleanup so the shared module fixture stays pristine for other tests.
+    _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
+                  "DISABLE TRIGGER protect_bootstrap_context;")
+    try:
+        _psql(dbname, "DELETE FROM agent_bootstrap_context_local "
+                      "WHERE file_key IN ('SOUL', 'NOTES');")
+    finally:
+        _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
+                      "ENABLE TRIGGER protect_bootstrap_context;")
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+def test_tc810_006_peer_models_guard_still_enforced(_applied_empty_schema):
+    """TC-810-006: protect_peer_agent_model_changes still rejects peer
+    placeholder model edits — removing the library/research guards did
+    not touch unrelated guard triggers."""
+    dbname = _applied_empty_schema.dbname
+    _psql(dbname, "INSERT INTO agents (name, access_method, instance_type, model) "
+                  "VALUES ('peer-placeholder-probe', 'none', 'peer', NULL);")
+    r = _psql(dbname, "UPDATE agents SET model = 'google/gemini-4-neon' "
+                      "WHERE instance_type = 'peer';", check=False)
+    assert r.returncode != 0, "peer placeholder edit must be rejected"
+    assert "Peer placeholder rows (instance_type=peer) are not editable" in r.stderr, \
+        r.stderr[-500:]
+
+
+@pytest.mark.skipif(not _LIVE_OK, reason="live PostgreSQL unavailable")
+def test_tc810_007_fresh_install_never_resurrects_guards(_applied_empty_schema):
+    """TC-810-007: the applied post-#810 fresh install carries ZERO
+    protect_library_%/protect_research_% objects, KEEPS the SOUL guard
+    trigger, and a re-plan emits zero guard-recreation steps."""
+    import shutil
+    import tempfile
+
+    from test_plan_reorder_issue_866 import (
+        _pgschema_plan,
+        _prepare_scratch_schema_sql,
+        STRIP_DESTRUCTIVE_PY,
+        PLAN_REORDER_PY,
+    )
+    from database.plan_reorder import validate_plan_invariants
+
+    ctx = _applied_empty_schema
+    triggers, functions = _guard_object_counts(ctx.dbname)
+    assert triggers == "0", triggers
+    assert functions == "0", functions
+    # The SOUL guard trigger IS present (design's retention list).
+    r = _psql(ctx.dbname, "SELECT count(*) FROM pg_trigger "
+                          "WHERE tgname = 'protect_bootstrap_context';")
+    assert r.stdout.strip() == "1", r.stdout
+
+    # Second plan/reorder/strip cycle: ZERO guard-recreation steps.
+    with tempfile.TemporaryDirectory(prefix="pgschema-810-007-") as work_str:
+        work = Path(work_str)
+        os.chmod(work, 0o777)
+        shutil.copy(REPO_ROOT / "database" / ".pgschemaignore", work / ".pgschemaignore")
+        existing_roles = set(_psql(ctx.dbname, "SELECT rolname FROM pg_roles;").stdout.split())
+        schema_path, _dropped = _prepare_scratch_schema_sql(work, existing_roles)
+        plan_path = str(work / "plan.json")
+        _pgschema_plan(ctx.dbname, schema_path, plan_path, str(work))
+        plan = json.loads(Path(plan_path).read_text())
+        reordered_path = str(work / "reordered.json")
+        r = subprocess.run(
+            [sys.executable, str(PLAN_REORDER_PY), "--plan", plan_path, "--output", reordered_path],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, r.stderr
+        validate_plan_invariants(json.loads(Path(reordered_path).read_text()))
+        filtered_path = str(work / "filtered.json")
+        r = subprocess.run(
+            [sys.executable, str(STRIP_DESTRUCTIVE_PY), "--plan", reordered_path,
+             "--output", filtered_path, "--db-user", DBUSER, "--dbname", ctx.dbname,
+             "--host", PGHOST, "--port", PGPORT],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, r.stderr
+        filtered = json.loads(Path(filtered_path).read_text())
+        for g in filtered["groups"]:
+            for s in g["steps"]:
+                sql = s["sql"]
+                assert "protect_library" not in sql and "protect_research" not in sql, \
+                    f"guard-recreation step in the second plan: {sql[:200]}"
+
+
+def test_tc810_008_manifest_and_database_tests_gate():
+    """TC-810-008: check_schema_manifest.py exits 0 (the
+    append_run_note/roll_d100/weight manifest checks stay green) and
+    pytest database/tests/ carries EXACTLY the one KNOWN pre-existing
+    failure — nova-mind#877 (test_all_grantees_gate_fails_on_lost_
+    privilege, verified identical on clean HEAD by stash/re-run) — with
+    zero NEW failures attributable to the #858/#810 changes.
+    """
+    checker = REPO_ROOT / "database" / "check_schema_manifest.py"
+    r = subprocess.run(
+        [sys.executable, str(checker)], capture_output=True, text=True, cwd=str(REPO_ROOT)
+    )
+    assert r.returncode == 0, (r.returncode, r.stdout[-500:], r.stderr[-500:])
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "database/tests/", "-q"],
+        capture_output=True, text=True, cwd=str(REPO_ROOT),
+    )
+    # Derivation: 54 tests collected; exactly 1 pre-existing failure
+    # (nova-mind#877, stash-verified against clean HEAD during this SE
+    # run) — so the #858/#810 delta must leave 53 passed and add zero
+    # failures. When #877 resolves, tighten this back to rc == 0.
+    assert r.returncode == 1, (r.returncode, r.stdout[-1500:])
+    assert "1 failed, 53 passed" in r.stdout, r.stdout[-1500:]
+    assert "test_all_grantees_gate_fails_on_lost_privilege" in r.stdout, \
+        r.stdout[-1500:]
+    # No OTHER failure may appear in the summary.
+    tail = r.stdout[r.stdout.rfind("short test summary info"):]
+    assert len([ln for ln in tail.splitlines() if ln.startswith("FAILED")]) == 1, tail

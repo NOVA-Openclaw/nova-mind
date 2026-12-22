@@ -6069,23 +6069,6 @@ END;
 $$;
 
 --
--- Name: protect_library_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_library_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('athena', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Library tables are managed by the Library domain (athena). Contact the Library domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
-END;
-$$;
-
---
 -- Name: protect_peer_agent_model_changes(); Type: FUNCTION; Schema: -; Owner: -
 --
 
@@ -6107,23 +6090,6 @@ BEGIN
     END IF;
   END IF;
   RETURN NEW;
-END;
-$$;
-
---
--- Name: protect_research_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_research_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('scout', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Research tables are managed by the Research domain (scout). Contact the Research domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
@@ -7280,60 +7246,6 @@ CREATE OR REPLACE TRIGGER protect_bootstrap_context
     EXECUTE FUNCTION protect_bootstrap_context_writes_v2();
 
 --
--- Name: protect_library_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_relationships; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_relationships
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_relationships
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_works; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_works
-    BEFORE INSERT OR UPDATE OR DELETE ON library_works
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
 -- Name: protect_peer_models; Type: TRIGGER; Schema: -; Owner: -
 --
 
@@ -7341,78 +7253,6 @@ CREATE OR REPLACE TRIGGER protect_peer_models
     BEFORE UPDATE ON agents
     FOR EACH ROW
     EXECUTE FUNCTION protect_peer_agent_model_changes();
-
---
--- Name: protect_research_citations; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_citations
-    BEFORE INSERT OR UPDATE OR DELETE ON research_citations
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_conclusions; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_conclusions
-    BEFORE INSERT OR UPDATE OR DELETE ON research_conclusions
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_findings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_findings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_findings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_projects; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_projects
-    BEFORE INSERT OR UPDATE OR DELETE ON research_projects
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_provenance; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_provenance
-    BEFORE INSERT OR UPDATE OR DELETE ON research_provenance
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_taggings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_taggings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_taggings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tasks; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tasks
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tasks
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
 
 --
 -- Name: protect_turn_context; Type: TRIGGER; Schema: -; Owner: -

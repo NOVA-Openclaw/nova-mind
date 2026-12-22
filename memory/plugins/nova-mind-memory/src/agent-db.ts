@@ -25,6 +25,7 @@
  * regardless of how they were spelled in config.
  */
 
+import { userInfo } from "os";
 import { resolveAgentDatabaseName, type NormalizedPluginConfig } from "./config.js";
 import { createPool } from "./shared/pg-pool.js";
 
@@ -82,6 +83,158 @@ export function resolveAgentIdFromSessionKey(
   sessionKey: string | undefined
 ): string | undefined {
   return sessionKey?.match(/^agent:([^:]+):/)?.[1];
+}
+
+/**
+ * True when a session key belongs to a subagent SPAWN (nova-mind#876).
+ *
+ * Mirrors the db-bootstrap-context hook's isSubagentSessionKey exactly:
+ * 'subagent:' as the whole-key prefix (agentless legacy spawns), or
+ * 'agent:<id>:subagent:' (named/same-agent spawns).  Channel-bound keys
+ * (agent:<id>:discord:channel:...) are deliberately NOT subagent-shaped —
+ * OpenClaw's RouteBindingSchema binds a dedicated agent to a channel and
+ * that agent is a first-class session, not a spawn (nova-mind#718).
+ *
+ * @param sessionKey  raw ctx.sessionKey (undefined/null tolerated)
+ * @returns true only for the two spawn key shapes
+ */
+export function isSubagentTurnSessionKey(sessionKey: unknown): boolean {
+  if (typeof sessionKey !== "string") return false;
+  const key = sessionKey.trim();
+  return /^subagent:/i.test(key) || /^agent:[^:\s]+:subagent:/i.test(key);
+}
+
+/**
+ * True for dedicated focus-agent ids (nova-mind#718/#876): 'focus-<slug>'.
+ *
+ * Channel-bound focus agents (focus-library, focus-research, ...) own no
+ * <agent>_memory database of their own — they are same-brain domain
+ * threads of the host peer — so their memory turns route to the host
+ * peer's database.  Case-insensitive prefix; 'focus' alone (no hyphen)
+ * and non-prefixed ids (my-focus-library) do NOT match.
+ *
+ * @param agentId  raw ctx.agentId (undefined/non-string tolerated)
+ * @returns true only for the focus-<slug> family
+ */
+export function isFocusAgentId(agentId: unknown): boolean {
+  return typeof agentId === "string" && /^focus-/i.test(agentId.trim());
+}
+
+/**
+ * Resolve the HOST PEER whose database subagent/focus turns share
+ * (nova-mind#876, TC-876-006 decision table).
+ *
+ * The host peer is the peer whose gateway process is running this plugin.
+ * Resolution order (each rule only fires when it identifies a peer):
+ *   1. injectedHostPeer — explicit test/override seam, always wins;
+ *   2. the OS process user when it HOLDS an explicit agentDatabases entry
+ *      (the deployed shape: nova's gateway maps { nova: nova_memory });
+ *   3. databaseDefaults.user — deployed configs spell the peer as the PG
+ *      connection user (same <user>_memory convention; TC-876-006b);
+ *   4. a single-entry agentDatabases map — unambiguous host peer
+ *      (TC-876-006a);
+ *   5. the OS process user by convention (no entry — <user>_memory).
+ *
+ * WHY osUser-before-defaultsUser for mapped configs (rule 2 before 3):
+ * in every deployed config both spell the SAME peer; when they ever
+ * disagree the process identity is the more fundamental fact (the
+ * gateway runs as that unix user), so it wins the mapped-entry match.
+ * Multi-entry maps (TC-876-006c) resolve via rule 2 — the osUser entry —
+ * never by arbitrary first-key order.
+ *
+ * @param config           normalized plugin config
+ * @param injectedHostPeer optional explicit override (tests / host hook)
+ * @returns the host peer agent id, or undefined when nothing identifies one
+ */
+export function resolveHostPeerDbAgent(
+  config: Pick<NormalizedPluginConfig, "agentDatabases" | "databaseDefaults">,
+  injectedHostPeer?: string
+): string | undefined {
+  if (typeof injectedHostPeer === "string" && injectedHostPeer.trim()) {
+    return injectedHostPeer.trim();
+  }
+  const osUser = userInfo().username;
+  // WHY Object.hasOwn here too: same prototype-chain class of bug as
+  // resolveAgentDatabaseName (TC-ADV-002) — never trust a bare lookup on
+  // config-derived records.
+  if (Object.hasOwn(config.agentDatabases, osUser)) {
+    return osUser;
+  }
+  const defaultUser =
+    typeof config.databaseDefaults.user === "string" && config.databaseDefaults.user.trim()
+      ? config.databaseDefaults.user.trim()
+      : undefined;
+  if (defaultUser) return defaultUser;
+  const keys = Object.keys(config.agentDatabases);
+  if (keys.length === 1) return keys[0];
+  if (osUser && osUser.trim()) return osUser;
+  return undefined;
+}
+
+/**
+ * Context-aware DB routing id (nova-mind#876): the agent id the
+ * AgentDbRegistry must key on for one tool/hook/capability turn.
+ *
+ * WHY a separate resolver instead of changing resolveAgentIdFromSessionKey:
+ * TC-430-031/033 pin the DIRECT lookups verbatim (resolveAgentDatabaseName,
+ * registry.databaseNameFor, resolveAgentIdFromSessionKey) — those keep
+ * peer convention semantics.  Only the CALLER-level routing gains the
+ * host-peer redirect, and only for turns that cannot own a database:
+ *   - subagent spawn sessions (named coder/gem or same-agent nova), and
+ *   - dedicated focus-* agents (channel-bound or spawned, nova-mind#718).
+ *
+ * Decision order:
+ *   1. An EXPLICIT agentDatabases entry for the ctx agentId always wins
+ *      (Object.hasOwn) — a provisioned subagent/focus agent with its own
+ *      mapping keeps it (TC-876-005), and the host peer itself is a no-op.
+ *   2. Otherwise, when the turn is subagent-shaped OR focus-*: redirect
+ *      to the host peer (TC-876-001/002/009) — resolved BEFORE any registry
+ *      call, so subagents and focus agents reuse the host peer's single
+ *      entry/pool and can never trigger the TC-430-086 physical-identity
+ *      collision gate against their own host.
+ *   3. All other turns keep the legacy agentId (undefined when absent —
+ *      callers keep their ?? "main" chain).
+ *
+ * Fail-open rule: when no host peer can be identified, the redirect is
+ * SKIPPED (legacy behavior, a loud 3D000 unprovisioned) — never invent a
+ * routing target (a wrong silent redirect is worse than a loud miss).
+ *
+ * @param params.agentId    raw ctx.agentId (any shape tolerated)
+ * @param params.sessionKey raw ctx.sessionKey (any shape tolerated)
+ * @param params.config     normalized plugin config
+ * @param params.hostPeer   optional host-peer override (tests / host hook)
+ * @returns the DB-owning agent id for registry calls, or undefined to let
+ *          the caller's legacy fallback chain decide
+ */
+export function resolveDbAgentId(params: {
+  agentId?: unknown;
+  sessionKey?: unknown;
+  config: Pick<NormalizedPluginConfig, "agentDatabases" | "databaseDefaults">;
+  hostPeer?: string;
+}): string | undefined {
+  const raw = params.agentId;
+  const agentId =
+    typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  const config = params.config;
+  // 1. Explicit mapping wins — including the host peer's own turns.
+  if (agentId !== undefined && Object.hasOwn(config.agentDatabases, agentId)) {
+    return agentId;
+  }
+  const sessionKey =
+    typeof params.sessionKey === "string" ? params.sessionKey.trim() : undefined;
+  const subagentTurn = isSubagentTurnSessionKey(sessionKey);
+  const focusAgent = isFocusAgentId(agentId);
+  if (!subagentTurn && !focusAgent) {
+    // 3. Legacy behavior for every non-shared turn (TC-430-031/033 keep
+    // peer convention semantics on their direct lookups).
+    return agentId;
+  }
+  // 2. Shared-database turn: redirect to the host peer.
+  const hostPeer = resolveHostPeerDbAgent(config, params.hostPeer);
+  if (hostPeer === undefined) {
+    return agentId;
+  }
+  return hostPeer;
 }
 
 /**

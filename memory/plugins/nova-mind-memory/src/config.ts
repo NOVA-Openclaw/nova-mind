@@ -285,8 +285,14 @@ export function resolveAgentDatabaseName(
   agentId: string,
   config: Pick<NormalizedPluginConfig, "agentDatabases">
 ): string {
-  const override = config.agentDatabases[agentId];
-  if (override) return override.database;
+  // Object.hasOwn, never a bare property read (nova-mind#876, TC-ADV-002):
+  // agent ids come from session contexts, and a prototype-chain key like
+  // "constructor" or "__proto__" reads as a truthy non-entry under a bare
+  // lookup, returning `undefined` as the database name (the driver then
+  // fails confusingly).  hasOwn admits only the plugin's OWN entries.
+  if (Object.hasOwn(config.agentDatabases, agentId)) {
+    return config.agentDatabases[agentId].database;
+  }
   return `${agentId.replace(/-/g, "_")}_memory`;
 }
 

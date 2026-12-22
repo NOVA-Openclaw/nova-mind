@@ -473,14 +473,35 @@ export async function insertMissingTranscripts(params: {
   registry: AgentDbRegistry;
   agentId: string;
   messages: MissedMessage[];
+  logger?: { warn?: (m: string) => void };
 }): Promise<{ inbound: number; outbound: number }> {
   let inbound = 0;
   let outbound = 0;
   for (const message of params.messages) {
     if (!message.eventId || !message.sessionKey) continue;
     const externalId = `gw:${message.eventId}`;
-    
-    const messageTs = new Date(message.timestamp).getTime();
+
+    // #882 D3: parse the timestamp BEFORE any DB work, so one bad row
+    // warns-and-skips instead of aborting the whole loop (pre-#882,
+    // `new Date("1797188798045")` was NaN and `toISOString()` threw
+    // RangeError: Invalid time value, killing Passes 2-5).  Trim FIRST
+    // — the regex is the router and `Date.parse(" 1797188798045 ")` is
+    // NaN, so an untrimmed padded epoch would misroute (TC-882-013).
+    const raw = String(message.timestamp ?? "").trim();
+    const parsedMs = /^-?\d+(\.\d+)?$/.test(raw) ? Number(raw) : Date.parse(raw);
+    // `new Date(...).getTime()` is the real validator: NaN input
+    // stays NaN, and a finite-but-overflowing epoch ("99999999999999999999"
+    // -> 1e20, beyond ECMAScript's +/-8.64e15 ms Date ceiling) clamps
+    // to NaN here too (TC-882-015's hidden trap).
+    const messageTs = new Date(parsedMs).getTime();
+    if (!Number.isFinite(messageTs)) {
+      params.logger?.warn?.(
+        `[nova-mind-memory] sweep insert skipped agent=${params.agentId} ` +
+          `eventId=${String(message.eventId).slice(0, 64)} reason=unusable timestamp`
+      );
+      continue;
+    }
+    const isoTs = new Date(messageTs).toISOString();
 
     // Content-hash dedupe (review item 1): fetch the candidates within
     // the timestamp window (same session, same role), then compare
@@ -495,7 +516,7 @@ export async function insertMissingTranscripts(params: {
           `AND ct.role = $2 ` +
           `AND ABS(EXTRACT(EPOCH FROM (ct.timestamp - $3::timestamptz)) * 1000) <= $4 ` +
           `LIMIT 5`,
-        [message.sessionKey, message.role, new Date(messageTs).toISOString(), DEDUPE_TIMESTAMP_WINDOW_MS]
+        [message.sessionKey, message.role, isoTs, DEDUPE_TIMESTAMP_WINDOW_MS]
       );
       return (result.rows ?? []).map((r) => String(r.content ?? ""));
     });
@@ -515,7 +536,7 @@ export async function insertMissingTranscripts(params: {
           `FROM channel_sessions cs WHERE cs.session_key = $1 ` +
           `AND NOT EXISTS (SELECT 1 FROM channel_transcripts ct WHERE ct.session_id = cs.id AND ct.external_message_id = $2) ` +
           `RETURNING id`,
-        [message.sessionKey, externalId, new Date(messageTs).toISOString(), message.role, message.content.slice(0, 65535)]
+        [message.sessionKey, externalId, isoTs, message.role, message.content.slice(0, 65535)]
       );
       return (result.rows ?? []).length;
     });
@@ -712,6 +733,7 @@ export async function runSweepPass(params: {
     registry: params.registry,
     agentId: params.agentId,
     messages,
+    logger: params.logger,
   });
   const replayed = await replayFailedExtractions({
     registry: params.registry,

@@ -44,6 +44,7 @@
  * or memory/*.md — asserted in the guard test by watching the workspace.
  */
 
+import { createHash } from "node:crypto";
 import type { AgentDbRegistry } from "./agent-db.js";
 import { createPool, type PgConnectionConfig } from "./shared/pg-pool.js";
 
@@ -56,8 +57,50 @@ export const MAINTENANCE_CRON_NAME = "nova-mind-memory maintenance";
  * precedent — a token the before_agent_reply path can recognize). */
 export const MAINTENANCE_EVENT_TEXT = "__nova_mind_memory_maintenance__";
 /** Default cadence — memory-core's dreaming default (0 3 * * *,
- * dreaming.ts:17) so operators see no behavior change on cutover. */
+ * dreaming.ts:17) so operators see no behavior change on cutover.
+ * NOTE (#882 D4): this constant stays "0 3 * * *" verbatim (the c8a/c8c
+ * suites pin it) and remains the value for non-string/blank agent ids;
+ * the 03:00 STAMPEDE avoidance lives in resolveDefaultMaintenanceCron. */
 export const DEFAULT_MAINTENANCE_CRON = "0 3 * * *";
+
+/**
+ * Deterministic per-agent stagger for the DEFAULT maintenance schedule
+ * (#882 D4): when an operator does NOT pin `dreaming.frequency`, all
+ * four production gateways would otherwise fire the sweep at the exact
+ * same second (03:00:00 UTC) — right after the 02:00–02:45Z backups
+ * flush the SQLite stores out of OS page cache (nova 1.8 GB, graybeard
+ * 961 MB, newhart 711 MB, victoria 597 MB), so all four cold-cache
+ * scans stampede simultaneously.
+ *
+ * The minute is a stable SHA-256 hash of the agent id mapped into
+ * 03:15–03:55 UTC (41 slots): 15 + (hash % 41).
+ *   * [15, 55] clears the 02:00–02:45Z backup window with headroom and
+ *     stays inside the maintenance hour (03:xx) so nothing else shifts;
+ *   * SHA-256 keeps the mapping deterministic across restarts
+ *     (reconcile idempotency, TC-882-019) and collision-free for the
+ *     four production peers (nova=44, newhart=50, victoria=34,
+ *     graybeard=19 — verified);
+ *   * the agent id NEVER appears in the cron string (TC-882-024) — the
+ *     hash is a one-way mapping, so hostile ids cannot inject cron
+ *     syntax;
+ *   * blank/whitespace/non-string ids fall back to
+ *     DEFAULT_MAINTENANCE_CRON ("0 3 * * *") — the pre-#882 behavior
+ *     for callers with no identity.
+ * Padding is trimmed (" nova " === "nova"), matching
+ * resolveHostPeerDbAgent's own trimming.
+ *
+ * @param agentId the DB-owning peer id (e.g. from resolveHostPeerDbAgent)
+ * @returns "<min> 3 * * * *" with 15 <= min <= 55, or the constant
+ *          default when agentId is absent/blank/non-string
+ */
+export function resolveDefaultMaintenanceCron(agentId?: string): string {
+  if (typeof agentId !== "string") return DEFAULT_MAINTENANCE_CRON;
+  const id = agentId.trim();
+  if (!id) return DEFAULT_MAINTENANCE_CRON;
+  const digest = createHash("sha256").update(id, "utf8").digest();
+  const minute = 15 + Number(digest.readBigUInt64BE(0) % 41n);
+  return `${minute} 3 * * *`;
+}
 /** Batch bound per pass step (extraction-replay's BATCH_LIMIT=10
  * precedent, sized up to 50 for the sweep; derivation in each use). */
 export const MAINTENANCE_BATCH_LIMIT = 50;

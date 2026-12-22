@@ -90,7 +90,7 @@ export const DEFAULT_MAINTENANCE_CRON = "0 3 * * *";
  * resolveHostPeerDbAgent's own trimming.
  *
  * @param agentId the DB-owning peer id (e.g. from resolveHostPeerDbAgent)
- * @returns "<min> 3 * * * *" with 15 <= min <= 55, or the constant
+ * @returns "<min> 3 * * *" with 15 <= min <= 55, or the constant
  *          default when agentId is absent/blank/non-string
  */
 export function resolveDefaultMaintenanceCron(agentId?: string): string {

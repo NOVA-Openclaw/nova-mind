@@ -255,11 +255,20 @@ try {
     const discovery = db.prepare(hasUpdatedAt ? d.sql.discoveryWithUpdatedAt : d.sql.discoveryNoUpdatedAt);
     const sessions = hasUpdatedAt ? discovery.all(d.cutoff) : discovery.all();
     const scan = db.prepare(hasZstd ? d.sql.scanWithZstd : d.sql.scanPlain);
+    // F-1 (#882 fix loop, S2 BLOCKER): JSON.parse and the strict
+    // inbound/outbound filters run INSIDE the per-session loop, so ONLY
+    // qualifying MissedMessage objects enter the merge.  The previous
+    // shape buffered raw rows and truncated candidates to the batch
+    // size BEFORE filtering — 210 recent non-qualifying rows starved
+    // out 20 genuine older messages (100% silent data loss), and the
+    // buffer held up to batch*4 RAW payloads (up to 4 MiB each) in
+    // worker RAM.  The batch cap now bounds QUALIFYING candidates only.
     const candidates = [];
     for (const session of sessions) {
       const sessionId = session.session_id == null ? null : String(session.session_id);
       if (!sessionId) continue;
       const sessionKey = session.session_key == null ? null : String(session.session_key);
+      let sessionQualifying = 0;
       for (const row of scan.iterate(sessionId)) {
         const createdAt = Number(row.created_at);
         // Early stop at the window floor — and ONLY there: a
@@ -280,9 +289,45 @@ try {
           }
         }
         if (eventJson === null) continue; // both-NULL v47 pruned row
-        candidates.push({ createdAt: createdAt, sessionKey: sessionKey, eventJson: eventJson });
-        // Bound the merge buffer: 4x the batch is the trim point, so
-        // a pathological in-window volume cannot grow memory unbounded.
+        // Decode + strict-filter THIS row before anything is buffered.
+        try {
+          const event = JSON.parse(eventJson);
+          const message = event && event.message;
+          if (!message || typeof message.content !== "string" || !message.content.trim()) continue;
+          const content = message.content;
+          const role = message.role === "assistant" ? "assistant" : "user";
+          if (role === "user") {
+            if (content.startsWith("Continue the") ||
+                content.startsWith("[Subagent") ||
+                content.startsWith("[Inter-sessi") ||
+                content.startsWith("[{\\"") ||
+                content.length < 10) continue;
+          } else {
+            if (message.stopReason !== "stop") continue;
+            if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
+          }
+          candidates.push({
+            createdAt: createdAt,
+            eventId: String(event.id == null ? "" : event.id),
+            sessionKey: sessionKey,
+            role: role,
+            content: content,
+            timestamp: String(message.timestamp != null ? message.timestamp :
+              (event.timestamp != null ? event.timestamp : new Date().toISOString()))
+          });
+        } catch (e) {
+          /* one malformed event never blocks the sweep */
+          continue;
+        }
+        // Per-session qualifying bound (lossless: iteration is
+        // created_at DESC, so the session's first "batch" qualifying
+        // rows ARE its newest — anything past them can never enter the
+        // global top-batch anyway).
+        sessionQualifying++;
+        if (sessionQualifying >= d.batch) break;
+        // Cross-session merge trim, now strictly on QUALIFYING
+        // candidates: 4x the batch is the trim point, so a
+        // pathological in-window volume cannot grow memory unbounded.
         if (candidates.length >= d.batch * 4) {
           candidates.sort(function (a, b) { return b.createdAt - a.createdAt; });
           candidates.length = d.batch;
@@ -291,35 +336,10 @@ try {
     }
     candidates.sort(function (a, b) { return b.createdAt - a.createdAt; });
     if (candidates.length > d.batch) candidates.length = d.batch;
-    for (const candidate of candidates) {
-      try {
-        const event = JSON.parse(candidate.eventJson);
-        const message = event && event.message;
-        if (!message || typeof message.content !== "string" || !message.content.trim()) continue;
-        const content = message.content;
-        const role = message.role === "assistant" ? "assistant" : "user";
-        if (role === "user") {
-          if (content.startsWith("Continue the") ||
-              content.startsWith("[Subagent") ||
-              content.startsWith("[Inter-sessi") ||
-              content.startsWith("[{\\"") ||
-              content.length < 10) continue;
-        } else {
-          if (message.stopReason !== "stop") continue;
-          if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
-        }
-        messages.push({
-          eventId: String(event.id == null ? "" : event.id),
-          sessionKey: candidate.sessionKey,
-          role: role,
-          content: content,
-          timestamp: String(message.timestamp != null ? message.timestamp :
-            (event.timestamp != null ? event.timestamp : new Date().toISOString()))
-        });
-      } catch (e) {
-        /* one malformed event never blocks the sweep */
-      }
-    }
+    messages = candidates.map(function (m) {
+      delete m.createdAt; // merge-only field: never part of MissedMessage
+      return m;
+    });
   } finally {
     db.close();
   }

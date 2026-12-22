@@ -648,6 +648,51 @@ describe("nova-mind#882: D1 hermetic sweep suites", () => {
     }
   });
 
+  it("F-1 regression (#882 fix loop): recent non-qualifying noise never starves older qualifying messages", async () => {
+    // The S2 BLOCKER shape: 210 recent non-qualifying rows (assistant
+    // toolUse turns, [Subagent reports, NO_REPLY markers) ahead of 20
+    // older-but-in-window qualifying messages.  Pre-F-1 code buffered
+    // RAW rows and truncated candidates to batch=200 BEFORE the strict
+    // filters — the 210 noise rows filled the batch and ALL 20 genuine
+    // messages were silently dropped (0 returned).
+    const now = Date.now();
+    const { db, storePath } = buildStore(dir);
+    try {
+      seedSession(db, "agent:nova:discord:channel:NOISE", "s-noise", now);
+      const insert = db.prepare(
+        `INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) VALUES (?, ?, ?, ?, ?)`
+      );
+      db.exec("BEGIN"); // one fsync for the 230-row fixture
+      // seq 0..19: the 20 genuine qualifying messages, ~1-2h old.
+      for (let i = 0; i < 20; i++) {
+        const ts = now - 2 * 3_600_000 + i * 60_000; // ascending, all in-window
+        insert.run("s-noise", i, JSON.stringify(makeEvent(`genuine-${i}`, "user", `genuine qualifying message number ${i}`, ts)), ts, "user");
+      }
+      // seq 20..229: 210 NEWER non-qualifying rows, last ~3 minutes.
+      for (let i = 0; i < 210; i++) {
+        const ts = now - 1000 * (210 - i);
+        const kind = i % 3;
+        if (kind === 0) {
+          insert.run("s-noise", 20 + i, JSON.stringify(makeEvent(`noise-tool-${i}`, "assistant", `assistant tool use noise ${i}`, ts, { stopReason: "toolUse" })), ts, "assistant");
+        } else if (kind === 1) {
+          insert.run("s-noise", 20 + i, JSON.stringify(makeEvent(`noise-sub-${i}`, "user", `[Subagent Completion] report noise ${i}`, ts)), ts, "user");
+        } else {
+          insert.run("s-noise", 20 + i, JSON.stringify(makeEvent(`noise-silent-${i}`, "assistant", `NO_REPLY noise ${i}`, ts, { stopReason: "stop" })), ts, "assistant");
+        }
+      }
+      db.exec("COMMIT");
+    } finally {
+      db.close();
+    }
+    const messages = await readMissedWindow({ agentId: "nova", storePath });
+    // ALL 20 genuine messages survive, in created_at DESC order.
+    expect(messages.length).toBe(20);
+    expect(messages.map((m) => m.eventId)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `genuine-${19 - i}`)
+    );
+    expect(messages.every((m) => !m.content.includes("noise"))).toBe(true);
+  }, 30_000);
+
   it("TC-882-008: compiled dist/index.js executes the inline worker identically", async () => {
     const now = Date.now();
     const { db, storePath } = buildStore(dir);
@@ -709,7 +754,7 @@ describe("nova-mind#882: D2 off-main-thread execution suites", () => {
       ticks++;
     }, 10);
     let committed = false;
-    setTimeout(() => {
+    const commitTimer = setTimeout(() => {
       lockDb.exec("COMMIT");
       lockDb.close();
       committed = true;
@@ -727,6 +772,9 @@ describe("nova-mind#882: D2 off-main-thread execution suites", () => {
       expect(messages.map((m) => m.eventId).sort()).toEqual(["lock-a", "lock-b"]);
     } finally {
       clearInterval(interval);
+      // F-3: the COMMIT timer must never outlive a failed test run
+      // (it would fire on a closed/reused fixture and throw late).
+      clearTimeout(commitTimer);
       if (!committed) {
         // The test failed before the COMMIT timer fired: release the
         // EXCLUSIVE lock so afterEach can delete the fixture dir.
@@ -1172,11 +1220,17 @@ describe("nova-mind#882: adversarial & security gates (Workflow 4 Step 3)", () =
       db.prepare(
         `INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, event_utf8_bytes, navigation_json, created_at, message_role) VALUES (?, ?, NULL, ?, 256, ?, ?, 'user')`
       ).run("s-adv", 2, validFrame.subarray(0, 12), NAV_JSON, now - 400_000);
-      // seq 3: decompression bomb — 6 MiB of 0x41 compresses to ~211
-      // bytes (verified on Node v24.24.0), passes the <=4 MiB CHECK on
-      // the COMPRESSED size, expands past the 4_194_304 maxOutputLength
-      // cap -> ERR_BUFFER_TOO_LARGE -> skipped.
-      const bomb = zstdCompressSync(Buffer.alloc(6 * 1024 * 1024, 0x41));
+      // seq 3: decompression bomb as a VALID QUALIFYING user event
+      // (F-2/#882 fix loop): 5 MiB of 'A' content compresses to ~250
+      // bytes, passing SQLite's <=4 MiB CHECK on the COMPRESSED size.
+      // With the 4 MiB cap active it dies at ERR_BUFFER_TOO_LARGE and
+      // "adv-bomb" is never returned; with the cap raised (the M1b
+      // mutation), it decompresses, JSON.parses, and QUALIFIES — so
+      // "adv-bomb" would leak into messages and fail this test.
+      // (The pre-F-2 bomb was invalid JSON, so JSON.parse rejected it
+      // even with the cap removed — the mutation survived.)
+      const bombJson = JSON.stringify(makeEvent("adv-bomb", "user", "A".repeat(5 * 1024 * 1024), now - 300_000));
+      const bomb = zstdCompressSync(Buffer.from(bombJson, "utf8"));
       expect(bomb.length).toBeLessThanOrEqual(4_194_304); // CHECK-compliant compressed size
       db.prepare(
         `INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, event_utf8_bytes, navigation_json, created_at, message_role) VALUES (?, ?, NULL, ?, 256, ?, ?, 'user')`

@@ -5979,23 +5979,6 @@ END;
 $$;
 
 --
--- Name: protect_library_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_library_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('athena', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Library tables are managed by the Library domain (athena). Contact the Library domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
-END;
-$$;
-
---
 -- Name: protect_peer_agent_model_changes(); Type: FUNCTION; Schema: -; Owner: -
 --
 
@@ -6017,23 +6000,6 @@ BEGIN
     END IF;
   END IF;
   RETURN NEW;
-END;
-$$;
-
---
--- Name: protect_research_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_research_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('scout', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Research tables are managed by the Research domain (scout). Contact the Research domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
@@ -7190,60 +7156,6 @@ CREATE OR REPLACE TRIGGER protect_bootstrap_context
     EXECUTE FUNCTION protect_bootstrap_context_writes_v2();
 
 --
--- Name: protect_library_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_relationships; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_relationships
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_relationships
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_works; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_works
-    BEFORE INSERT OR UPDATE OR DELETE ON library_works
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
 -- Name: protect_peer_models; Type: TRIGGER; Schema: -; Owner: -
 --
 
@@ -7251,78 +7163,6 @@ CREATE OR REPLACE TRIGGER protect_peer_models
     BEFORE UPDATE ON agents
     FOR EACH ROW
     EXECUTE FUNCTION protect_peer_agent_model_changes();
-
---
--- Name: protect_research_citations; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_citations
-    BEFORE INSERT OR UPDATE OR DELETE ON research_citations
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_conclusions; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_conclusions
-    BEFORE INSERT OR UPDATE OR DELETE ON research_conclusions
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_findings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_findings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_findings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_projects; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_projects
-    BEFORE INSERT OR UPDATE OR DELETE ON research_projects
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_provenance; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_provenance
-    BEFORE INSERT OR UPDATE OR DELETE ON research_provenance
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_taggings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_taggings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_taggings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tasks; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tasks
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tasks
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
 
 --
 -- Name: protect_turn_context; Type: TRIGGER; Schema: -; Owner: -
@@ -8008,10 +7848,6 @@ CREATE OR REPLACE VIEW workflow_steps_detail AS
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_actions FROM nova;
 
 --
--- Name: agent_actions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
@@ -8052,10 +7888,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM iris;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_aliases FROM nova;
-
---
--- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8115,10 +7947,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context_local FRO
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM scout;
 
 --
@@ -8173,10 +8001,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_domains FROM nova;
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM scout;
 
 --
@@ -8190,10 +8014,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_jobs FROM nova;
-
---
--- Name: agent_jobs; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8211,25 +8031,25 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM argus;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM athena;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM coder;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8259,13 +8079,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM erato;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM flint;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM flint;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM flint;
+REVOKE SELECT ON TABLE agent_model_denylists FROM flint;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8301,13 +8121,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM graybeard;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM hermes;
+REVOKE SELECT ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM hermes;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8325,13 +8145,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM marcie;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM marcie;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM marcie;
+REVOKE SELECT ON TABLE agent_model_denylists FROM marcie;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8343,17 +8163,7 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM nova;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE agent_model_denylists FROM openproject_user;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8365,7 +8175,7 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM quill;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM scout;
+REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8377,13 +8187,19 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scout;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM scribe;
+REVOKE SELECT ON TABLE agent_model_denylists FROM scout;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scribe;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE agent_model_denylists FROM scribe;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8443,10 +8259,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_modifications FROM nova;
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE ON TABLE agent_modifications FROM scout;
 
 --
@@ -8460,10 +8272,6 @@ REVOKE DELETE ON TABLE agent_modifications FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_spawns FROM nova;
-
---
--- Name: agent_spawns; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8511,10 +8319,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_system_config FROM nova;
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM scout;
 
 --
@@ -8528,10 +8332,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_turn_context FROM nova;
-
---
--- Name: agent_turn_context; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8574,10 +8374,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM iris;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agents FROM nova;
-
---
--- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8637,10 +8433,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE ai_models_local FROM nova;
 -- Name: ai_models_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: ai_models_local; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models_local FROM scout;
 
 --
@@ -8653,17 +8445,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models_local FROM ticker;
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE artwork FROM iris;
-
---
--- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM iris;
-
---
--- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM nova;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8747,10 +8529,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE blockers FROM nova;
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM quill;
 
 --
@@ -8829,10 +8607,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM nova;
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM scout;
 
 --
@@ -8848,18 +8622,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE certificates FROM nova;
 
 --
--- Name: certificates; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: channel_activity; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_activity FROM nova;
-
---
--- Name: channel_activity; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8938,10 +8704,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM newhart;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_sessions FROM nova;
-
---
--- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9049,10 +8811,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_transcripts FROM nova;
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM quill;
 
 --
@@ -9150,10 +8908,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM newhart;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_checks FROM nova;
-
---
--- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9261,10 +9015,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_digests FROM nova;
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM quill;
 
 --
@@ -9292,18 +9042,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_items FROM nova;
 
 --
--- Name: comms_items; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: comms_responses; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_responses FROM nova;
-
---
--- Name: comms_responses; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9382,10 +9124,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM newhart;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_state FROM nova;
-
---
--- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9493,10 +9231,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE d100_roll_log FROM nova;
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM quill;
 
 --
@@ -9522,10 +9256,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entities FROM nova;
-
---
--- Name: entities; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9555,13 +9285,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM conductor;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE entity_credibility FROM erato;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
+REVOKE SELECT ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9627,10 +9357,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM nova;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE entity_credibility FROM openproject_user;
 
 --
@@ -9664,18 +9390,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_conflicts FROM nova;
 
 --
--- Name: entity_fact_conflicts; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: entity_fact_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_sources FROM nova;
-
---
--- Name: entity_fact_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9684,18 +9402,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_sources FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts FROM nova;
 
 --
--- Name: entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: entity_facts_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts_archive FROM nova;
-
---
--- Name: entity_facts_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: entity_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9704,18 +9414,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts_archive FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_relationships FROM nova;
 
 --
--- Name: entity_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: event_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE event_entities FROM nova;
-
---
--- Name: event_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: event_places; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9724,18 +9426,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE event_entities FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE event_places FROM nova;
 
 --
--- Name: event_places; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: event_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE event_projects FROM nova;
-
---
--- Name: event_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: events; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9744,18 +9438,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE event_projects FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE events FROM nova;
 
 --
--- Name: events; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: events_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE events_archive FROM nova;
-
---
--- Name: events_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9839,10 +9525,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE extraction_failures FROM nova;
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM quill;
 
 --
@@ -9870,18 +9552,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE extraction_metrics FROM nova;
 
 --
--- Name: extraction_metrics; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: fact_change_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE fact_change_log FROM nova;
-
---
--- Name: fact_change_log; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: gambling_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9890,34 +9564,16 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE fact_change_log FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_entries FROM nova;
 
 --
--- Name: gambling_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: gambling_logs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_logs FROM nova;
 
 --
--- Name: gambling_logs; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE git_issue_queue FROM coder;
-
---
--- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE git_issue_queue FROM coder;
-
---
--- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE git_issue_queue FROM nova;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9996,10 +9652,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM newhart;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE income_sources FROM nova;
-
---
--- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10107,10 +9759,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE income_transactions FROM nova;
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM quill;
 
 --
@@ -10136,10 +9784,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE job_messages FROM nova;
-
---
--- Name: job_messages; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10223,10 +9867,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE journal_entries FROM nova;
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE ON TABLE journal_entries FROM quill;
 
 --
@@ -10254,30 +9894,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE journal_entries FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE lessons FROM nova;
 
 --
--- Name: lessons; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: lessons_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE lessons_archive FROM nova;
-
---
--- Name: lessons_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_authors FROM athena;
-
---
--- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_authors FROM athena;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10319,11 +9939,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM newhart;
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM nova;
-
---
--- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_authors FROM nova;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10336,18 +9952,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM scout;
 --
 
 REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM ticker;
-
---
--- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_tags FROM athena;
-
---
--- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_tags FROM athena;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10389,11 +9993,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM newhart;
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM nova;
-
---
--- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_tags FROM nova;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10406,18 +10006,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM scout;
 --
 
 REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM ticker;
-
---
--- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_work_authors FROM athena;
-
---
--- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_authors FROM athena;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10459,11 +10047,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM newhart;
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM nova;
-
---
--- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_authors FROM nova;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10476,18 +10060,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM scout;
 --
 
 REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM ticker;
-
---
--- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_relationships FROM athena;
-
---
--- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_work_relationships FROM athena;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10529,11 +10101,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM newhart;
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM nova;
-
---
--- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_relationships FROM nova;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10546,18 +10114,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM scout;
 --
 
 REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM ticker;
-
---
--- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_tags FROM athena;
-
---
--- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_work_tags FROM athena;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10599,11 +10155,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM newhart;
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM nova;
-
---
--- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_tags FROM nova;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10616,18 +10168,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM scout;
 --
 
 REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM ticker;
-
---
--- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE library_works FROM athena;
-
---
--- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_works FROM athena;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10669,11 +10209,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM newhart;
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM nova;
-
---
--- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_works FROM nova;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10694,18 +10230,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE media_consumed FROM nova;
 
 --
--- Name: media_consumed; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: media_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE media_queue FROM nova;
-
---
--- Name: media_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: media_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10714,18 +10242,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE media_queue FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE media_tags FROM nova;
 
 --
--- Name: media_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: memory_embeddings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings FROM nova;
-
---
--- Name: memory_embeddings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: memory_embeddings_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10734,18 +10254,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings_archive FROM nova;
 
 --
--- Name: memory_embeddings_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: memory_type_priorities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE memory_type_priorities FROM nova;
-
---
--- Name: memory_type_priorities; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: motivation_d100; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10754,52 +10266,28 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE memory_type_priorities FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE motivation_d100 FROM nova;
 
 --
--- Name: motivation_d100; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_analysis FROM iris;
-
---
--- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_analysis FROM iris;
-
---
--- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
---
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_analysis FROM nova;
 
 --
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM iris;
-
---
--- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE music_library FROM iris;
-
---
--- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE music_works FROM argus;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM nova;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM argus;
+
+--
+-- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE music_works FROM argus;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10817,13 +10305,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM athena;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM coder;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM coder;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM coder;
+REVOKE SELECT ON TABLE music_works FROM coder;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10841,13 +10329,13 @@ REVOKE SELECT ON TABLE music_works FROM conductor;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
+REVOKE SELECT ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM erato;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10865,13 +10353,13 @@ REVOKE SELECT ON TABLE music_works FROM flint;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM gem;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
+REVOKE SELECT ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10919,13 +10407,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM marcie;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM marcie;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM marcie;
+REVOKE SELECT ON TABLE music_works FROM marcie;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10937,17 +10425,7 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM nova;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE music_works FROM openproject_user;
-
---
--- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10959,7 +10437,7 @@ REVOKE SELECT ON TABLE music_works FROM quill;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10971,7 +10449,7 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scout;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM scribe;
+REVOKE SELECT ON TABLE music_works FROM scout;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10983,13 +10461,19 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scribe;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM ticker;
+REVOKE SELECT ON TABLE music_works FROM scribe;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE SELECT ON TABLE music_works FROM ticker;
+
+--
+-- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM ticker;
 
 --
 -- Name: nova_flush_notes; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11508,28 +10992,16 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE nova_sweep_extraction_queue FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE place_properties FROM nova;
 
 --
--- Name: place_properties; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: places; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE places FROM nova;
 
 --
--- Name: places; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE preferences FROM nova;
-
---
--- Name: preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11613,10 +11085,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE proactive_outreach FROM nova;
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM quill;
 
 --
@@ -11644,28 +11112,16 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE project_entities FROM nova;
 
 --
--- Name: project_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: project_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE project_tasks FROM nova;
 
 --
--- Name: project_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE projects FROM nova;
-
---
--- Name: projects; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11749,10 +11205,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE prompt_helper_config FROM nova;
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM quill;
 
 --
@@ -11780,18 +11232,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE publications FROM nova;
 
 --
--- Name: publications; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: ralph_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE ralph_sessions FROM nova;
-
---
--- Name: ralph_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11839,23 +11283,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM newhart;
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM nova;
-
---
--- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_citations FROM scout;
-
---
--- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_citations FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_citations FROM nova;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11909,23 +11337,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM newhart;
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM nova;
-
---
--- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_conclusions FROM scout;
-
---
--- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_conclusions FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_conclusions FROM nova;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11979,23 +11391,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM newhart;
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM nova;
-
---
--- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_findings FROM scout;
-
---
--- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_findings FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_findings FROM nova;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12049,23 +11445,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM newhart;
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM nova;
-
---
--- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_projects FROM scout;
-
---
--- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_projects FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_projects FROM nova;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12119,23 +11499,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM newhart;
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM nova;
-
---
--- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_provenance FROM scout;
-
---
--- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_provenance FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_provenance FROM nova;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12189,23 +11553,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM newhart;
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM nova;
-
---
--- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_taggings FROM scout;
-
---
--- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_taggings FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_taggings FROM nova;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12259,23 +11607,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM newhart;
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM nova;
-
---
--- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tags FROM scout;
-
---
--- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_tags FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tags FROM nova;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12329,23 +11661,7 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM newhart;
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM nova;
-
---
--- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
--- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE SELECT ON TABLE research_tasks FROM scout;
-
---
--- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tasks FROM scout;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tasks FROM nova;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12435,10 +11751,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE self_awareness_triggers FROM nova
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM quill;
 
 --
@@ -12466,18 +11778,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_history FROM nova;
 
 --
--- Name: shopping_history; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: shopping_preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_preferences FROM nova;
-
---
--- Name: shopping_preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: shopping_wishlist; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12486,18 +11790,10 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_preferences FROM nova;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_wishlist FROM nova;
 
 --
--- Name: shopping_wishlist; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: skills; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE skills FROM nova;
-
---
--- Name: skills; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12581,10 +11877,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE social_interactions FROM nova;
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM quill;
 
 --
@@ -12615,10 +11907,6 @@ REVOKE SELECT ON TABLE soul_protect_audit FROM graybeard;
 -- Name: soul_protect_audit; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: soul_protect_audit; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE soul_protect_audit FROM openproject_user;
 
 --
@@ -12626,10 +11914,6 @@ REVOKE SELECT ON TABLE soul_protect_audit FROM openproject_user;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE tags FROM nova;
-
---
--- Name: tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12740,18 +12024,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE tools FROM nova;
 
 --
--- Name: tools; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: unsolved_problems; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE unsolved_problems FROM nova;
-
---
--- Name: unsolved_problems; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12830,10 +12106,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM newhart;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE user_domains FROM nova;
-
---
--- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12941,10 +12213,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE user_insights FROM nova;
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM quill;
 
 --
@@ -12972,18 +12240,10 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE vehicles FROM nova;
 
 --
--- Name: vehicles; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: vocabulary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE vocabulary FROM nova;
-
---
--- Name: vocabulary; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13067,10 +12327,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE work_queue FROM nova;
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM quill;
 
 --
@@ -13096,10 +12352,6 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM ticker;
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE work_tags FROM nova;
-
---
--- Name: work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13183,10 +12435,6 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_runs FROM nova;
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM quill;
 
 --
@@ -13214,28 +12462,16 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM ticker;
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps FROM nova;
 
 --
--- Name: workflow_steps; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: workflows; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE workflows FROM nova;
 
 --
--- Name: workflows; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
---
 -- Name: works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE works FROM nova;
-
---
--- Name: works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: current_agent_id(); Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14333,6 +13569,12 @@ GRANT USAGE ON SEQUENCE artwork_id_seq TO hermes;
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE artwork_id_seq TO iris;
+
+--
+-- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
 GRANT USAGE ON SEQUENCE artwork_id_seq TO marcie;
 
 --
@@ -14340,12 +13582,6 @@ GRANT USAGE ON SEQUENCE artwork_id_seq TO marcie;
 --
 
 GRANT USAGE ON SEQUENCE artwork_id_seq TO newhart;
-
---
--- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-GRANT SELECT, USAGE ON SEQUENCE artwork_id_seq TO nova;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15299,10 +14535,6 @@ GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO newhart;
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO openproject_user;
 
 --
@@ -16215,6 +15447,12 @@ GRANT SELECT, USAGE ON SEQUENCE git_issue_queue_id_seq TO athena;
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE git_issue_queue_id_seq TO coder;
+
+--
+-- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
 GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO conductor;
 
 --
@@ -16264,12 +15502,6 @@ GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO marcie;
 --
 
 GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO newhart;
-
---
--- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO nova;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16731,6 +15963,12 @@ GRANT USAGE ON SEQUENCE library_authors_id_seq TO argus;
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE library_authors_id_seq TO athena;
+
+--
+-- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
 GRANT USAGE ON SEQUENCE library_authors_id_seq TO coder;
 
 --
@@ -16791,12 +16029,6 @@ GRANT USAGE ON SEQUENCE library_authors_id_seq TO newhart;
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO nova;
-
---
--- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT USAGE ON SEQUENCE library_authors_id_seq TO quill;
 
 --
@@ -16822,6 +16054,12 @@ GRANT USAGE ON SEQUENCE library_authors_id_seq TO ticker;
 --
 
 GRANT USAGE ON SEQUENCE library_tags_id_seq TO argus;
+
+--
+-- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE library_tags_id_seq TO athena;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16887,12 +16125,6 @@ GRANT USAGE ON SEQUENCE library_tags_id_seq TO newhart;
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO nova;
-
---
--- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT USAGE ON SEQUENCE library_tags_id_seq TO quill;
 
 --
@@ -16918,6 +16150,12 @@ GRANT USAGE ON SEQUENCE library_tags_id_seq TO ticker;
 --
 
 GRANT USAGE ON SEQUENCE library_works_id_seq TO argus;
+
+--
+-- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE library_works_id_seq TO athena;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16978,12 +16216,6 @@ GRANT USAGE ON SEQUENCE library_works_id_seq TO marcie;
 --
 
 GRANT USAGE ON SEQUENCE library_works_id_seq TO newhart;
-
---
--- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-GRANT USAGE ON SEQUENCE library_works_id_seq TO nova;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17607,6 +16839,12 @@ GRANT USAGE ON SEQUENCE music_analysis_id_seq TO hermes;
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE music_analysis_id_seq TO iris;
+
+--
+-- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
 GRANT USAGE ON SEQUENCE music_analysis_id_seq TO marcie;
 
 --
@@ -17614,12 +16852,6 @@ GRANT USAGE ON SEQUENCE music_analysis_id_seq TO marcie;
 --
 
 GRANT USAGE ON SEQUENCE music_analysis_id_seq TO newhart;
-
---
--- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO nova;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17703,6 +16935,12 @@ GRANT USAGE ON SEQUENCE music_library_id_seq TO hermes;
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE music_library_id_seq TO iris;
+
+--
+-- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
 GRANT USAGE ON SEQUENCE music_library_id_seq TO marcie;
 
 --
@@ -17710,12 +16948,6 @@ GRANT USAGE ON SEQUENCE music_library_id_seq TO marcie;
 --
 
 GRANT USAGE ON SEQUENCE music_library_id_seq TO newhart;
-
---
--- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
-GRANT USAGE ON SEQUENCE music_library_id_seq TO nova;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18597,13 +17829,13 @@ GRANT USAGE ON SEQUENCE research_citations_id_seq TO newhart;
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_citations_id_seq TO quill;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_citations_id_seq TO scout;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18693,13 +17925,13 @@ GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO newhart;
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO quill;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_conclusions_id_seq TO scout;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18789,13 +18021,13 @@ GRANT USAGE ON SEQUENCE research_findings_id_seq TO newhart;
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_findings_id_seq TO quill;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_findings_id_seq TO scout;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18885,13 +18117,13 @@ GRANT USAGE ON SEQUENCE research_projects_id_seq TO newhart;
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_projects_id_seq TO quill;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_projects_id_seq TO scout;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18981,13 +18213,13 @@ GRANT USAGE ON SEQUENCE research_provenance_id_seq TO newhart;
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_provenance_id_seq TO quill;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_provenance_id_seq TO scout;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19077,13 +18309,13 @@ GRANT USAGE ON SEQUENCE research_taggings_id_seq TO newhart;
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_taggings_id_seq TO quill;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_taggings_id_seq TO scout;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19173,13 +18405,13 @@ GRANT USAGE ON SEQUENCE research_tags_id_seq TO newhart;
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_tags_id_seq TO quill;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_tags_id_seq TO scout;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19269,13 +18501,13 @@ GRANT USAGE ON SEQUENCE research_tasks_id_seq TO newhart;
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO nova;
+GRANT USAGE ON SEQUENCE research_tasks_id_seq TO quill;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO quill;
+GRANT SELECT, UPDATE, USAGE ON SEQUENCE research_tasks_id_seq TO scout;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22311,10 +21543,6 @@ GRANT SELECT ON TABLE delegation_knowledge TO newhart;
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE delegation_knowledge TO openproject_user;
 
 --
@@ -22429,10 +21657,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO newhart;
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_agent_spawn_stats TO openproject_user;
 
 --
@@ -22542,10 +21766,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO newhart;
-
---
--- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22749,10 +21969,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO newhart;
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_entity_facts TO openproject_user;
 
 --
@@ -22862,10 +22078,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO newhart;
-
---
--- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23069,10 +22281,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO newhart;
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_gambling_summary TO openproject_user;
 
 --
@@ -23182,10 +22390,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO newhart;
-
---
--- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23305,10 +22509,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO newhart;
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_media_with_tags TO openproject_user;
 
 --
@@ -23418,10 +22618,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO newhart;
-
---
--- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23541,10 +22737,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO newhart;
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_pending_tasks TO openproject_user;
 
 --
@@ -23654,10 +22846,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO newhart;
-
---
--- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23777,10 +22965,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO newhart;
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_ralph_active TO openproject_user;
 
 --
@@ -23890,10 +23074,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO newhart;
-
---
--- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -24013,10 +23193,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO newhart;
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_task_tree TO openproject_user;
 
 --
@@ -24131,10 +23307,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO newhart;
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
---
--- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 GRANT SELECT ON TABLE v_users TO openproject_user;
 
 --
@@ -24244,10 +23416,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO marcie;
 --
 
 GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO newhart;
-
---
--- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
---
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -

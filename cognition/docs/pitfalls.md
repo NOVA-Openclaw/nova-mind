@@ -32,32 +32,29 @@ openclaw gateway status
 
 ---
 
-### ❌ Forgetting to Add Agents to allowAgents
+### ❌ Forgetting to Add Cross-Agent Subagents to `allowAgents`
 
-**Problem:** Defining an agent in `agents.list` isn't enough—it must also be in the primary agent's `subagents.allowAgents`.
+**Problem:** Defining a cross-agent subagent under `agents.entries` (or legacy pre-2026.11.3 `agents.list`) isn't enough — it must also appear in the spawning peer's `subagents.allowAgents` (synced automatically from `agents.allowed_subagents` in PostgreSQL by `agent-config-sync`). *(Note: same-agent `Focus[<domain>]` spawns omit `agentId` and run as the calling peer itself.)*
 
 ```json
-// Agent defined here...
 {
   "agents": {
-    "list": [
-      { "id": "scout", "model": "..." }
-    ]
-  }
-}
-
-// ...but NOT listed here → spawn fails
-{
-  "id": "main",
-  "subagents": {
-    "allowAgents": []  // ← scout missing!
+    "entries": {
+      "scout": { "model": "google/gemini-3.8-flash" },
+      "nova": {
+        "model": "google/gemini-4-carbon",
+        "subagents": {
+          "allowAgents": []  // ← scout missing for cross-agent agentId="scout" spawns!
+        }
+      }
+    }
   }
 }
 ```
 
-**Symptom:** `sessions_spawn` returns "forbidden" or "agentId not allowed".
+**Symptom:** `sessions_spawn(agentId="scout", ...)` returns "forbidden" or "agentId not allowed".
 
-**Fix:** Add the agent ID to `agents.list[main].subagents.allowAgents`.
+**Fix:** Update `agents.allowed_subagents` in PostgreSQL (which `agent-config-sync` syncs to `agents.entries.<peer>.subagents.allowAgents` in `~/.openclaw/agents.json`), or spawn a same-agent `Focus[Research]` thread omitting `agentId`.
 
 ---
 

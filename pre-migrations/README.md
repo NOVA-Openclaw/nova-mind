@@ -3,10 +3,14 @@
 These scripts must be run in numbered order as part of the SE Run #27 deployment.
 
 > **Not the same directory `agent-install.sh` uses.** The installer's automatic
-> pre-migration step reads only `database/pre-migrations/` (repo root, a sibling
-> directory to this one). This `pre-migrations/` directory holds a separate,
-> point-in-time set of manual portfolio-schema cleanup scripts from SE Run #27 and is
-> **not** executed automatically by the installer — run the commands below by hand.
+> pre-migration step reads **only** `database/pre-migrations/` (e.g. `004` through
+> `010-ensure-bootstrap-priority-rank.sql` and `011-drop-library-research-write-guards.sql`,
+> executed automatically as `DB_USER` before every `pgschema plan`). New pre-migrations
+> for schema upgrades (such as `DROP TRIGGER` / `DROP FUNCTION` removals required
+> because `pgschema` applies are additive-only) **must** be placed in
+> `database/pre-migrations/`, never here. This root-level `pre-migrations/` directory
+> holds only a historical, point-in-time set of manual portfolio-schema cleanup scripts
+> from SE Run #27 (`001..005`) and is **not** executed automatically by the installer.
 
 ## Execution Order
 

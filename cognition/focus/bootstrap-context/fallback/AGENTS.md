@@ -14,12 +14,12 @@ This is a minimal fallback version. Full agent roster unavailable.
 
 ## Recovery
 
-Contact Newhart to restore full agent roster:
+Contact Newhart via the `agent_chat` database (`psql -U <your_name> -d agent_chat -h localhost`) to restore full agent roster:
 
 ```sql
-SELECT send_agent_message('your_name', 
-    'Agent roster unavailable, using fallback', 
-    'system', ARRAY['newhart']);
+SELECT send_agent_message('your_name',
+    'Agent roster unavailable, using fallback',
+    ARRAY['newhart']);
 ```
 
 Check database:

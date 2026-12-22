@@ -64,6 +64,15 @@ The installer is **idempotent** — safe to run multiple times. Use `./agent-ins
 
 ## Recent Changes
 
+### 2026-12-22: Focus Foundation — Host-Peer Memory Routing, Channel-Bound `focus-*` Bootstrap, Peer-DB `recommended_model_for_domain()` & Library/Research Write-Guard Removal (#718, #876, #858, #810)
+
+Completes the four foundation items for channel-bound and spawned Focus sessions across `nova-mind-memory`, `db-bootstrap-context`, and `database/schema.sql`:
+
+- **`nova-mind-memory` host-peer `<parent>_memory` routing (`memory/plugins/nova-mind-memory/src/`, `#876`):** `resolveDbAgentId()` / `AgentDbRegistry.resolveTurnDbAgentId()` across all 5 surfaces (`tools.ts`, `intents.ts`, `index.ts`, `flush.ts`, `capability.ts`) redirects unmapped `:subagent:` spawn turns and `^focus-*` route agents to the host peer's `<parent>_memory` pool before registry entry indexing (preventing `3D000` unprovisioned-DB errors and `TC-430-086` physical DB collisions) while preserving `sessionAgentId` for `resolveReadScope` audience isolation (`TC-430-025`) and intent/flush lineage (`nova_flush_notes.agent_id`), deriving missing `ctx.agentId` from `ctx.sessionKey` (`F-1`), and hardening `resolveAgentDatabaseName()` with `Object.hasOwn()`.
+- **Channel-bound `^focus-<slug>` bootstrap (`cognition/focus/bootstrap-context/hook/handler.ts`, `#718`):** Dedicated `focus-<slug>` route agents (`focus-library`, `focus-research`, `focus-law`) on non-`:subagent:` channel sessions (`agent:focus-<slug>:discord:channel:<id>`) compose the host peer's `AGENT` rows (minus `HEARTBEAT` on all DB/fallback paths) with domains resolved via `Focus[...] label > agent_domains > canonicalized slug` (fail-closed `NOTICE` + `0` `DOMAIN`/`WORKFLOW` rows on unknown slugs) and native `db:` filenames.
+- **Peer-DB `recommended_model_for_domain()` wrapper & FDW grants (`database/schema.sql`, `cognition/migrations/070_*`, `071_*`, `#858`):** Adds standalone-safe `public.recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary')` (`LANGUAGE plpgsql STABLE`, `3x` `to_regclass` guards + `RETURN QUERY EXECUTE ... USING`) to `database/schema.sql`, plus out-of-band peer FDW foreign tables (`070`) and `shared_memory` `SELECT` grants including `bootstrap_reader` (`071`).
+- **Pre-migration `011-drop-library-research-write-guards.sql` (`database/pre-migrations/`, `database/schema.sql`, `#810`):** Idempotently drops legacy `protect_library_writes()`, `protect_research_writes()`, and all 14 `protect_library_*` / `protect_research_*` triggers before `pgschema plan` so host-peer Focus sessions can write to `library_*` and `research_*` tables as `nova`, while keeping `protect_bootstrap_context_writes_v2()`, `protect_peer_agent_model_changes()`, and `protect_turn_context_writes()` intact.
+
 ### 2026-12-20: Targeted `env_loader.py` Secret Resolution & Removal from DB-Only Python Scripts (#818)
 
 Eliminates import-time `nova-op` latency/crashes on DB-only memory scripts (`proactive-recall.py` exceeding `turn-context`'s 5s `SPAWN_TIMEOUT_MS`, and `memory-maintenance.py` failing when `nova-op` was absent from minimal launcher `PATH`s) and hardens `memory/lib/env_loader.py`:

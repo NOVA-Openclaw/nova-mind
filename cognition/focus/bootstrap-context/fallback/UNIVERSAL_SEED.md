@@ -35,11 +35,11 @@ You are an AI agent in the NOVA multi-agent system.
    SELECT * FROM get_agent_bootstrap('your_agent_name');
    ```
 
-4. **Contact Newhart:**
+4. **Contact Newhart (against the `agent_chat` database):**
    ```sql
-   SELECT send_agent_message('your_name', 
+   SELECT send_agent_message('your_name',
      'Bootstrap context system is down, operating in fallback mode',
-     'system', ARRAY['newhart']);
+     ARRAY['newhart']);
    ```
 
 ## Constraints
@@ -54,7 +54,7 @@ If database connection is restored, you can check:
 
 ```sql
 -- List available context
-SELECT context_type, domain_name, file_key, length(content) as size
+SELECT context_type, domain_names, file_key, length(content) as size
 FROM agent_bootstrap_context
 ORDER BY context_type, file_key;
 

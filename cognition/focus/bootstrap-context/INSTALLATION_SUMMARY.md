@@ -4,13 +4,13 @@ Quick reference for installing and verifying the database bootstrap context syst
 
 ## Prerequisites
 
-- PostgreSQL database `nova_memory` accessible on localhost
-- Current OS user has access to nova_memory database (peer auth)
+- Per-agent PostgreSQL database `<user>_memory` (e.g., `nova_memory`) accessible on localhost
+- `~/.openclaw/postgres.json` configured for the agent's database user
 - OpenClaw installed
 - `psql` command available
 - Write access to `~/.openclaw/`
 
-**Note:** The hook creates its own database connection using PostgreSQL peer authentication. No password is required, but the OS user must exist in PostgreSQL or 'nova' user must be accessible.
+**Note:** The hook resolves PostgreSQL connection parameters via `loadPgEnv(undefined, "bootstrap")` + `resolveAgentDatabase()` (`~/.openclaw/lib/pg-env.ts`), reading `~/.openclaw/postgres.json` and passing explicit connection options to `pg.Pool` without mutating `process.env`.
 
 ## Installation Steps
 
@@ -20,7 +20,7 @@ Quick reference for installing and verifying the database bootstrap context syst
 
 ```bash
 # Run the root unified installer instead:
-cd ~/workspace/nova-mind
+cd ~/.openclaw/workspace/nova-mind
 ./agent-install.sh
 ```
 
@@ -109,7 +109,7 @@ systemctl --user restart openclaw-gateway
 Or use the automated installer:
 
 ```bash
-cd ~/workspace/nova-mind/cognition/focus/bootstrap-context
+cd ~/.openclaw/workspace/nova-mind/cognition/focus/bootstrap-context
 ./install.sh
 ```
 
@@ -121,7 +121,7 @@ This runs all steps automatically with verification.
 
 ```sql
 -- List all context
-SELECT context_type, domain_name, file_key, length(content) as size, updated_at
+SELECT context_type, domain_names, file_key, length(content) as size, updated_at
 FROM agent_bootstrap_context
 ORDER BY context_type, file_key;
 
@@ -267,11 +267,11 @@ Return DB Context           Load Fallback Files
 - **Hook:** `~/.openclaw/hooks/db-bootstrap-context/`
 - **Fallback:** `~/.openclaw/bootstrap-fallback/`
 - **Logs:** `~/.openclaw/gateway.log`
-- **Source:** `~/workspace/nova-mind/cognition/focus/bootstrap-context/`
+- **Source:** `~/.openclaw/workspace/nova-mind/cognition/focus/bootstrap-context/`
 
 ## Documentation
 
-- [Main README](./README.md) - Overview and architecture, including the `Focus[<domain>, ...]`-labeled same-agent subagent bootstrap (`get_agent_focus_bootstrap()`, nova-mind#850)
+- [Main README](./README.md) - Overview and architecture, including `Focus[<domain>, ...]` subagent spawns (`nova-mind#850`) and dedicated channel-bound `focus-<slug>` route agents (`get_agent_focus_bootstrap()`, `nova-mind#718`)
 - [Management Guide](./docs/MANAGEMENT.md) - Daily usage and SQL reference
 - [Hook Reference](./hook/HOOK.md) - Hook implementation details, including focus-bootstrap tiering, `priority_rank` drop order, and model-aware budget sizing
 

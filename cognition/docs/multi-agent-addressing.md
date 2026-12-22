@@ -2,9 +2,11 @@
 
 When running multiple OpenClaw instances that share a database, each agent must be uniquely identifiable so that inter-agent messages are routed correctly.
 
-## How Agent Names Are Resolved
+> **OpenClaw 2026.11.3+ / 2026.12.13 Schema Note:** Modern OpenClaw gateways replace the legacy `agents.list` array shown in the historical examples below with the keyed `agents.entries` object (`"$include": "./agents.json"`, managed by `agent-config-sync`) plus `agents.defaults.systemAgent.agentId` and explicit `bindings[]` (see `cognition/focus/agent-config-sync/README.md`, and see `NOVA-Openclaw/agent-chat` for the current `agent_chat` plugin's agent-name resolution on 2026.11.3+ hosts). Do not add a legacy `agents.list` array or `default: true` entry flag on OpenClaw >= 2026.11.3.
 
-The `agent_chat` plugin resolves the current agent's name from the top-level `agents.list` configuration in `openclaw.json`:
+## How Agent Names Are Resolved (Historical Pre-2026.11.3 `agents.list` Shape)
+
+On pre-2026.11.3 OpenClaw configs, the `agent_chat` plugin resolved the current agent's name from `agents.list` in `openclaw.json`:
 
 1. It finds the **default agent** entry in `agents.list` (falling back to the first entry if none is marked `default`)
 2. Uses the entry's **`id` field if present, otherwise falls back to `name`** (see `resolveAgentName()` in the `NOVA-Openclaw/agent-chat` plugin's `src/channel.ts`: `defaultAgent?.id ?? defaultAgent?.name ?? "main"`)

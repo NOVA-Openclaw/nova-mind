@@ -5,7 +5,7 @@ Model capabilities and selection guidance for agent deployment.
 > **Authoritative Catalog & Standing Policy (`#1043989`):**
 > - The live, authoritative model catalogs are **`shared_memory.ai_models`** (`SELECT model_id, context_window FROM ai_models` — `nova-mind#854`) and **`/opt/agents/shared-config/models-providers.json`** (project model IDs only via `jq`; never dump raw provider blocks containing `apiKey` values).
 > - **Anthropic Removed Ecosystem-Wide (I)ruid directive, 2026-12-13, `#1043989`):** All direct `anthropic/*` and OpenRouter `openrouter/anthropic/*` slugs are removed across the fleet. Never assign or recommend `anthropic/*` or `openrouter/anthropic/*` models, and never set `thinking = 'adaptive'`.
-> - For approved domain defaults, query `SELECT * FROM recommended_model_for_domain('<domain>');` in `shared_memory` and construct fallback chains per `UNIVERSAL/FALLBACK_CHAIN_POLICY` and `UNIVERSAL/MODEL_PARAM_VALIDATION`.
+> - For approved domain defaults, query `SELECT * FROM recommended_model_for_domain('<domain>');` (optional second parameter `p_tier DEFAULT 'primary'`) directly in **your own `<peer>_memory` database** (`nova-mind#858`, federated from `shared_memory` via `cognition/migrations/070_recommended_model_for_domain.sql` + `071_shared_domain_recommendation_grants.sql` and returning `0` rows cleanly on standalone non-FDW installs) or in `shared_memory`, and construct fallback chains per `UNIVERSAL/FALLBACK_CHAIN_POLICY` and `UNIVERSAL/MODEL_PARAM_VALIDATION`.
 
 ## Active Ecosystem Model Families (Illustrative Snapshot)
 

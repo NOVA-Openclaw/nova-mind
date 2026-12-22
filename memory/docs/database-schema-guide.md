@@ -547,12 +547,9 @@ END;
 $$ LANGUAGE plpgsql;
 ```
 
-**Workflow example:**
-1. NOVA tries: `UPDATE agents SET nickname = 'Quill' WHERE name = 'quill'`
-2. PostgreSQL: "permission denied for table agents"  
-3. NOVA queries table comment, sees "Modifications via NHR only"
-4. NOVA messages Newhart with the update request
-5. Newhart (with appropriate permissions) makes the change
+**Current enforcement scope (`nova-mind#595`, `#801`, `#810`):**
+- **Hard trigger-enforced guards:** `protect_bootstrap_context_writes_v2()` (peer `AGENT` `SOUL` rows), `protect_peer_agent_model_changes()` (peer model columns), `protect_turn_context_writes()` (`agent_turn_context`), and `prevent_locked_project_update()` (`projects.locked = TRUE`).
+- **Advisory convention (no write-blocking trigger):** `library_*` and `research_*` tables (legacy `protect_library_writes()` / `protect_research_writes()` triggers removed in `nova-mind#810` so host-peer `Focus[Library]` / `Focus[Research]` and `focus-library` / `focus-research` sessions can write directly) and a peer's own / subagents' rows in `agents` (`#801`; Newhart remains consulting architect for new agent designs).
 
 ## Common Query Patterns
 

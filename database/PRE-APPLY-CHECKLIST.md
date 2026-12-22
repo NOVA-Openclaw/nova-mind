@@ -3,7 +3,7 @@
 Created from SE #866 canary rollout (2026-09-21, newhart gateway).
 These are **pre-existing data state issues**, not schema bugs. Each gateway may hit a different subset depending on its data history. **Check before blind-applying.**
 
-Status reviewed 2026-12-20 against SE #1509 (`nova-mind#430` / `#860`), SE #1657 (`nova-mind#838`), SE #1661 (`nova-mind#864` / `#862`), SE #1664 (`nova-mind#866`), and SE #1668 (`nova-mind#869`) (items 1–2 and 8–10 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover).
+Status reviewed 2026-12-22 against SE #1509 (`nova-mind#430` / `#860`), SE #1657 (`nova-mind#838`), SE #1661 (`nova-mind#864` / `#862`), SE #1664 (`nova-mind#866`), SE #1668 (`nova-mind#869`), and SE #1673 (`nova-mind#718` / `#810` / `#858` / `#876`) (items 1–2 and 8–10 resolved in installer; 3–5 remain for older databases; items 6–7 cover Focus-v3 standalone staging DBs and `nova-mind-memory` IVFFlat cutover; pre-migration `011` automatically removes legacy `protect_library_*` / `protect_research_*` triggers per `#810`).
 
 ---
 
@@ -147,7 +147,7 @@ REINDEX INDEX CONCURRENTLY idx_memory_embeddings_vector;
 
 ## Apply Sequence
 
-1. Run `agent-install.sh` (runs as `DB_USER`: pre-migrations `001..010` → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` (`#597`/`#864`/`#866`) → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`, enforcing `0600` on `openclaw.json` and deleting temporary `.backup-*` files on `openclaw config validate` pass, `#869`)
+1. Run `agent-install.sh` (runs as `DB_USER`: `database/pre-migrations/` `004..011` [including `010-ensure-bootstrap-priority-rank.sql` `#860` and `011-drop-library-research-write-guards.sql` `#810`] → `renames.json` → peer-shadowed detection & ignore injection → `pgschema plan` → `plan_reorder.py` (`#597`/`#864`/`#866`) → `strip_destructive.py` → `plan_check_superuser.py` → `pgschema apply` [installing standalone-safe `recommended_model_for_domain()`, `#858`] → `filter_shadowed_grants.py` / `grant_reconcile_gate.py` → `_install_nova_mind_memory_plugin` autocommit migrations `090..098`, enforcing `0600` on `openclaw.json` and deleting temporary `.backup-*` files on `openclaw config validate` pass, `#869`). On FDW-wired peers, also ensure `cognition/migrations/071_shared_domain_recommendation_grants.sql` has been applied on `shared_memory` and `070_recommended_model_for_domain.sql` on each peer DB (`#858`).
 2. Work through items 3–5 above as needed (check each, don't blind-apply)
 3. Run `pgschema plan` → `pgschema apply` with `--auto-approve`
 4. If any group fails, fix the data issue, regenerate the plan (fingerprint changes), re-apply

@@ -245,7 +245,7 @@ $$ LANGUAGE plpgsql;
 6. Newhart (with write access) makes the change
 ```
 
-This enforces domain ownership without manual discipline—the database itself guides agents to the correct workflow.
+This enforces security and identity boundaries where triggers or SQL privileges apply, while table comments guide agents to the consulting domain owner for advisory boundaries. *(Current trigger scope as of `nova-mind#595`, `#801`, `#810`: hard triggers protect peer `AGENT` `SOUL` records [`protect_bootstrap_context_writes_v2()`], peer model columns [`protect_peer_agent_model_changes()`], `agent_turn_context` writes [`protect_turn_context_writes()`], and locked repo-backed projects [`prevent_locked_project_update()`]; legacy subagent-only `protect_library_*` / `protect_research_*` triggers were removed in `#810` so host-peer Focus sessions can write to `library_*` / `research_*`, and `agents` table edits by a peer for its own/subagent rows follow advisory convention rather than trigger lockdown.)*
 
 ### Projects Table
 

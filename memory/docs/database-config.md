@@ -24,16 +24,19 @@ All fields are optional. Missing fields fall through to environment variables or
 
 Since nova-mind#330/#320, `postgres.json` can carry additional named, nested
 objects alongside the flat top-level keys — one per additional database a
-component needs to reach. Inside nova-mind the primary consumer is
-**`bootstrap`** (#488: lets the db-bootstrap-context hook query a different
-database than an agent's primary DB, so a split agent like `newhart` — whose
-primary DB is `newhart_memory` — can still load `agent_bootstrap_context` rows
-from `nova_memory`; see `cognition/focus/bootstrap-context/hook/HOOK.md` for
-the hook-side detail, including unknown-key handling that `loadPgEnv()` itself
-does not provide). The **`agent_chat`** section is still used by the optional
-agent_chat bus plugin, but that plugin now lives in the
-`NOVA-Openclaw/agent-chat` repo and is only installed when a bus is detected
-(see "Optional agent_chat Bus Peer Integration" below):
+component needs to reach. Inside nova-mind, `db-bootstrap-context` supports an
+optional **`bootstrap`** section (#488; see `cognition/focus/bootstrap-context/hook/HOOK.md`
+for unknown-key handling). **Note (`nova-mind#775`, `#850`):** cross-peer
+`bootstrap.database` overrides (such as pointing `newhart` at `nova_memory`)
+are **deprecated** — every peer now loads bootstrap context from its **own**
+`<peer>_memory` database (where `UNIVERSAL`/`GLOBAL`/`DOMAIN` rows federate
+live from `shared_memory` via `postgres_fdw`), and a foreign `bootstrap.database`
+triggers a `DEPRECATED` startup warning. Only use `bootstrap` when overriding
+connection parameters for the peer's own `<peer>_memory` database (or in test
+fixtures). The **`agent_chat`** section is used by the optional `agent_chat`
+bus plugin, which lives in the `NOVA-Openclaw/agent-chat` repo and is only
+installed when a bus is detected (see "Optional agent_chat Bus Peer Integration"
+below):
 
 ```json
 {
@@ -42,8 +45,8 @@ agent_chat bus plugin, but that plugin now lives in the
   "database": "nova_memory",
   "user": "nova",
   "password": "secret",
-  "bootstrap": {
-    "database": "nova_memory",
+  "agent_chat": {
+    "database": "agent_chat",
     "user": "nova",
     "password": "secret"
   }

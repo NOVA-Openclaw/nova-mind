@@ -149,12 +149,25 @@ export function createMemorySearchTool(params: {
       try {
         const searchParams = readSearchParams(rawParams);
         const ctx = params.ctx ?? {};
-        const agentId =
+        // #876: TWO ids, two jobs.  The SESSION agent id (ctx.agentId or
+        // the session-key parent) stays the audience-match key for
+        // resolveReadScope (TC-430-025: the host mints audience.agentId in
+        // session terms — "focus-library", "coder" — and the audience
+        // must match what the session claims to be, not which database
+        // backs it).  The DB-OWNING id routes the registry: unmapped
+        // subagent turns and focus-* agents share the host peer's
+        // database (nova-mind#876), resolved through the registry's own
+        // config so the rule can never drift between caller surfaces.
+        const sessionAgentId =
           (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
           resolveAgentIdFromSessionKey(
             typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined
           ) ??
           "main";
+        const dbAgentId = params.registry.resolveTurnDbAgentId({
+          agentId: ctx.agentId,
+          sessionKey: ctx.sessionKey,
+        });
         // Audience scoping for the sessions corpus: the host grants plugin
         // tools a memoryAudience on the ctx (owner-private or
         // conversation); resolve it with the same C4 rules the provider
@@ -169,10 +182,10 @@ export function createMemorySearchTool(params: {
           sandboxed: false,
           ...(audience ? { audience: audience as never } : {}),
         };
-        const scopeResolution = resolveReadScope(authority, agentId);
+        const scopeResolution = resolveReadScope(authority, sessionAgentId);
         const outcome = await searchMemory({
           registry: params.registry,
-          agentId,
+          agentId: dbAgentId,
           ...searchParams,
           ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
           config: params.config,
@@ -290,12 +303,18 @@ export function createMemoryGetTool(params?: {
           });
         }
         const ctx = params.ctx ?? {};
-        const agentId =
+        // #876: session agentId for the audience match (TC-430-025),
+        // dbAgentId for the pool — same split as createMemorySearchTool.
+        const sessionAgentId =
           (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
           resolveAgentIdFromSessionKey(
             typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined
           ) ??
           "main";
+        const dbAgentId = params.registry.resolveTurnDbAgentId({
+          agentId: ctx.agentId,
+          sessionKey: ctx.sessionKey,
+        });
         const audience = ctx.memoryAudience as
           | { kind: "owner-private" | "conversation"; agentId: string; sessionKey?: string }
           | undefined;
@@ -305,10 +324,10 @@ export function createMemoryGetTool(params?: {
           sandboxed: false,
           ...(audience ? { audience: audience as never } : {}),
         };
-        const scopeResolution = resolveReadScope(authority, agentId);
+        const scopeResolution = resolveReadScope(authority, sessionAgentId);
         const result = await getMemoryRecord({
           registry: params.registry,
-          agentId,
+          agentId: dbAgentId,
           ...getParams,
           ...(scopeResolution.scope ? { scope: scopeResolution.scope } : {}),
         });

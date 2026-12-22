@@ -6,7 +6,7 @@ Point-in-time test-design docs, fix summaries, and pytest suites for `cognition/
 
 - `test-issue-64.ts` / `verify-issue-64-fix.sh` — verification script and TypeScript test for the #64 fallback-directory fix.
 
-> **Relocated suites (`nova-mind#612`):** `test_pg_notify_listener_issue_{399,506,508,624}.py` and `conftest.py` were removed from `nova-mind` and relocated alongside `pg-notify-listener.py` to `nova-workspace` (see `ARCHITECTURE.md#postmortem-2026-08-17-schema-sync-listener-breach-nova-mind612`). Active repository-level Python pytest suites live under repo-root `tests/` (including the 6 `tests/test_plan_reorder*.py` suites [`189 passed, 1 skipped`] + `tests/install/test_plan_reorder_exit_codes.bats` [`19/19`], `tests/test_issue_838_plan_gate.py`, `tests/test_strip_destructive.py`, `tests/test_focus_bootstrap.py`, `tests/test_completion_log_reconcile.py`, and `database/tests/test_check_schema_manifest.py`).
+> **Relocated suites (`nova-mind#612`):** `test_pg_notify_listener_issue_{399,506,508,624}.py` and `conftest.py` were removed from `nova-mind` and relocated alongside `pg-notify-listener.py` to `nova-workspace` (see `ARCHITECTURE.md#postmortem-2026-08-17-schema-sync-listener-breach-nova-mind612`). Active repository-level Python pytest suites live under repo-root `tests/` (including the 6 `tests/test_plan_reorder*.py` suites [`189 passed, 1 skipped`] + `tests/install/test_plan_reorder_exit_codes.bats` [`19/19`], `tests/test_issue_838_plan_gate.py`, `tests/test_strip_destructive.py`, `tests/test_focus_bootstrap.py`, `tests/test_issue_718_foundation_db.py`, `tests/test_completion_log_reconcile.py`, and `database/tests/test_check_schema_manifest.py`).
 
 ## Historical/point-in-time artifacts (not maintained, kept for audit trail)
 

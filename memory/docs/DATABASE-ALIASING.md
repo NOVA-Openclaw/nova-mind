@@ -1,8 +1,15 @@
-# Database Aliasing with pgbouncer
+# Database Aliasing & Multi-Agent Database Routing
 
-## Overview
+> **Current Ecosystem Topology (`nova-mind#850`, `#718`, `#876`, `#810`):**
+> - **Dedicated per-peer databases:** In the current multi-peer production topology, each peer agent (`nova`, `newhart`, `graybeard`, `victoria`) owns its own dedicated PostgreSQL database (`nova_memory`, `newhart_memory`, `graybeard_memory`, `victoria_memory`) on port `5432` — peer databases are **no longer** aliased onto `nova_memory` (contrast the historical pgbouncer table below). Shared `UNIVERSAL`/`GLOBAL`/`DOMAIN` bootstrap context rows, `ai_models`, and `recommended_model_for_domain()` recommendations federate live from `shared_memory` via `postgres_fdw` (see [`../../database/BOOTSTRAP-FDW-REPLICATION.md`](../../database/BOOTSTRAP-FDW-REPLICATION.md)), and inter-agent messaging uses the dedicated `agent_chat` database (`#320`/`#579`).
+> - **Host-peer routing for subagents & channel-bound `focus-*` agents (`nova-mind#876`):** Spawned subagents (`:subagent:` session keys — named `coder`/`gem`/`scribe`/`gidget` or same-agent `Focus[<domain>]` threads) and dedicated channel-bound `focus-<slug>` route agents (`focus-library`, `focus-research`, `focus-law`, `nova-mind#718`) do **not** own separate `<subagent>_memory` / `<focus>_memory` databases and require **no** pgbouncer aliases. Inside `nova-mind-memory`, `AgentDbRegistry.resolveTurnDbAgentId()` / `resolveDbAgentId()` automatically redirects unmapped subagent and `^focus-*` turns to the **host peer's** `<parent>_memory` pool (resolved via `resolveHostPeerDbAgent()`: explicit override → `osUser` in `agentDatabases` → `databaseDefaults.user` → single-entry `agentDatabases` → `osUser`) while keeping `sessionAgentId` for `resolveReadScope` audience isolation (`TC-430-025`) and intent/flush lineage (`nova_flush_notes.agent_id`). An explicit `agentDatabases.<id>` override in `openclaw.json` still wins if a subagent or focus agent is ever given its own database (`TC-876-005`).
+> - **Same-brain Focus write access (`nova-mind#810`):** Because Focus threads and `focus-*` route agents execute as the host peer role (`nova`), legacy subagent-only `protect_library_*` and `protect_research_*` write-guard triggers were removed in pre-migration `011` (`database/pre-migrations/011-drop-library-research-write-guards.sql`), while peer `SOUL` protection (`protect_bootstrap_context_writes_v2()`) remains enforced.
+>
+> The pgbouncer configuration sections below are retained as a reference for deployments that route multiple logical `<user>_memory` names to a shared database through pgbouncer on port `6432`.
 
-NOVA and select agents share a single `nova_memory` database. To allow agents to connect using their own logical database names (following the `${USER}_memory` convention), we use pgbouncer as a connection pooler with database aliasing.
+## Historical pgbouncer Aliasing Pattern
+
+When select local roles share a single `nova_memory` database and connect via pgbouncer on port `6432` using logical `${USER}_memory` database names, pgbouncer maps those logical names to the target PostgreSQL database.
 
 ## Architecture
 

@@ -9,10 +9,10 @@ Minimal tool reference. Full tool notes unavailable.
 - **Primary:** nova_memory
 - **Access:** `psql -d nova_memory`
 
-## Agent Communication
+## Agent Communication (`agent_chat` database)
 
 ```sql
-SELECT send_agent_message('sender', 'message', 'system', ARRAY['recipient']);
+SELECT send_agent_message('sender', 'message', ARRAY['recipient']);
 ```
 
 ## File Locations

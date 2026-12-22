@@ -35,11 +35,11 @@ You are loading emergency fallback context because:
    FROM agent_bootstrap_context ORDER BY context_type, file_key;
    ```
 
-3. **Contact Newhart:**
+3. **Contact Newhart (against the `agent_chat` database):**
    ```sql
    SELECT send_agent_message('your_name',
        'Bootstrap system unavailable, using fallback',
-       'system', ARRAY['newhart']);
+       ARRAY['newhart']);
    ```
 
 ## Emergency Mode

@@ -1066,7 +1066,17 @@ def test_tc866_030_zero_table_full_schema_apply(_applied_empty_schema):
     assert int(psql_at(
         "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid "
         "WHERE n.nspname='public';"
-    )) >= 95
+    )) >= 94
+    # Derivation (nova-mind#858/#810, SE #1673): schema.sql's managed
+    # function count is 94 = 95 prior baseline - 2 removed #810 guard
+    # functions (protect_library_writes, protect_research_writes) + 1
+    # added #858 wrapper (recommended_model_for_domain). The floor tracks
+    # the MANAGED count so it stays truthful on pgvector-less clusters
+    # (template1 without vector contributes 0 unmanaged functions); on
+    # THIS cluster template1 carries pgvector and the measured count is
+    # ~162 (68 unmanaged + 94 managed), comfortably above either floor.
+    # All exact counts (BASE TABLE == 110, pg_sequences == 92, views ==
+    # 20, pgschema_tmp% == 0) are untouched by the #858/#810 delta.
     # All 20 views, including the two the design names explicitly.
     assert psql_at(
         "SELECT count(*) FROM information_schema.views WHERE table_schema='public';"

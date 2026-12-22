@@ -100,6 +100,11 @@
 > - `database/schema.sql` DDL, base table inventory, and column counts are unchanged (`database/check_schema_manifest.py` 7/7 pass).
 > - Removed import-time `load_openclaw_env()` from DB-only Python scripts (`proactive-recall.py`, `dedup_helper.py`, `confidence_helper.py`, `memory/templates/memory-maintenance.py`) so database/Ollama-only workflows make zero `nova-op` calls, and hardened `memory/lib/env_loader.py` with targeted `keys=[...]` resolution (`extract_memories.py` passes `keys=["OPENROUTER_API_KEY"]`), per-process caching, `$HOME/.local/bin/nova-op` fallback, `timeout_s=15`, and stderr-warning degradation on transient `nova-op` failures.
 
+> **SE Run #1673 Step 9 documentation audit (2026-12-22) — `nova-mind#718`, `#810`, `#858` & `#876` Focus Foundation updates:**
+> - Base table inventory and column counts are unchanged (110 base tables in `database/schema.sql`; `database/check_schema_manifest.py` 7/7 pass).
+> - **Peer-DB `recommended_model_for_domain(text, text)` wrapper (`#858` Part 1):** Added standalone-safe `public.recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary')` (`LANGUAGE plpgsql STABLE`) to `database/schema.sql` with `3x` `to_regclass` guards (`shared_domain_categories`, `shared_domain_category_members`, `shared_category_model_recommendations`) and parameterized `RETURN QUERY EXECUTE ... USING p_domain, p_tier`, paired with out-of-band FDW migrations `cognition/migrations/070_recommended_model_for_domain.sql` (peer DBs) and `071_shared_domain_recommendation_grants.sql` (`shared_memory` `SELECT` grants including `bootstrap_reader`).
+> - **Library & Research write-guard trigger removal (`#810`):** Removed `protect_library_writes()`, `protect_research_writes()`, and all 14 `protect_library_*` (6) / `protect_research_*` (8) triggers from `database/schema.sql` and added `database/pre-migrations/011-drop-library-research-write-guards.sql` (`to_regclass`-guarded, idempotent) so same-brain host-peer Focus sessions (`Focus[Library]`, `Focus[Research]`, `focus-library`, `focus-research`, `#718`/`#876`) writing as `nova` no longer hit `42501` trigger denials. Security triggers `protect_bootstrap_context_writes_v2()` (peer `SOUL` protection), `protect_peer_agent_model_changes()`, and `protect_turn_context_writes()` remain 100% enforced.
+
 ## Tables
 
 | Table | Description | Columns |
@@ -153,12 +158,12 @@
 | journal_entries | Personal prose journal entries for agent self-reflection. Short, introspective, written multiple times daily. Embedded into memory_embeddings with source_type=journal. Triggers: heartbeat, d100, post_workflow, daily_report, conversation, incident, manual. | 6 |
 | lessons | Lessons and insights learned. Update when learning something worth remembering. | 13 |
 | lessons_archive | Archived lessons and insights. Historical record of previously stored learnings. | 13 |
-| library_authors | Library domain: normalized author records. Managed by Athena (librarian agent). | 4 |
-| library_tags | Library domain: subject/genre/topic tags for works. Managed by Athena. | 3 |
+| library_authors | Library domain: normalized author records (advisory Library domain ownership — served by `Focus[Library]` / `focus-library` as host peer; legacy `protect_library_*` trigger removed in `#810`). | 4 |
+| library_tags | Library domain: subject/genre/topic tags for works (advisory Library domain ownership; legacy `protect_library_*` trigger removed in `#810`). | 3 |
 | library_work_authors | Links works to their authors. author_order preserves original ordering. | 3 |
 | library_work_relationships | Tracks relationships between works (citations, sequels, responses, etc). | 3 |
 | library_work_tags | Links works to subject/topic tags. | 2 |
-| library_works | Library domain: all written works (papers, books, poems, etc). Managed by Athena (librarian agent). ALL core fields are NOT NULL — Athena must generate summary and insights during ingestion. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details. | 25 |
+| library_works | Library domain: all written works (papers, books, poems, etc.; advisory Library domain ownership — served by `Focus[Library]` / `focus-library` as host peer; legacy `protect_library_*` trigger removed in `#810`). ALL core fields are NOT NULL — ingestion must generate summary and insights. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details. | 25 |
 | media_consumed | Books, movies, podcasts consumed by entities. Log completions here. | 19 |
 | media_queue | Queue for media ingestion. Librarian agent processes these. | 15 |
 | media_tags | Tags/topics for media items. Helps with recommendations and search. | 6 |
@@ -185,14 +190,14 @@
 | prompt_helper_config | Per-message-type gating for turn-context subsystems (entity_resolver, semantic_recall, domain_identifier, turn_reminders). Rows with agent_name IS NULL are defaults; agent-specific rows override them. turn_reminders always fires regardless of config. | 9 |
 | publications | - | 8 |
 | ralph_sessions | Tracks Ralph-style iterative agent sessions. Each iteration runs with fresh context, state persists in DB. | 15 |
-| research_citations | Source citations linking findings to original sources. Write access: Research domain (scout) only. | 13 |
-| research_conclusions | Synthesized conclusions aggregating multiple findings. Write access: Research domain (scout) only. | 14 |
-| research_findings | Discrete facts, insights, and conclusions from research. Supports copy-on-write versioning. Write access: Research domain (scout) only. | 14 |
-| research_projects | Top-level research project containers. Write access: Research domain (scout) only. | 9 |
-| research_provenance | W3C PROV-O inspired lineage tracking for research data. Write access: Research domain (scout) only. | 10 |
-| research_taggings | Junction table linking tags to research entities. Write access: Research domain (scout) only. | 6 |
-| research_tags | Hierarchical, polymorphic tag taxonomy for research entities. Write access: Research domain (scout) only. | 7 |
-| research_tasks | Individual research investigation tasks within projects. Write access: Research domain (scout) only. | 14 |
+| research_citations | Source citations linking findings to original sources. Research domain (advisory convention — served by `Focus[Research]` / `focus-research` as host peer; legacy `protect_research_*` write-guard trigger removed in `#810`). | 13 |
+| research_conclusions | Synthesized conclusions aggregating multiple findings. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 14 |
+| research_findings | Discrete facts, insights, and conclusions from research. Supports copy-on-write versioning. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 14 |
+| research_projects | Top-level research project containers. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 9 |
+| research_provenance | W3C PROV-O inspired lineage tracking for research data. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 10 |
+| research_taggings | Junction table linking tags to research entities. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 6 |
+| research_tags | Hierarchical, polymorphic tag taxonomy for research entities. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 7 |
+| research_tasks | Individual research investigation tasks within projects. Research domain (advisory convention; legacy `protect_research_*` trigger removed in `#810`). | 14 |
 | self_awareness_triggers | Trigger patterns for the self-awareness plugin. Each row defines keyphrases that, when semantically matched in outbound messages, fire an action. Managed by NOVA. | 14 |
 | shopping_history | - | 13 |
 | shopping_preferences | - | 8 |
@@ -227,13 +232,15 @@ Schema changes declared in `database/schema.sql` are applied by `agent-install.s
 ## Functions
 
 This file's original scope (per its auto-generated header) is table listings only — it has never
-catalogued functions. The one entry below was added manually during the #557 documentation pass
-because it directly replaces a previously-undocumented ad-hoc write pattern; it is not a claim
-that this is now a complete function reference. For the full function catalog, query
-`pg_proc`/`\df` against the live database or read `database/schema.sql` directly.
+catalogued all functions. The entries below were added manually during the `#557` and `#858`
+documentation passes for high-traffic cross-agent entrypoints; they do not claim to be a complete
+function reference. For the full function catalog (94 managed functions in `database/schema.sql`
+as of `#810`/`#858`), query `pg_proc`/`\df` against the live database or read `database/schema.sql`
+directly.
 
 | Function | Security | Purpose |
 |----------|----------|---------|
+| `recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary') RETURNS TABLE(category text, scope text, model_id text, thinking text, fallback_models text[], evidence_source text, evidence_ref text, approved_at timestamptz)` | `SECURITY INVOKER`, `LANGUAGE plpgsql STABLE`, SQL-injection-immune `RETURN QUERY EXECUTE ... USING p_domain, p_tier`. | Per-domain model, thinking, and fallback-chain recommendation lookup callable directly in every peer's own `<peer>_memory` database (`nova-mind#858` Part 1, published in `GLOBAL/FOCUS_SPAWNING.md` and `GENERATED/DOMAIN_INDEX.md`). Checks `to_regclass` for all three `shared_domain_*` `postgres_fdw` foreign tables (`shared_domain_categories`, `shared_domain_category_members`, `shared_category_model_recommendations`, created out-of-band by `cognition/migrations/070_recommended_model_for_domain.sql` with `shared_memory` `SELECT` grants in `071_shared_domain_recommendation_grants.sql`), returning `0` rows cleanly on standalone non-FDW installs (`TC-866-030` safe) and matching `shared_memory.recommended_model_for_domain` parity when FDW-wired (domain-specific override rows beat category defaults via `ORDER BY (r.domain_topic IS NULL), r.approved_at DESC LIMIT 1`). |
 | `append_run_note(p_run_id integer, p_note text) RETURNS void` | `SECURITY DEFINER`, `search_path=public` pinned. `EXECUTE` granted to all agent roles. | Server-side UTC-timestamped append to `workflow_runs.notes` (nova-mind#557, promotes lesson 757 to enforcement). **This is the write path for run notes** — agents should call `SELECT append_run_note(run_id, 'note text');` rather than `UPDATE workflow_runs SET notes = COALESCE(notes,'')||...` directly. Stamp format: `YYYY-MM-DD HH24:MI UTC — `. Raises on `NULL` note or missing `run_id`; empty-string notes are accepted. **nova-mind#624:** this function was silently removed from `schema.sql`/the live DB by a mechanical schema-dump commit (6b8599e) with no revert trail, then restored and protected in `database/.schema-manifest.toml` (alongside `roll_d100()` and `motivation_d100.weight`), which `nova-workspace/scripts/pg-notify-listener.py`'s `sync_schema_to_github()` (relocated from `cognition/scripts/` in `nova-mind#612`) checks against every fresh dump before committing — a dump that would remove a manifest function by name is refused and reverted rather than silently landing. The listener does **not** check `SECURITY DEFINER`/`search_path` at sync time; those properties are asserted by the CI backstop `database/check_schema_manifest.py` against the already-committed `schema.sql`. Under `nova-mind#838`, `plan_check_superuser.py` permits trusted-language (`plpgsql`) `SECURITY DEFINER` functions owned by `DB_USER` (or created fresh), so manifest-protected `SECURITY DEFINER` functions no longer trip a false-positive superuser halt on agent installs. |
 
 ## Schema Sync Safeguards (nova-mind#624)

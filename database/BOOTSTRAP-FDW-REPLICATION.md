@@ -19,7 +19,7 @@ All peer databases, including `nova_memory`, live in the same PostgreSQL instanc
 1. **`postgres_fdw` extension** installed.
 2. **Foreign server** `shared_memory_server`, pointing to `shared_memory` on `localhost:5432`.
 3. **Foreign table** `shared_bootstrap_context`, mapping to `shared_memory.agent_bootstrap_context` (imported via `IMPORT FOREIGN SCHEMA`, then renamed to the production name).
-4. **Read-only access** for the mapped connection — `nova_memory`'s own schema grants `SELECT` on its local bootstrap objects to a `bootstrap_reader` role for this purpose; no other privileges are granted, and no credentials are documented here — see your peer's `.pgpass` for connection details.
+4. **Read-only access** for the mapped connection — `shared_memory` grants `SELECT` on its federated base tables (`agent_bootstrap_context`, `ai_models`, and, as of migration `071` / `nova-mind#858`, `domain_categories`, `domain_category_members`, and `category_model_recommendations`) to the `bootstrap_reader` FDW user-mapping role and peer roles (`nova`, `newhart`, `graybeard`, `victoria`, `nova-staging`); no write privileges are granted, and no credentials are documented here — see your peer's `.pgpass` for connection details.
 5. **User mapping** connecting each peer database's own user to the read-only connection on `shared_memory_server`.
 
 Each peer database's original local table is `agent_bootstrap_context_local`. A **view** named `agent_bootstrap_context` sits on top of both the local table and the foreign table, so application code and queries continue to reference `agent_bootstrap_context` unchanged:
@@ -28,6 +28,16 @@ Each peer database's original local table is `agent_bootstrap_context_local`. A 
 - `AGENT` and `SYSTEM` rows, plus any local `DOMAIN` row whose `file_key` is **not** already present in the shared `DOMAIN` set → read from `agent_bootstrap_context_local`, tagged `side = 'local'` (the exclusion avoids a peer's stale pre-federation local `DOMAIN` copy duplicating or shadowing the now-canonical shared row of the same `file_key`)
 
 Both branches also expose `priority_rank` (added by migrations 069 on the shared base and 068 on each peer's local base) so the bootstrap hook can load every record — across both sides — in a single global rank order and drop whole records from the highest-rank end when over budget. See `HOOK.md`'s "Priority-rank order and model-aware budget" section for the hook's ordering, tie-breaking (rank, then shared-before-local, then id), and budget mechanics; this file stays scoped to how the rows get from `shared_memory` into each peer's assembled view.
+
+### Companion Federated Tables Over `shared_memory_server` (`ai_models` & `nova-mind#858` Domain Model Recommendations)
+
+In addition to `shared_bootstrap_context`, each FDW-wired peer database uses the same `shared_memory_server` foreign server for read-only model metadata and domain recommendations:
+
+- **`ai_models` / `shared_ai_models` (`nova-mind#854`):** Exposes `shared_memory.ai_models` locally so `db-bootstrap-context` sizes model-aware bootstrap budgets from each peer's own `<peer>_memory` database without connecting directly to `shared_memory`.
+- **`shared_domain_categories`, `shared_domain_category_members`, `shared_category_model_recommendations` (`nova-mind#858` Part 1, `cognition/migrations/070_recommended_model_for_domain.sql` & `071_shared_domain_recommendation_grants.sql`):**
+  - **Shared side (`071`, run on `shared_memory`):** Route-guarded idempotent `SELECT` grants on `public.domain_categories`, `public.domain_category_members`, and `public.category_model_recommendations` to `nova`, `newhart`, `graybeard`, `victoria`, `nova-staging`, and `bootstrap_reader`.
+  - **Peer side (`070`, run on each FDW-wired `<peer>_memory`):** Route-guarded `CREATE FOREIGN TABLE IF NOT EXISTS` declarations for the three `shared_domain_*` foreign tables over `shared_memory_server`, plus the `public.recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary')` wrapper function.
+  - **Why foreign tables stay out of `database/schema.sql`:** `database/schema.sql` declares **only** the `LANGUAGE plpgsql STABLE` wrapper function (never `CREATE FOREIGN TABLE`), guarded by `3x` `to_regclass('public.shared_domain_*') IS NOT NULL` checks and executing via `RETURN QUERY EXECUTE ... USING p_domain, p_tier`. Consequently, standalone/zero-table installs without `postgres_fdw` or `shared_memory_server` compile cleanly and degrade to `0` rows (no `42P01` error), while FDW-wired peers return live per-domain / category recommendations directly from `<peer>_memory` without `42883` errors.
 
 ### `INSTEAD OF` Triggers
 
@@ -86,7 +96,7 @@ Because `database/schema.sql` declares canonical objects locally (e.g. `agent_bo
   5. **Consumer predicate ≠ ownership** — migrate workflows by domain routing (what `get_agent_bootstrap()` selects), not by `created_by` provenance; the two sets overlap but are not identical.
 
   A sixth, process-level lesson from the same split: when a directive supersedes an already-approved plan, the scope change must be explicitly propagated to everyone holding the old plan before execution — stale approvals otherwise cause conflicting enforcement.
-- **`bootstrap_reader` role:** Read-only. Grants `SELECT` on `nova_memory`'s own local bootstrap objects for this purpose — no other tables, no write privileges. Credential values are not documented here; retrieve them through the standard peer credential path.
+- **`bootstrap_reader` role:** Read-only FDW user-mapping role. Holds `SELECT` on `shared_memory`'s federated base tables (`agent_bootstrap_context`, `ai_models`, `domain_categories`, `domain_category_members`, `category_model_recommendations` — see migration `071`) with zero write privileges. Credential values are not documented here; retrieve them through the standard peer credential path.
 
 ## Relationship to Per-Peer Sync Mechanisms
 

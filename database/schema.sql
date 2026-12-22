@@ -4461,6 +4461,66 @@ $$;
 COMMENT ON FUNCTION get_agent_focus_bootstrap(text, text[]) IS 'Focus (same-agent subagent) bootstrap: UNIVERSAL + GLOBAL + agent AGENT rows minus HEARTBEAT + labeled focus domains'' DOMAIN/WORKFLOW rows (or the agent''s own domains when no domains are supplied) + FOCUS_SCOPE clause in focus mode. Sibling of get_agent_bootstrap, which stays untouched. See nova-mind#850.';
 
 --
+-- Name: recommended_model_for_domain(text, text); Type: FUNCTION; Schema: -; Owner: -
+--
+-- Peer-DB wrapper for shared_memory.recommended_model_for_domain
+-- (nova-mind#858 Part 1): every peer (and standalone install) must be able
+-- to run the per-domain model recommendation query that
+-- GLOBAL/FOCUS_SPAWNING.md and GENERATED/DOMAIN_INDEX.md publish — without
+-- connecting to shared_memory and without 42883 function-not-found errors.
+--
+-- WHY plpgsql + to_regclass guards instead of the shared original's plain
+-- LANGUAGE sql body: the three shared_* relations are out-of-band FDW
+-- FOREIGN tables on peers (like shared_ai_models / shared_bootstrap_
+-- context — never CREATE TABLE declarations in this file). A LANGUAGE sql
+-- body would hard-reference them at CREATE FUNCTION time and fail with
+-- 42P01 on every standalone/zero-table database (TC-866-030's gate); the
+-- guards defer resolution to call time and degrade to ZERO rows when any
+-- of the three tables is absent (TC-858-004/007).
+-- WHY EXECUTE ... USING: the domain and tier inputs are caller-supplied
+-- text; they ride bound parameters (never string concatenation), so the
+-- dynamic SQL is SQL-injection immune by construction (TC-ADV-003).
+
+CREATE OR REPLACE FUNCTION recommended_model_for_domain(p_domain text, p_tier text DEFAULT 'primary'::text)
+ RETURNS TABLE(category text, scope text, model_id text, thinking text, fallback_models text[], evidence_source text, evidence_ref text, approved_at timestamp with time zone)
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+BEGIN
+    -- Standalone/zero-table safety (TC-858-004/007): the peer FDW stack is
+    -- deployed out-of-band (migration 070 creates the foreign tables); any
+    -- absent table degrades the call to zero rows, never an exception.
+    IF to_regclass('public.shared_domain_categories') IS NULL
+       OR to_regclass('public.shared_domain_category_members') IS NULL
+       OR to_regclass('public.shared_category_model_recommendations') IS NULL
+    THEN
+        RETURN;
+    END IF;
+    RETURN QUERY EXECUTE $query$
+        SELECT c.name::text AS category,
+               CASE WHEN r.domain_topic IS NULL THEN 'category'::text ELSE 'domain'::text END AS scope,
+               r.model_id::text AS model_id,
+               r.thinking::text AS thinking,
+               r.fallback_models::text[] AS fallback_models,
+               r.evidence_source::text AS evidence_source,
+               r.evidence_ref::text AS evidence_ref,
+               r.approved_at::timestamp with time zone AS approved_at
+        FROM shared_domain_category_members m
+        JOIN shared_domain_categories c ON c.id = m.category_id
+        JOIN shared_category_model_recommendations r ON r.category_id = m.category_id
+        WHERE lower(m.domain_topic) = lower($1)
+          AND r.tier = $2
+          AND (r.domain_topic IS NULL OR r.domain_topic = m.domain_topic)
+        ORDER BY (r.domain_topic IS NULL), r.approved_at DESC
+        LIMIT 1
+    $query$
+    USING p_domain, p_tier;
+END;
+$function$;
+
+COMMENT ON FUNCTION recommended_model_for_domain(text, text) IS 'Per-domain model recommendation lookup, federated from shared_memory via the shared_domain_* FDW tables (nova-mind#858). Contract parity with shared_memory.recommended_model_for_domain: domain-specific override rows beat category defaults (ORDER BY domain_topic IS NULL), approved_at DESC breaks ties, LIMIT 1. Degrades to zero rows when the FDW tables are absent (standalone installs); inputs are bound via EXECUTE USING (injection-immune).';
+
+--
 -- Name: bootstrap_set_rank(integer, integer); Type: FUNCTION; Schema: -; Owner: -
 --
 -- Minimal-shift rank move/insert (RANK-07): a free target shifts nothing;
@@ -6009,23 +6069,6 @@ END;
 $$;
 
 --
--- Name: protect_library_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_library_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('athena', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Library tables are managed by the Library domain (athena). Contact the Library domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
-END;
-$$;
-
---
 -- Name: protect_peer_agent_model_changes(); Type: FUNCTION; Schema: -; Owner: -
 --
 
@@ -6047,23 +6090,6 @@ BEGIN
     END IF;
   END IF;
   RETURN NEW;
-END;
-$$;
-
---
--- Name: protect_research_writes(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION protect_research_writes()
-RETURNS trigger
-LANGUAGE plpgsql
-VOLATILE
-AS $$
-BEGIN
-    IF current_user NOT IN ('scout', 'postgres') AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-        RAISE EXCEPTION 'Research tables are managed by the Research domain (scout). Contact the Research domain for changes.';
-    END IF;
-    RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
@@ -7220,60 +7246,6 @@ CREATE OR REPLACE TRIGGER protect_bootstrap_context
     EXECUTE FUNCTION protect_bootstrap_context_writes_v2();
 
 --
--- Name: protect_library_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_authors; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_authors
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_authors
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_relationships; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_relationships
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_relationships
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_work_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_work_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON library_work_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
--- Name: protect_library_works; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_library_works
-    BEFORE INSERT OR UPDATE OR DELETE ON library_works
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_library_writes();
-
---
 -- Name: protect_peer_models; Type: TRIGGER; Schema: -; Owner: -
 --
 
@@ -7281,78 +7253,6 @@ CREATE OR REPLACE TRIGGER protect_peer_models
     BEFORE UPDATE ON agents
     FOR EACH ROW
     EXECUTE FUNCTION protect_peer_agent_model_changes();
-
---
--- Name: protect_research_citations; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_citations
-    BEFORE INSERT OR UPDATE OR DELETE ON research_citations
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_conclusions; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_conclusions
-    BEFORE INSERT OR UPDATE OR DELETE ON research_conclusions
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_findings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_findings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_findings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_projects; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_projects
-    BEFORE INSERT OR UPDATE OR DELETE ON research_projects
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_provenance; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_provenance
-    BEFORE INSERT OR UPDATE OR DELETE ON research_provenance
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_taggings; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_taggings
-    BEFORE INSERT OR UPDATE OR DELETE ON research_taggings
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tags; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tags
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tags
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
-
---
--- Name: protect_research_tasks; Type: TRIGGER; Schema: -; Owner: -
---
-
-CREATE OR REPLACE TRIGGER protect_research_tasks
-    BEFORE INSERT OR UPDATE OR DELETE ON research_tasks
-    FOR EACH ROW
-    EXECUTE FUNCTION protect_research_writes();
 
 --
 -- Name: protect_turn_context; Type: TRIGGER; Schema: -; Owner: -

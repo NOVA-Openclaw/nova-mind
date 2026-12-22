@@ -127,23 +127,29 @@ JOIN agent_domains ad ON a.id = ad.agent_id
 WHERE ad.domain_topic = 'Software Engineering';
 ```
 
-## Focus Subagents (nova-mind#850, v3 final)
+## Focus Subagents & Channel-Bound Focus Agents (nova-mind#850 v3, nova-mind#718)
 
-A **focus** is a same-agent subagent spawn whose domain assignment rides the
-spawn label `Focus[<domain>]` (comma-separated for several; first occurrence
-only, case-insensitive, canonicalized against the live domain list). Every
-subagent session — labeled or not, same-agent or named — is served by the
-sibling function `get_agent_focus_bootstrap(agent, domains)` (migration
-`cognition/migrations/067_focus_bootstrap.sql`):
+> *Old walls fall at dawn—*
+> *from one well, a narrowed gaze*
+> *meets each chosen craft*
+>
+> — **Focus[Creative Writing]**
 
-- UNIVERSAL + GLOBAL (identical to the primary selection)
-- the agent's AGENT rows **minus HEARTBEAT** — no path ever gives a
-  subagent HEARTBEAT
-- the labeled domains' DOMAIN/WORKFLOW rows only — never the agent's own
-  orchestrator domains — or, without a label (or a failed label read), the
-  agent's own domain selection, with no scope clause
-- the `FOCUS_SCOPE` clause in focus mode
-- unknown labeled domains degrade to empty (with a NOTICE), never an error
+A **focus** runs in two complementary session shapes, both served by the sibling SQL function `get_agent_focus_bootstrap(agent, domains)` (migration `cognition/migrations/067_focus_bootstrap.sql`):
+
+1. **Spawned Focus subagent (`nova-mind#850`, `:subagent:` session key):** A same-agent (or named) subagent spawn whose domain assignment rides the spawn label `Focus[<domain>]` (comma-separated for several; first occurrence only, case-insensitive, canonicalized against the live domain list). Every subagent session — labeled or not — runs `get_agent_focus_bootstrap(agentName, <domains|NULL>)` using that session agent's own `AGENT` rows, and every returned file is named `AGENTS.md` so OpenClaw's subagent session filter preserves all `db:` records (`nova-mind#852`).
+2. **Channel-bound Focus route agent (`nova-mind#718`, `^focus-<slug>` agent ID):** A dedicated route-bound agent (`focus-library`, `focus-research`, `focus-law`, etc., matched case-insensitively by `matchFocusAgentId()`; bare `'focus'`, empty/whitespace `'focus-'`, and non-prefixed `'my-focus-library'` do **not** match) bound directly to a channel via OpenClaw `RouteBindingSchema` (`agent:focus-<slug>:discord:channel:<id>`, **not** a `:subagent:` spawn — or spawned directly as `focus-<slug>`):
+   - **Host-peer `AGENT` rows:** Because a dedicated `focus-*` agent owns no `AGENT` bootstrap rows of its own, `get_agent_focus_bootstrap` receives the **host peer** (`resolveHostPeer()`, defaulting to the gateway OS user `osUser`; overridable in tests via `setHostPeerOverride()`) so the focus agent runs the host peer's `SOUL`/`IDENTITY` paired with domain-scoped records.
+   - **Strict non-`NULL` domain precedence:** `Focus[...]` spawn label > `agent_domains` table assignment (`fetchFocusAgentDomains()`, e.g. `focus-law` → `Delaware Law`, `Law`, `Texas Law`; degrades non-fatally on query failure) > canonicalized slug (e.g. `focus-library` → `Library`). Domains are canonicalized against `liveDomains`, deduplicated in order, and **never** `NULL` (preventing host-peer orchestrator domain leakage).
+   - **Fail-closed unknown slugs:** If an unmatched slug resolves to no known domain, `get_agent_focus_bootstrap` emits a PostgreSQL `NOTICE` and returns `0` `DOMAIN`/`WORKFLOW` rows without leaking host-peer domains.
+   - **Native filenames on channel sessions:** Non-`:subagent:` channel-bound `focus-*` sessions preserve native `db:<source>/<filename>` filenames (`name === undefined`); the `AGENTS.md` rename applies strictly when `isSubagentSessionKey` is true.
+
+Across **both** Focus shapes (`isFocusTurn = isSubagent || isFocusAgent`):
+- `UNIVERSAL` + `GLOBAL` (identical to the primary selection)
+- `AGENT` rows **minus `HEARTBEAT`** — no DB or static-file fallback path (`loadFallbackFiles(agentName, isFocusTurn)`) ever delivers `HEARTBEAT` to a subagent or `focus-*` agent
+- the resolved focus domains' `DOMAIN`/`WORKFLOW` rows only (or, for an unlabeled non-`focus-*` subagent, the agent's own domain selection with `NULL` domains and no scope clause)
+- the `FOCUS_SCOPE` clause whenever focus domains are present
+- discovery records (`FOCUS_SPAWNING` + `db:GENERATED/DOMAIN_INDEX.md`) delivered to main/peer sessions, channel-bound `focus-*` sessions, and any subagent with resolved focus domains (omitted only for unlabeled non-focus subagents)
 
 **Topology:** `agent_bootstrap_context` in each peer DB is a VIEW —
 UNIVERSAL/GLOBAL/DOMAIN federate from `shared_memory.agent_bootstrap_context`

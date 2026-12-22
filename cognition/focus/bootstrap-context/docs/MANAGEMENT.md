@@ -19,8 +19,9 @@ ORDER BY context_type, file_key;
 -- Get agent's context
 SELECT * FROM get_agent_bootstrap('agent_name');
 
--- Get a same-agent "focus" subagent's scoped context (nova-mind#850)
-SELECT * FROM get_agent_focus_bootstrap('agent_name', ARRAY['domain_a', 'domain_b']);
+-- Get scoped Focus context (nova-mind#850 subagent spawns & nova-mind#718 channel-bound focus-* route agents;
+-- for focus-* agents pass the host peer as p_agent_name, e.g. 'nova', and the resolved non-NULL domain array)
+SELECT * FROM get_agent_focus_bootstrap('nova', ARRAY['Library']);
 ```
 
 > The `domain_name` (singular `text`) column shown in older examples in this file no longer exists on `agent_bootstrap_context` — the table (and its federated view, per the 2026-12-05 topology correction) uses `domain_names` (`text[]`).
@@ -261,10 +262,10 @@ sudo systemctl start postgresql
 sudo systemctl status postgresql
 ```
 
-**Function not found (42883)** - Management functions not installed:
-The management functions are now defined in `database/schema.sql` and applied by `pgschema`. Re-run the root installer:
+**Function not found (42883)** - Bootstrap functions not installed:
+`get_agent_bootstrap()`, `get_agent_focus_bootstrap()`, and `recommended_model_for_domain()` are defined in `database/schema.sql` and applied by `pgschema`. Re-run the root installer:
 ```bash
-cd ~/workspace/nova-mind
+cd ~/.openclaw/workspace/nova-mind
 ./agent-install.sh
 ```
 
@@ -272,7 +273,7 @@ cd ~/workspace/nova-mind
 
 **Table not found** - Schema not applied (pgschema manages this):
 ```bash
-cd ~/workspace/nova-mind
+cd ~/.openclaw/workspace/nova-mind
 ./agent-install.sh
 ```
 
@@ -283,11 +284,9 @@ sudo -u postgres createuser $(whoami)
 ```
 
 **Connection details:**
-- Host: localhost
-- Database: nova_memory  
-- User: $USER → os.userInfo().username → 'nova' (fallback chain)
-- Auth: PostgreSQL peer authentication (no password)
-- Pool: max 5 connections, 5s timeout, 30s idle timeout
+- Resolved via `loadPgEnv(undefined, "bootstrap")` + `resolveAgentDatabase()` (`~/.openclaw/lib/pg-env.ts`) from `~/.openclaw/postgres.json`
+- Default host/DB/user: `localhost:5432`, `<normalized_os_user>_memory`, current OS user
+- Pool: max 5 connections, 5s connection timeout, 30s idle timeout
 
 If database connection fails, the hook automatically falls back to static files in `~/.openclaw/bootstrap-fallback/`
 

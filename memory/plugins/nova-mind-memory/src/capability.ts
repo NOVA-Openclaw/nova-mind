@@ -65,18 +65,32 @@ export function buildProviderRuntime(params: {
   const { registry, config, deps, loggerDebug } = params;
   return {
     async open({ agentId, context }) {
+      // #876: the raw authority is read ONCE into a local (the TC-430-027
+      // static tripwire: exactly one literal occurrence of that member
+      // expression in this file) — the session key it carries for session
+      // authorities feeds the turn routing below.
+      const authority = context.authority as MemoryCallerAuthority | undefined;
+      // #876: TWO ids, two jobs.  The SESSION agentId (open()'s agentId)
+      // stays the audience-match key for resolveReadScope (TC-430-025: the
+      // host mints audience.agentId in session terms — "focus-library",
+      // "coder" — and the audience must match the session's own identity,
+      // never which database backs it).  The DB-OWNING id routes every
+      // registry/pool call: unmapped subagent turns and focus-* agents
+      // share the host peer's database (nova-mind#876).
+      const dbAgentId = registry.resolveTurnDbAgentId({
+        agentId,
+        sessionKey: authority?.kind === "session" ? authority.sessionKey : undefined,
+      });
       // Lazily probe the agent's database; a bad status is surfaced by the
       // handle's methods and health(), never by throwing from open() (the
       // host must be able to open a handle just to read health).
-      await registry.openForAgent(agentId);
+      await registry.openForAgent(dbAgentId);
       context.assertCurrent?.();
 
       // The ONE read site for the raw authority (TC-430-027 static
-      // tripwire: exactly one literal occurrence in this file).
-      const resolution: ReadScopeResolution = resolveReadScope(
-        context.authority as MemoryCallerAuthority | undefined,
-        agentId
-      );
+      // tripwire: exactly one literal occurrence of the member expression
+      // naming it, in this file).
+      const resolution: ReadScopeResolution = resolveReadScope(authority, agentId);
 
       /** Revalidate caller currency; never trust a value across an await. */
       const assertCurrent = () => {
@@ -120,7 +134,7 @@ export function buildProviderRuntime(params: {
               const rawRequest = (request ?? {}) as Record<string, unknown>;
               const conversationQuery =
                 typeof rawRequest.query === "string" ? rawRequest.query : "";
-              const rows = await registry.withAgent(agentId, async (pool) => {
+              const rows = await registry.withAgent(dbAgentId, async (pool) => {
                 const result = await pool.query(
                   "SELECT ct.id::text, cs.session_key, ct.content " +
                     "FROM channel_transcripts ct " +
@@ -134,7 +148,7 @@ export function buildProviderRuntime(params: {
               // corpus exactly (same SQL, same fail-closed filter), so the
               // provider handle and the tool surface cannot diverge.
               const factRows = conversationQuery
-                ? await registry.withAgent(agentId, async (pool) => {
+                ? await registry.withAgent(dbAgentId, async (pool) => {
                     const admitTrusted =
                       params.config.conversation?.admitTrustedFacts === true;
                     const result = await pool.query(
@@ -171,7 +185,7 @@ export function buildProviderRuntime(params: {
             const raw = (request ?? {}) as Record<string, unknown>;
             const outcome = await searchMemory({
               registry,
-              agentId,
+              agentId: dbAgentId,
               query: typeof raw.query === "string" ? raw.query : "",
               ...(typeof raw.maxResults === "number" ? { maxResults: raw.maxResults } : {}),
               ...(typeof raw.minScore === "number" ? { minScore: raw.minScore } : {}),
@@ -209,7 +223,7 @@ export function buildProviderRuntime(params: {
             const raw = (request ?? {}) as Record<string, unknown>;
             const result = await getMemoryRecord({
               registry,
-              agentId,
+              agentId: dbAgentId,
               path: typeof raw.path === "string" ? raw.path : "",
               ...(typeof raw.from === "number" ? { from: raw.from } : {}),
               ...(typeof raw.lines === "number" ? { lines: raw.lines } : {}),

@@ -116,6 +116,14 @@ export type FlushPersistResult =
 export async function persistFlushNote(params: {
   registry: AgentDbRegistry;
   agentId: string;
+  /**
+   * #876: the DB-OWNING agent id (host peer for subagent/focus turns).
+   * Optional — omitted, the pool routes on agentId (the pre-#876
+   * behavior, preserved for direct callers). The INSERT's agent_id
+   * column ALWAYS records params.agentId (the session identity — the
+   * flush lineage: WHO compacted), never the routing id.
+   */
+  dbAgentId?: string;
   sessionKey: string;
   flushId: string;
   notes: string;
@@ -140,8 +148,10 @@ export async function persistFlushNote(params: {
   }
 
   try {
+    // #876: pool routing on the DB owner; row lineage on the session agent.
+    const poolAgentId = params.dbAgentId ?? params.agentId;
     const inserted = await params.registry.withAgent(
-      params.agentId,
+      poolAgentId,
       async (pool: AgentPoolLike) => {
         // Dedupe on flushId (TC-430-061): the UNIQUE constraint is the
         // guarantee; the ON CONFLICT makes the retry a verified no-op.
@@ -206,6 +216,7 @@ export function buildFlushToolsPlan(): {
 
 import type { AnyAgentTool } from "./plugin-types.js";
 import { jsonToolResult } from "./tool-result.js";
+import { resolveAgentIdFromSessionKey } from "./agent-db.js";
 
 /**
  * The flush-save tool: the ONLY write surface of the tools-arm flush.
@@ -243,12 +254,20 @@ export function createMemoryFlushSaveTool(params: {
   deps?: { persistFn?: typeof persistFlushNote };
 }): AnyAgentTool {
   const ctx = params.ctx ?? {};
-  const agentId =
+  // #876: the SESSION agent id (ctx.agentId or the session-key parent —
+  // via resolveAgentIdFromSessionKey now, replacing the raw
+  // split(":")[1] that mis-parsed agentless and malformed keys) is the
+  // flush LINEAGE recorded in nova_flush_notes.agent_id; the DB-OWNING
+  // id routes the pool, so a subagent or focus-* flush lands in the host
+  // peer's database instead of 3D000-failing on <subagent>_memory.
+  const sessionAgentId =
     (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
-    (typeof ctx.sessionKey === "string"
-      ? // Same convention as the intent tool: derive from the session key.
-        String(ctx.sessionKey).split(":")[1] || "main"
-      : "main");
+    resolveAgentIdFromSessionKey(typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined) ??
+    "main";
+  const dbAgentId = params.registry.resolveTurnDbAgentId({
+    agentId: ctx.agentId,
+    sessionKey: ctx.sessionKey,
+  });
   const sessionKey = typeof ctx.sessionKey === "string" ? ctx.sessionKey : "";
   return {
     name: FLUSH_SAVE_TOOL_NAME,
@@ -287,7 +306,8 @@ export function createMemoryFlushSaveTool(params: {
       const persistFn = params.deps?.persistFn ?? persistFlushNote;
       const result = await persistFn({
         registry: params.registry,
-        agentId,
+        agentId: sessionAgentId,
+        dbAgentId,
         sessionKey,
         flushId,
         notes,

@@ -171,7 +171,7 @@ WHERE name = 'nova-memory';
 ```
 
 ### Research and Learning
-Research/library ingestion is owned by the Library domain (Athena) via the `library_works` table and `media_queue` — there is no `ingest-media.sh` or `search-memories.sh` CLI in this repo. See `memory/docs/library-schema.md`.
+Research/library ingestion belongs to the Library domain (served by `Focus[Library]` / `focus-library` as the host peer role; legacy subagent-only `protect_library_*` write-guard triggers were removed in `nova-mind#810`) via the `library_works` table and `media_queue` — there is no `ingest-media.sh` or `search-memories.sh` CLI in this repo. See `memory/docs/library-schema.md`.
 
 ## Troubleshooting
 

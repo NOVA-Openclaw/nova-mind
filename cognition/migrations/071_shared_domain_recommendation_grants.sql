@@ -40,7 +40,11 @@ DECLARE
     v_role text;
 BEGIN
     FOREACH v_role IN ARRAY ARRAY[
-        'nova', 'newhart', 'graybeard', 'victoria', 'nova-staging'
+        'nova', 'newhart', 'graybeard', 'victoria', 'nova-staging',
+        -- bootstrap_reader: the production FDW user-mapping role
+        -- (database/BOOTSTRAP-FDW-REPLICATION.md:22,89) — the same
+        -- mapping the shared_bootstrap_context stack reads through.
+        'bootstrap_reader'
     ]
     LOOP
         IF to_regrole(v_role) IS NOT NULL THEN

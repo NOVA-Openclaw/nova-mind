@@ -485,7 +485,15 @@ export default function register(api: PluginApi): void {
       // fixed — the first configured agentDatabases key, then the OS user
       // (the <user>_memory convention), else main.
       const persistenceAgentId =
-        resolveDbAgentId({ agentId: ctx.agentId, config }) ??
+        resolveDbAgentId({
+          agentId: ctx.agentId,
+          // F-1 (Step 6 QA): forward the session key — the command ctx
+          // carries it at runtime (the host types it loosely), and the
+          // resolver needs it both to DERIVE the agent when ctx.agentId
+          // is absent and to detect subagent/focus turns.
+          sessionKey: (ctx as { sessionKey?: unknown }).sessionKey,
+          config,
+        }) ??
         Object.keys(config.agentDatabases)[0] ??
         userInfo().username ??
         "main";

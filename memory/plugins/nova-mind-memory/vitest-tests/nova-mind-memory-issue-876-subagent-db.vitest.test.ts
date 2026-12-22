@@ -334,12 +334,17 @@ describe("nova-mind#876: resolveDbAgentId — subagent & focus-* host-peer routi
     ).toBe("graybeard");
     expect(resolveHostPeerDbAgent(configB)).toBe("graybeard");
 
-    // (c) Multi-entry map { newhart, nova }: the OS user's OWN entry
-    // matches ("nova"), never an arbitrary first key ("newhart").
+    // (c) Multi-entry map: the OS user's OWN entry matches, never an
+    // arbitrary first key. F-4(b) (Step 6 QA): the map is built
+    // DYNAMICALLY around os.userInfo().username so the suite stays
+    // correct on every peer host (nova-staging's gateway maps
+    // nova-staging, graybeard's maps graybeard) — hardcoding { newhart,
+    // nova } assumed the suite runs as nova and failed on staging.
+    const osUser = nodeOs.userInfo().username;
     const configC = normalizePluginConfig({
       agentDatabases: {
         newhart: { database: "newhart_memory" },
-        nova: { database: "nova_memory" },
+        [osUser]: { database: `${osUser.replace(/-/g, "_")}_memory` },
       },
     });
     expect(
@@ -348,7 +353,7 @@ describe("nova-mind#876: resolveDbAgentId — subagent & focus-* host-peer routi
         sessionKey: CODER_SUBAGENT_KEY,
         config: configC,
       })
-    ).toBe("nova");
+    ).toBe(osUser);
     // Explicit injection always wins (the multi-peer portability seam).
     expect(
       resolveDbAgentId({
@@ -1015,4 +1020,77 @@ describe.skipIf(!LIVE_AVAILABLE)("nova-mind#876 live: TC-876-010 real scratch-DB
     },
     180_000
   );
+});
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// C6 / F-1 (Step 6 QA): the session-key parent must be derived INSIDE
+// resolveDbAgentId — the callers' pre-#876
+// `ctx.agentId ?? resolveAgentIdFromSessionKey(...)` chains were
+// consolidated into the ONE registry seam, so an omitted ctx.agentId
+// must recover the agent from the session key instead of collapsing to
+// "main" (3D000), and a named-subagent key must still honor its
+// explicit agentDatabases override. Plus the /dreaming command's
+// sessionKey forwarding (src/index.ts persistence resolution).
+// ═══════════════════════════════════════════════════════════════════════════
+
+describe("nova-mind#876 C6/F-1: session-key agent recovery for omitted ctx.agentId", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("F-1(a): { sessionKey: agent:nova:discord:channel:123 } with NO ctx.agentId resolves to nova (never main)", () => {
+    const config = normalizePluginConfig(HOST_CONFIG);
+    // Derivation: the pre-F-1 resolver returned undefined for an absent
+    // agentId (callers fell to "main" -> main_memory 3D000). The
+    // session-key parent is "nova", which HOLDS the explicit entry.
+    expect(
+      resolveDbAgentId({ sessionKey: "agent:nova:discord:channel:123", config })
+    ).toBe("nova");
+    // And via the registry seam (what every caller uses).
+    const { registry } = makeRegistry(HOST_CONFIG, {});
+    expect(
+      registry.resolveTurnDbAgentId({ sessionKey: "agent:nova:discord:channel:123" })
+    ).toBe("nova");
+  });
+
+  it("F-1(b): { sessionKey: agent:focus-library:discord:channel:1494 } with NO ctx.agentId redirects to the host peer", () => {
+    const config = normalizePluginConfig(HOST_CONFIG);
+    // Derivation: the focus-* redirect keys on the DERIVED agent id —
+    // pre-F-1 an absent ctx.agentId made the focus detection impossible
+    // and the turn collapsed to "main".
+    expect(
+      resolveDbAgentId({
+        sessionKey: "agent:focus-library:discord:channel:1494",
+        config,
+      })
+    ).toBe("nova");
+  });
+
+  it("F-1(c): a named-subagent session key with NO ctx.agentId still honors the explicit agentDatabases override", () => {
+    // With an explicit coder entry, the DERIVED "coder" wins (override,
+    // TC-876-005 semantics) — never redirected to the host peer.
+    const configWithOverride = normalizePluginConfig({
+      agentDatabases: {
+        nova: { database: "nova_memory" },
+        coder: { database: "coder_memory" },
+      },
+    });
+    expect(resolveDbAgentId({ sessionKey: CODER_SUBAGENT_KEY, config: configWithOverride })).toBe(
+      "coder"
+    );
+    // Without the override, the same derived id takes the host-peer
+    // redirect (the shared-database turn).
+    const configWithoutOverride = normalizePluginConfig(HOST_CONFIG);
+    expect(
+      resolveDbAgentId({ sessionKey: CODER_SUBAGENT_KEY, config: configWithoutOverride })
+    ).toBe("nova");
+    // Control: no agentId AND no parseable session key stays undefined
+    // (the caller's legacy "main" chain owns that turn).
+    expect(resolveDbAgentId({ sessionKey: "subagent:uuid-2", config: configWithoutOverride })).toBe(
+      "nova"
+    );
+    expect(resolveDbAgentId({ config: configWithoutOverride })).toBeUndefined();
+  });
+
 });

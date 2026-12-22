@@ -184,16 +184,22 @@ export function resolveHostPeerDbAgent(
  *   - dedicated focus-* agents (channel-bound or spawned, nova-mind#718).
  *
  * Decision order:
- *   1. An EXPLICIT agentDatabases entry for the ctx agentId always wins
- *      (Object.hasOwn) — a provisioned subagent/focus agent with its own
- *      mapping keeps it (TC-876-005), and the host peer itself is a no-op.
+ *   0. F-1 (Step 6 QA): when params.agentId is absent/blank, the agent id
+ *      is DERIVED from the session key (resolveAgentIdFromSessionKey) —
+ *      the callers' pre-#876 fallback chains were consolidated into this
+ *      ONE seam, so an omitted ctx.agentId must not collapse to "main".
+ *   1. An EXPLICIT agentDatabases entry for the (given or derived) agent
+ *      id always wins (Object.hasOwn) — a provisioned subagent/focus
+ *      agent with its own mapping keeps it (TC-876-005), and the host
+ *      peer itself is a no-op.
  *   2. Otherwise, when the turn is subagent-shaped OR focus-*: redirect
  *      to the host peer (TC-876-001/002/009) — resolved BEFORE any registry
  *      call, so subagents and focus agents reuse the host peer's single
  *      entry/pool and can never trigger the TC-430-086 physical-identity
  *      collision gate against their own host.
- *   3. All other turns keep the legacy agentId (undefined when absent —
- *      callers keep their ?? "main" chain).
+ *   3. All other turns keep the legacy (given or derived) agent id
+ *      (undefined only when BOTH agentId and a parseable session-key
+ *      agent segment are absent — callers keep their ?? "main" chain).
  *
  * Fail-open rule: when no host peer can be identified, the redirect is
  * SKIPPED (legacy behavior, a loud 3D000 unprovisioned) — never invent a
@@ -212,16 +218,25 @@ export function resolveDbAgentId(params: {
   config: Pick<NormalizedPluginConfig, "agentDatabases" | "databaseDefaults">;
   hostPeer?: string;
 }): string | undefined {
+  const config = params.config;
+  // F-1 (Step 6 QA): normalize the session key FIRST and derive the
+  // agent id from it when params.agentId is absent/blank. Callers dropped
+  // their pre-#876 `ctx.agentId ?? resolveAgentIdFromSessionKey(...)`
+  // chains in favor of this ONE seam, so the session-key parent must be
+  // recovered HERE — otherwise an omitted ctx.agentId collapses to
+  // "main" (3D000) even for a perfectly well-formed agent-scoped key,
+  // and a named subagent key (agent:coder:subagent:<uuid>) would skip
+  // its explicit agentDatabases override check.
+  const sessionKey =
+    typeof params.sessionKey === "string" ? params.sessionKey.trim() : undefined;
   const raw = params.agentId;
   const agentId =
-    typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
-  const config = params.config;
+    (typeof raw === "string" && raw.trim() ? raw.trim() : undefined) ??
+    resolveAgentIdFromSessionKey(sessionKey);
   // 1. Explicit mapping wins — including the host peer's own turns.
   if (agentId !== undefined && Object.hasOwn(config.agentDatabases, agentId)) {
     return agentId;
   }
-  const sessionKey =
-    typeof params.sessionKey === "string" ? params.sessionKey.trim() : undefined;
   const subagentTurn = isSubagentTurnSessionKey(sessionKey);
   const focusAgent = isFocusAgentId(agentId);
   if (!subagentTurn && !focusAgent) {

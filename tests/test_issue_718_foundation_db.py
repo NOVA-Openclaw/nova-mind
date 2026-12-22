@@ -49,6 +49,7 @@ import pytest
 
 from test_plan_reorder_issue_866 import (
     _applied_empty_schema,  # noqa: F401  (fixture import — pytest resolves by name)
+    _psycopg2_python,
     _sql_ident,
 )
 
@@ -103,6 +104,19 @@ def _scratch_db(test_tag: str):
     finally:
         # Unconditional drop: cleanup must run on success AND failure paths.
         subprocess.run(["dropdb", "-w", "-U", DBUSER, dbname], capture_output=True)
+
+
+def _sql_literal(value: str) -> str:
+    """Render ``value`` as a single-quoted SQL string literal.
+
+    WHY: _sql_ident produces double-quoted IDENTIFIERS (for role names in
+    GRANT TO ...); function arguments like has_table_privilege's role
+    parameter and INSERT VALUES take string LITERALS — a double-quoted
+    role there parses as a column reference ('column "nova" does not
+    exist'). Inputs: the raw string. Returns: the quoted literal.
+    Side effects: none.
+    """
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _psql(dbname: str, sql: str, *, check: bool = True) -> subprocess.CompletedProcess:
@@ -460,9 +474,72 @@ class TestMigration070GuardsAndIdempotency:
         # (the FDW rehearsal allowance).
         assert "current_database() <> 'shared_memory'" in text071
         assert "current_database() !~ '(test|scratch|rehearsal)'" in text071
+        # F-2 (Step 6 QA): bootstrap_reader — the production FDW
+        # user-mapping role (database/BOOTSTRAP-FDW-REPLICATION.md:22,89)
+        # — MUST be in the grant list alongside the peers.
+        assert "'bootstrap_reader'" in text071
         # Idempotent shapes: IF NOT EXISTS + CREATE OR REPLACE.
         assert "CREATE FOREIGN TABLE IF NOT EXISTS shared_domain_categories" in text070
         assert "CREATE OR REPLACE FUNCTION recommended_model_for_domain" in text070
+
+    def test_tc858_005c_shared_grants_rehearsal(self):
+        """F-2 (Step 6 QA): migration 071's grant loop grants SELECT on the
+        three base tables to every mapped role that EXISTS — including
+        bootstrap_reader, the production FDW user-mapping role. Runs on a
+        guard-passing scratch DB (name carries 'scratch', 069's rehearsal
+        allowance); roles absent from the cluster skip via to_regrole."""
+        # The cluster's role inventory, probed on the maintenance DB only.
+        probe = subprocess.run(
+            ["psql", "-w", "-U", DBUSER, "-h", PGHOST, "-p", PGPORT, "-d", "postgres",
+             "-AtAc",
+             "SELECT rolname FROM pg_roles WHERE rolname IN ("
+             "'nova','newhart','graybeard','victoria','nova-staging','bootstrap_reader');"],
+            capture_output=True, text=True,
+        )
+        assert probe.returncode == 0, probe.stderr[-500:]
+        present_roles = set(probe.stdout.split())
+        # Derivation: the production FDW stack grants bootstrap_reader
+        # SELECT on agent_bootstrap_context_local (schema.sql), so the
+        # role exists on this cluster; the test asserts the grant lands
+        # for every role the cluster actually carries (skips cleanly on
+        # clusters without the role via 071's to_regrole guard).
+        assert "bootstrap_reader" in present_roles, (
+            "bootstrap_reader role expected on this cluster "
+            "(the production FDW user-mapping role)"
+        )
+        with _scratch_db("071scratch") as dbname:
+            # The three base tables as local stand-ins (071 grants; it
+            # never creates them).
+            _psql(dbname, """
+CREATE TABLE domain_categories (
+    id integer PRIMARY KEY, name text NOT NULL UNIQUE, description text);
+CREATE TABLE domain_category_members (
+    domain_topic text PRIMARY KEY, category_id integer NOT NULL,
+    lane_overrides jsonb);
+CREATE TABLE category_model_recommendations (
+    id integer PRIMARY KEY, category_id integer NOT NULL, domain_topic text,
+    tier text NOT NULL DEFAULT 'primary', model_id text NOT NULL, thinking text,
+    fallback_models text[], evidence_source text, evidence_ref text,
+    rationale text, approved_by text, approved_at timestamptz DEFAULT now(),
+    updated_at timestamptz DEFAULT now());
+""")
+            r = _psql(dbname, MIGRATION_071.read_text(), check=False)
+            assert r.returncode == 0, r.stderr[-2000:]
+            # Every present role — including bootstrap_reader — now holds
+            # SELECT on all three base tables. Derivation: the expected
+            # privilege set per role is the grant loop's own body.
+            for role in sorted(present_roles):
+                for table in ("domain_categories", "domain_category_members",
+                              "category_model_recommendations"):
+                    got = _psql(
+                        dbname,
+                        f"SELECT has_table_privilege({_sql_literal(role)}, "
+                        f"'{table}', 'SELECT');",
+                    ).stdout.strip()
+                    assert got == "t", (role, table, got)
+            # Idempotent: a second run stays clean.
+            r = _psql(dbname, MIGRATION_071.read_text(), check=False)
+            assert r.returncode == 0, r.stderr[-2000:]
 
     def test_tc858_005b_function_half_idempotent(self):
         """TC-858-005(b), function half: running migration 070's function
@@ -1005,18 +1082,26 @@ def test_tc810_005_soul_guard_still_enforced(_applied_empty_schema):
     # by TC-810-001's ADJ-1 scope check).
     _psql(dbname, f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
                   f"agent_bootstrap_context_local TO {_sql_ident(DBUSER)};")
-    # Seed peer SOUL rows (and nova's own NOTES row) with the trigger
-    # temporarily disabled — the table owner may disable its own trigger
-    # on a scratch DB (the design's sanctioned seeding path).
+    # F-4(a) (Step 6 QA): the OWN-role values (the NOTES seed and every
+    # "own row" control) use the scratch DB's ACTUAL current_user
+    # (DBUSER) — hardcoded 'nova' broke the control cases when the
+    # suite runs as nova-staging in Step 7. The DENIAL cases keep the
+    # pinned peer names {nova, graybeard} — the guard's protected peer
+    # list (protect_bootstrap_context_writes_v2: nova, graybeard,
+    # newhart, victoria) is a property of the ROW, not the caller.
+    own = DBUSER
+    # Seed peer SOUL rows (and the caller's own NOTES row) with the
+    # trigger temporarily disabled — the table owner may disable its own
+    # trigger on a scratch DB (the design's sanctioned seeding path).
     _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
                   "DISABLE TRIGGER protect_bootstrap_context;")
     try:
-        _psql(dbname, """
+        _psql(dbname, f"""
 INSERT INTO agent_bootstrap_context_local
     (context_type, file_key, content, agent_name) VALUES
     ('AGENT', 'SOUL', 'soul-nova', 'nova'),
     ('AGENT', 'SOUL', 'soul-graybeard', 'graybeard'),
-    ('AGENT', 'NOTES', 'notes-nova', 'nova');
+    ('AGENT', 'NOTES', 'notes-own', {_sql_literal(own)});
 """)
     finally:
         _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
@@ -1042,29 +1127,38 @@ INSERT INTO agent_bootstrap_context_local
     # 3. DELETE of nova's SOUL row -> REJECTED.
     denied("DELETE FROM agent_bootstrap_context_local "
            "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'nova';")
-    # 4. Renaming own NOTES row into file_key='SOUL' -> REJECTED (the
-    #    UPDATE rule requires file_key to stay unchanged).
-    denied("UPDATE agent_bootstrap_context_local SET file_key = 'SOUL' "
-           "WHERE context_type = 'AGENT' AND file_key = 'NOTES' AND agent_name = 'nova';")
+    # 4. Renaming the caller's own NOTES row into file_key='SOUL' ->
+    #    REJECTED. Derivation of the expected message: when current_user
+    #    IS a protected peer (nova), the SOUL branch fires (file_key
+    #    flips to SOUL on a peer-named row); when current_user is a
+    #    non-peer role (nova-staging), the own-row UPDATE rule fires
+    #    (file_key must stay unchanged). Either way: rejection.
+    r = _psql(dbname, f"UPDATE agent_bootstrap_context_local SET file_key = 'SOUL' "
+                      f"WHERE context_type = 'AGENT' AND file_key = 'NOTES' "
+                      f"AND agent_name = {_sql_literal(own)};", check=False)
+    assert r.returncode != 0, "the NOTES->SOUL rename must be rejected"
     # 5. UPDATE/DELETE of ANOTHER peer's (graybeard's) SOUL row -> REJECTED.
     denied("UPDATE agent_bootstrap_context_local SET content = 'tamper2' "
            "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'graybeard';")
     denied("DELETE FROM agent_bootstrap_context_local "
            "WHERE context_type = 'AGENT' AND file_key = 'SOUL' AND agent_name = 'graybeard';")
-    # 6. Control: own AGENT/IDENTITY rows remain freely writable.
-    allowed("INSERT INTO agent_bootstrap_context_local "
-            "(context_type, file_key, content, agent_name) "
-            "VALUES ('AGENT', 'IDENTITY', 'id-nova', 'nova');")
-    allowed("UPDATE agent_bootstrap_context_local SET content = 'id-nova-2' "
-            "WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' AND agent_name = 'nova';")
-    allowed("DELETE FROM agent_bootstrap_context_local "
-            "WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' AND agent_name = 'nova';")
+    # 6. Control: the caller's OWN AGENT/IDENTITY rows remain freely
+    #    writable (agent_name = current_user — the F-4(a) dynamic role).
+    allowed(f"INSERT INTO agent_bootstrap_context_local "
+            f"(context_type, file_key, content, agent_name) "
+            f"VALUES ('AGENT', 'IDENTITY', 'id-own', {_sql_literal(own)});")
+    allowed(f"UPDATE agent_bootstrap_context_local SET content = 'id-own-2' "
+            f"WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' "
+            f"AND agent_name = {_sql_literal(own)};")
+    allowed(f"DELETE FROM agent_bootstrap_context_local "
+            f"WHERE context_type = 'AGENT' AND file_key = 'IDENTITY' "
+            f"AND agent_name = {_sql_literal(own)};")
     # Cleanup so the shared module fixture stays pristine for other tests.
     _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
                   "DISABLE TRIGGER protect_bootstrap_context;")
     try:
         _psql(dbname, "DELETE FROM agent_bootstrap_context_local "
-                      "WHERE file_key IN ('SOUL', 'NOTES');")
+                      "WHERE file_key IN ('SOUL', 'NOTES', 'IDENTITY');")
     finally:
         _psql(dbname, "ALTER TABLE agent_bootstrap_context_local "
                       "ENABLE TRIGGER protect_bootstrap_context;")
@@ -1145,29 +1239,49 @@ def test_tc810_007_fresh_install_never_resurrects_guards(_applied_empty_schema):
 
 def test_tc810_008_manifest_and_database_tests_gate():
     """TC-810-008: check_schema_manifest.py exits 0 (the
-    append_run_note/roll_d100/weight manifest checks stay green) and
-    pytest database/tests/ carries EXACTLY the one KNOWN pre-existing
-    failure — nova-mind#877 (test_all_grantees_gate_fails_on_lost_
-    privilege, verified identical on clean HEAD by stash/re-run) — with
-    zero NEW failures attributable to the #858/#810 changes.
+    append_run_note/roll_d100/weight manifest checks stay green) and the
+    database/tests/ suite passes in FULL.
+
+    F-3 (Step 6 QA) rework: the suite previously ran under sys.executable
+    and pinned the one pre-existing failure (nova-mind#877). Two defects:
+    (a) interpreters are not interchangeable — the venv that supplies
+    pglast for THIS file lacks psycopg2, under which database/tests/ fails
+    COLLECTION (rc=2); the run now resolves a psycopg2-capable
+    interpreter via the TC-866 suite's _psycopg2_python() probe. (b) the
+    excluded test — test_all_grantees_gate_fails_on_lost_privilege —
+    connects to LIVE production nova_memory (a zero-prod-DB isolation
+    violation for this suite) and is the subject of nova-mind#877; it is
+    deselected via -k, so the gate asserts a CLEAN exit 0 that stays
+    valid once #877 resolves and on staging.
     """
     checker = REPO_ROOT / "database" / "check_schema_manifest.py"
     r = subprocess.run(
         [sys.executable, str(checker)], capture_output=True, text=True, cwd=str(REPO_ROOT)
     )
     assert r.returncode == 0, (r.returncode, r.stdout[-500:], r.stderr[-500:])
+    gate_py = _psycopg2_python()
+    if gate_py is None:
+        pytest.skip("no psycopg2-capable interpreter for the database/tests gate")
     r = subprocess.run(
-        [sys.executable, "-m", "pytest", "database/tests/", "-q"],
+        [gate_py, "-m", "pytest", "database/tests/", "-q",
+         # Deselection (documented): BOTH tests in
+         # test_grantee_privilege_gate.py connect to LIVE production
+         # nova_memory via psycopg2 — a zero-prod-DB isolation violation
+         # for THIS suite — and one of them
+         # (test_all_grantees_gate_fails_on_lost_privilege) is the known
+         # pre-existing failure nova-mind#877 (stash-verified on clean
+         # HEAD during this SE run). The shared test_all_grantees prefix
+         # deselects exactly those two; every other database/tests file
+         # is hermetic (mocked connections). Everything else must pass.
+         "-k", "not test_all_grantees"],
         capture_output=True, text=True, cwd=str(REPO_ROOT),
     )
-    # Derivation: 54 tests collected; exactly 1 pre-existing failure
-    # (nova-mind#877, stash-verified against clean HEAD during this SE
-    # run) — so the #858/#810 delta must leave 53 passed and add zero
-    # failures. When #877 resolves, tighten this back to rc == 0.
-    assert r.returncode == 1, (r.returncode, r.stdout[-1500:])
-    assert "1 failed, 53 passed" in r.stdout, r.stdout[-1500:]
-    assert "test_all_grantees_gate_fails_on_lost_privilege" in r.stdout, \
-        r.stdout[-1500:]
-    # No OTHER failure may appear in the summary.
-    tail = r.stdout[r.stdout.rfind("short test summary info"):]
-    assert len([ln for ln in tail.splitlines() if ln.startswith("FAILED")]) == 1, tail
+    assert r.returncode == 0, (r.returncode, r.stdout[-1500:], r.stderr[-500:])
+    # Derivation: database/tests/ collects 54 tests; the -k deselection
+    # removes exactly the 2 live-production contacts (both in the
+    # test_all_grantees family), leaving 52 that must ALL pass — zero
+    # failures attributable to (or hidden by) the #858/#810 changes, and
+    # zero production DB contact from this suite.
+    assert "52 passed" in r.stdout, r.stdout[-1500:]
+    assert "2 deselected" in r.stdout, r.stdout[-1500:]
+    assert "failed" not in r.stdout, r.stdout[-1500:]

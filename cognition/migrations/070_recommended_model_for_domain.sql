@@ -22,12 +22,23 @@
 -- IDEMPOTENT: CREATE FOREIGN TABLE IF NOT EXISTS + CREATE OR REPLACE
 -- FUNCTION — re-running exits 0 cleanly (TC-858-005b).
 --
--- STANDALONE SAFETY: the function body carries to_regclass guards and
--- degrades to zero rows when the FDW tables are absent (severed-FDW
--- staging, standalone single-agent installs) — see schema.sql's copy for
--- the full rationale. Applying this migration on a DB without the FDW
--- stack succeeds; the lookup simply returns no rows until the stack is
--- wired.
+-- SCOPE DISTINCTION (Step 6 QA F-5): this MIGRATION and database/
+-- schema.sql's wrapper play different roles —
+--   * schema.sql's recommended_model_for_domain() is STANDALONE-SAFE by
+--     itself: a LANGUAGE plpgsql body with to_regclass guards compiles
+--     and runs on ANY database (fresh installs, severed-FDW staging,
+--     standalone single-agent installs) with zero 42P01 risk, degrading
+--     to zero rows while the FDW tables are absent.
+--   * THIS migration, in contrast, REQUIRES the peer FDW stack for its
+--     foreign-table statements: CREATE FOREIGN TABLE ... SERVER
+--     shared_memory_server fails unless postgres_fdw + the server + a
+--     user mapping already exist (the DBA out-of-band prerequisites
+--     above). Apply it ONLY on peers with the FDW stack wired; peers
+--     WITHOUT it should rely on the schema.sql wrapper (zero rows
+--     until the stack is wired) and apply 070 after the DBA does.
+-- The function half of this migration is the same standalone-safe body —
+-- it exists so pre-existing peers get the wrapper ahead of their next
+-- full schema apply.
 
 -- 0. ROUTE GUARD (matches migration 068's peer-side guard): this
 --    migration must never run on shared_memory — the base tables and

@@ -45,7 +45,11 @@ import {
   INTENT_PARAMETERS,
   type IntentTurnContext,
 } from "./intents.js";
-import { resolveAgentIdFromSessionKey, resolveDbAgentId } from "./agent-db.js";
+import {
+  resolveAgentIdFromSessionKey,
+  resolveDbAgentId,
+  resolveHostPeerDbAgent,
+} from "./agent-db.js";
 import {
   runMaintenanceCycle,
   getMaintenanceState,
@@ -53,7 +57,7 @@ import {
   persistMaintenanceState,
   buildMaintenanceCronJob,
   reconcileMaintenanceCron,
-  DEFAULT_MAINTENANCE_CRON,
+  resolveDefaultMaintenanceCron,
   MAINTENANCE_EVENT_TEXT,
   MAINTENANCE_DECLARATION_KEY,
 } from "./maintenance.js";
@@ -263,8 +267,21 @@ export default function register(api: PluginApi): void {
       if (!ctx.getCron) return;
       const scheduler = ctx.scheduler.scope();
       schedulerHandle = scheduler;
+      // #882 D4: an operator-pinned dreaming.frequency ALWAYS wins
+      // verbatim (including an explicit "0 3 * * *" pin).  Only when it
+      // is unset/blank does the DEFAULT schedule stagger per host peer
+      // — resolveHostPeerDbAgent identifies the gateway's owning peer
+      // (registerService ctx carries no agentId), and
+      // resolveDefaultMaintenanceCron maps it deterministically into
+      // 03:15-03:55 UTC so the four gateways stop stampeding 03:00:00
+      // cold-cache.  Reconcile stays idempotent: the staggered expr is
+      // stable per peer, so restarts converge to the same job.
+      const explicitFrequency =
+        typeof config.dreaming.frequency === "string" && config.dreaming.frequency.trim()
+          ? config.dreaming.frequency.trim()
+          : undefined;
       const desired = buildMaintenanceCronJob(
-        config.dreaming.frequency ?? DEFAULT_MAINTENANCE_CRON
+        explicitFrequency ?? resolveDefaultMaintenanceCron(resolveHostPeerDbAgent(config))
       );
       const reconcile = async (reason: string) => {
         try {
@@ -827,6 +844,7 @@ export {
   persistMaintenanceState,
   buildMaintenanceCronJob,
   reconcileMaintenanceCron,
+  resolveDefaultMaintenanceCron,
   DEFAULT_MAINTENANCE_CRON,
   MAINTENANCE_DECLARATION_KEY,
   MAINTENANCE_CRON_NAME,

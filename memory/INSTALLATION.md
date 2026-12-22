@@ -64,6 +64,15 @@ The installer is **idempotent** — safe to run multiple times. Use `./agent-ins
 
 ## Recent Changes
 
+### 2026-12-22: `nova-mind-memory` Off-Thread PK-Indexed Sweep, `v47` `event_zstd` Bomb Cap, Epoch-ms Timestamps & `03:15–03:55 UTC` Per-Agent Cron Stagger (#882)
+
+Eliminates multi-second gateway event-loop freezes, cold-cache `03:00:00 UTC` peer stampedes, and numeric `v47` timestamp `RangeError` aborts in `memory/plugins/nova-mind-memory/` (zero new database migrations or config keys required):
+
+- **PK-indexed per-session backward scan, inline filtering & `v47` `event_zstd` 4 MiB decode (`src/sweep.ts`, `src/node-sqlite.types.d.ts`, `D1` + `F-1`):** Replaces `readMissedWindow`'s full-table `LEFT JOIN` + temp B-tree scan with `buildSessionDiscoverySql` (`PRAGMA table_info(session_nodes)` `updated_at >= ?` pruning, `GROUP BY current_session_id`, `MIN(session_key)` dedupe) and `buildTranscriptScanSql` (`PRIMARY KEY (session_id, seq DESC)` `.iterate()` breaking at `created_at < cutoff` or `sessionQualifying >= 200`), running `JSON.parse` + strict inbound/outbound filtering inside the scan loop (`F-1`), decoding `v47` `event_zstd` blobs via `zlib.zstdDecompressSync` with `maxOutputLength: 4_194_304` (4 MiB bomb cap) while skipping both-`NULL` pruned rows, and merging the globally newest `200` qualifying candidates across sessions.
+- **Off-main-thread `node:worker_threads` worker with bounded timeout (`src/sweep.ts`, `D2`):** Runs the read-only `DatabaseSync` scan inside a short-lived `Worker` (`eval: true` inline source so `.ts` Vitest and compiled `dist/*.js` behave identically, configurable `workerTimeoutMs` defaulting to `15,000ms`, clean `worker.terminate()`, warn-and-return-`[]` fallback; live staging `/readyz` max latency `19ms` vs `45.1s` main-thread freezes).
+- **Epoch-ms & malformed timestamp handling (`src/sweep.ts`, `D3`):** `insertMissingTranscripts` trims and classifies numeric/digit-string epoch-ms (`/^-?\d+(\.\d+)?$/` -> `Number`) vs ISO-8601 (`Date.parse`), guarding `Number.isFinite(new Date(ms).getTime())` (`±8.64e15` ms ceiling safe) with per-row warn-and-skip so numeric or malformed timestamps never throw `RangeError: Invalid time value` or abort Passes 2–5.
+- **Deterministic `03:15–03:55 UTC` per-agent default maintenance stagger (`src/maintenance.ts`, `src/index.ts`, `D4`):** `resolveDefaultMaintenanceCron(agentId?)` maps trimmed non-empty agent IDs via `SHA-256` (`15 + (hash % 41)`) to `"<min> 3 * * *"` (`graybeard=19, victoria=34, nova-staging=36, nova=44, newhart=50`, clear of `02:00–02:45 UTC` SQLite backups), while preserving `DEFAULT_MAINTENANCE_CRON = "0 3 * * *"` and explicit `config.dreaming.frequency` overrides verbatim. Verified across **41** `nova-mind-memory` Vitest suites (`324 passed, 1 skipped`).
+
 ### 2026-12-22: Focus Foundation — Host-Peer Memory Routing, Channel-Bound `focus-*` Bootstrap, Peer-DB `recommended_model_for_domain()` & Library/Research Write-Guard Removal (#718, #876, #858, #810)
 
 Completes the four foundation items for channel-bound and spawned Focus sessions across `nova-mind-memory`, `db-bootstrap-context`, and `database/schema.sql`:

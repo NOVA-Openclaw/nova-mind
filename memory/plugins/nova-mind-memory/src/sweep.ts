@@ -20,8 +20,11 @@
  *     plugin-callable service) — so the sweep reads the SQLite store
  *     directly, under EXACTLY the C7 harmlessness rules: node:sqlite
  *     readOnly MODE (cannot create, cannot write), timeout 250ms,
- *     warn-and-skip on busy/error, single bounded SELECT per batch,
- *     fixture stores only in tests.
+ *     warn-and-skip on busy/error, bounded reads, fixture stores only
+ *     in tests.  #882: the read itself runs OFF the main thread (a
+ *     node:worker_threads Worker with a bounded timeout) so cold
+ *     page-ins over the 700 MB-1.8 GB stores can never stall the
+ *     gateway event loop (/readyz, Discord WS heartbeats).
  *
  * Sweep semantics:
  *   * Window: the last 7 days per cycle (derivation: the nightly cadence
@@ -54,7 +57,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { zstdDecompressSync } from "node:zlib";
 import { spawn } from "node:child_process";
 import type { AgentDbRegistry, AgentPoolLike } from "./agent-db.js";
 import { MAINTENANCE_BATCH_LIMIT } from "./maintenance.js";
@@ -216,191 +218,217 @@ export function buildTranscriptScanSql(hasEventZstd: boolean): string {
   );
 }
 
-/** The minimal DatabaseSync surface the D1 scan needs (the D2 worker
- * hands the same shape in). */
-interface DatabaseSyncLike {
-  prepare(sql: string): {
-    all(...params: unknown[]): unknown[];
-    iterate(...params: unknown[]): IterableIterator<Record<string, unknown>>;
-  };
-  close(): void;
-}
-
-/** One in-window candidate row decoded from the store (pre-filter). */
-interface StoreCandidate {
-  createdAt: number;
-  sessionKey: string | null;
-  eventJson: string;
-}
-
 /**
- * Decode one transcript row into its JSON text, per the v47 3-branch
- * CHECK layout: inline `event_json`, zstd-compressed `event_zstd`, or
- * the both-NULL pruned/navigation-only row (skipped).  Returns null
- * for rows this sweep cannot use (pruned rows, corrupt/oversize
- * blobs) — a per-row null never aborts the session scan.
+ * The D2 worker source (#882): the ENTIRE store scan — discovery,
+ * per-session backward iteration, v47 decode, strict filtering and the
+ * global top-batch merge — executes on a worker thread so cold-cache
+ * page-ins across a 700 MB–1.8 GB store can never stall the gateway
+ * event loop (/readyz, Discord WS heartbeats).
  *
- * @param row     one transcript_events row (event_json / event_zstd)
- * @param hasZstd whether the store carries the v47 event_zstd column
- * @returns the decoded JSON text, or null to skip the row
+ * WHY an inline `eval: true` string and not a worker file: the plugin
+ * must behave IDENTICALLY as TypeScript source under Vitest and as
+ * compiled dist/*.js (TC-882-008) — a separate worker file would need a
+ * different relative path in each world (and .ts workers do not load
+ * from compiled dist at all).  The string is the single source of
+ * truth for the scan; the SQL itself is NOT inlined here — it arrives
+ * via workerData from sweep.ts's exported builders, so TC-882-001's
+ * EXPLAIN QUERY PLAN kill-check and the runtime always run the exact
+ * same statements.
+ *
+ * C7 harmlessness rules hold inside the worker: `readOnly: true` (an
+ * absent store is never created), 250ms busy timeout, and every
+ * failure path posts `{ ok: false }` back instead of throwing.
  */
-function decodeTranscriptRow(
-  row: Record<string, unknown>,
-  hasZstd: boolean
-): string | null {
-  if (row.event_json != null) return String(row.event_json);
-  if (!hasZstd || row.event_zstd == null) return null; // both-NULL pruned row
+const SWEEP_WORKER_SOURCE = `
+const { parentPort, workerData } = require("node:worker_threads");
+const { DatabaseSync } = require("node:sqlite");
+const zlib = require("node:zlib");
+const d = workerData;
+try {
+  const db = new DatabaseSync(d.storePath, { readOnly: true, timeout: 250 });
+  let messages = [];
   try {
-    // The 4 MiB cap is the defense against decompression bombs (see
-    // EVENT_ZSTD_MAX_OUTPUT_BYTES): oversize/corrupt blobs throw here
-    // and the row is skipped, never the whole scan.
-    return zstdDecompressSync(Buffer.from(row.event_zstd as Buffer), {
-      maxOutputLength: EVENT_ZSTD_MAX_OUTPUT_BYTES,
-    }).toString("utf8");
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The D1 scan body: discovery + per-session backward iteration +
- * decode + strict filtering + global top-SWEEP_STORE_BATCH merge.
- *
- * Strict-filter semantics are the pre-#882 rules, verbatim (TC-882-006
- * parity); the batch cap now applies to QUALIFYING candidates (post-
- * filter), per the #882 D1 requirement.
- *
- * Early-stop rule (TC-882-002): the per-session loop breaks ONLY on
- * `created_at < cutoff` — a non-qualifying role, stopReason, or short
- * content is a `continue`, never a `break`, because seq DESC is
- * created_at DESC within a session and stopping early would silently
- * drop newer qualifying rows behind the non-qualifying one.
- *
- * @param db     an open readOnly DatabaseSync on the session store
- * @param cutoff epoch-ms window floor (now - windowMs)
- * @returns the window's missed messages, newest first, capped at
- *          SWEEP_STORE_BATCH across all sessions
- */
-function scanMissedWindow(db: DatabaseSyncLike, cutoff: number): MissedMessage[] {
-  const nodeColumns = db.prepare("PRAGMA table_info(session_nodes)").all() as Array<{
-    name?: unknown;
-  }>;
-  const hasUpdatedAt = nodeColumns.some((c) => c.name === "updated_at");
-  const eventColumns = db.prepare("PRAGMA table_info(transcript_events)").all() as Array<{
-    name?: unknown;
-  }>;
-  const hasZstd = eventColumns.some((c) => c.name === "event_zstd");
-
-  const discovery = db.prepare(buildSessionDiscoverySql(hasUpdatedAt));
-  const sessions = (
-    hasUpdatedAt ? discovery.all(cutoff) : discovery.all()
-  ) as Array<{ session_id?: unknown; session_key?: unknown }>;
-
-  const scan = db.prepare(buildTranscriptScanSql(hasZstd));
-  const candidates: StoreCandidate[] = [];
-  for (const session of sessions) {
-    const sessionId = session.session_id == null ? null : String(session.session_id);
-    if (!sessionId) continue;
-    const sessionKey = session.session_key == null ? null : String(session.session_key);
-    for (const row of scan.iterate(sessionId)) {
-      const createdAt = Number(row.created_at);
-      // Early stop at the window floor (created_at is NOT NULL in the
-      // v47 schema; a non-numeric value means the row is unusable).
-      if (!Number.isFinite(createdAt) || createdAt < cutoff) break;
-      const eventJson = decodeTranscriptRow(row, hasZstd);
-      if (eventJson === null) continue;
-      candidates.push({ createdAt, sessionKey, eventJson });
-      // Bound the merge buffer: 4x the batch is the trim point, so a
-      // pathological in-window volume cannot grow memory unbounded.
-      if (candidates.length >= SWEEP_STORE_BATCH * 4) {
-        candidates.sort((a, b) => b.createdAt - a.createdAt);
-        candidates.length = SWEEP_STORE_BATCH;
-      }
-    }
-  }
-  candidates.sort((a, b) => b.createdAt - a.createdAt);
-  if (candidates.length > SWEEP_STORE_BATCH) candidates.length = SWEEP_STORE_BATCH;
-
-  const missed: MissedMessage[] = [];
-  for (const candidate of candidates) {
-    try {
-      const event = JSON.parse(candidate.eventJson);
-      const message = event?.message;
-      if (!message || typeof message.content !== "string" || !message.content.trim()) {
-        continue;
-      }
-      const content = message.content;
-      const role = message.role === "assistant" ? "assistant" : "user";
-      // ── STRICT FILTERING (C8b review item 3, pre-#882 verbatim) ──
-      if (role === "user") {
-        // Inbound: only genuine channel-sender messages.  Exclude:
-        //  - "Continue the" (compaction continuation prompts)
-        //  - "[Subagent Com..." (subagent completion reports)
-        //  - "[Inter-sessi..." (inter-session injected prompts)
-        //  - "[{" (tool-result JSON payloads)
-        //  - null/empty content
-        if (content.startsWith("Continue the") ||
-            content.startsWith("[Subagent") ||
-            content.startsWith("[Inter-sessi") ||
-            content.startsWith("[{\"") ||
-            content.length < 10) {
-          continue;
+    const nodeCols = db.prepare("PRAGMA table_info(session_nodes)").all();
+    const hasUpdatedAt = nodeCols.some(function (c) { return c.name === "updated_at"; });
+    const evCols = db.prepare("PRAGMA table_info(transcript_events)").all();
+    const hasZstd = evCols.some(function (c) { return c.name === "event_zstd"; });
+    const discovery = db.prepare(hasUpdatedAt ? d.sql.discoveryWithUpdatedAt : d.sql.discoveryNoUpdatedAt);
+    const sessions = hasUpdatedAt ? discovery.all(d.cutoff) : discovery.all();
+    const scan = db.prepare(hasZstd ? d.sql.scanWithZstd : d.sql.scanPlain);
+    const candidates = [];
+    for (const session of sessions) {
+      const sessionId = session.session_id == null ? null : String(session.session_id);
+      if (!sessionId) continue;
+      const sessionKey = session.session_key == null ? null : String(session.session_key);
+      for (const row of scan.iterate(sessionId)) {
+        const createdAt = Number(row.created_at);
+        // Early stop at the window floor — and ONLY there: a
+        // non-qualifying role, stopReason or short content is a
+        // continue, never a break (seq DESC is created_at DESC inside
+        // a session; stopping early would drop newer qualifying rows).
+        if (!Number.isFinite(createdAt) || createdAt < d.cutoff) break;
+        let eventJson = null;
+        if (row.event_json != null) {
+          eventJson = String(row.event_json);
+        } else if (hasZstd && row.event_zstd != null) {
+          try {
+            eventJson = zlib.zstdDecompressSync(Buffer.from(row.event_zstd), {
+              maxOutputLength: d.maxZstdBytes
+            }).toString("utf8");
+          } catch (e) {
+            eventJson = null; // corrupt or oversize blob: skip the row
+          }
         }
-      } else {
-        // Outbound: only clearly final assistant text.  The store
-        // does not mark delivery (verified: stopReason carries
-        // toolUse/stop/null/error/aborted but no delivered flag), so
-        // outbound is LIMITED to stopReason='stop' with non-empty,
-        // non-silent content.  toolUse turns, errors, aborts, and
-        // silent markers (NO_REPLY, HEARTBEAT_OK) are excluded.
-        // VALIDATED (C12b-2 item 4, 2026-12-04) against the archive's
-        // openclawDelivery markers: every delivered turn had
-        // stopReason='stop' (291/291, zero false drops); counts in
-        // se-runs/1509/c12b2-item4-counts.md; no content read out.
-        if (message.stopReason !== "stop") continue;
-        if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
+        if (eventJson === null) continue; // both-NULL v47 pruned row
+        candidates.push({ createdAt: createdAt, sessionKey: sessionKey, eventJson: eventJson });
+        // Bound the merge buffer: 4x the batch is the trim point, so
+        // a pathological in-window volume cannot grow memory unbounded.
+        if (candidates.length >= d.batch * 4) {
+          candidates.sort(function (a, b) { return b.createdAt - a.createdAt; });
+          candidates.length = d.batch;
+        }
       }
-      missed.push({
-        eventId: String(event.id ?? ""),
-        sessionKey: candidate.sessionKey,
-        role,
-        content,
-        timestamp: String(message.timestamp ?? event.timestamp ?? new Date().toISOString()),
-      });
-    } catch {
-      /* one malformed event never blocks the sweep */
     }
+    candidates.sort(function (a, b) { return b.createdAt - a.createdAt; });
+    if (candidates.length > d.batch) candidates.length = d.batch;
+    for (const candidate of candidates) {
+      try {
+        const event = JSON.parse(candidate.eventJson);
+        const message = event && event.message;
+        if (!message || typeof message.content !== "string" || !message.content.trim()) continue;
+        const content = message.content;
+        const role = message.role === "assistant" ? "assistant" : "user";
+        if (role === "user") {
+          if (content.startsWith("Continue the") ||
+              content.startsWith("[Subagent") ||
+              content.startsWith("[Inter-sessi") ||
+              content.startsWith("[{\\"") ||
+              content.length < 10) continue;
+        } else {
+          if (message.stopReason !== "stop") continue;
+          if (content.includes("NO_REPLY") || content.includes("HEARTBEAT_OK")) continue;
+        }
+        messages.push({
+          eventId: String(event.id == null ? "" : event.id),
+          sessionKey: candidate.sessionKey,
+          role: role,
+          content: content,
+          timestamp: String(message.timestamp != null ? message.timestamp :
+            (event.timestamp != null ? event.timestamp : new Date().toISOString()))
+        });
+      } catch (e) {
+        /* one malformed event never blocks the sweep */
+      }
+    }
+  } finally {
+    db.close();
   }
-  return missed;
+  parentPort.postMessage({ ok: true, messages: messages });
+} catch (err) {
+  parentPort.postMessage({ ok: false, error: String((err && err.message) || err).slice(0, 200) });
 }
+`;
+
+/** The worker's reply: the window's messages, or a skip reason. */
+type SweepWorkerOutcome =
+  | { ok: true; messages: MissedMessage[] }
+  | { ok: false; error: string };
+
+/** Default worker budget (#882 D2): generous for a cold 1.8 GB store
+ * (page-ins + a 22-session discovery), far below any maintenance-pass
+ * patience — and injectable per call for tests (TC-882-011's 60ms). */
+const SWEEP_WORKER_TIMEOUT_MS = 15_000;
 
 /**
  * Read the window's user/assistant message events from the session
  * store (fixture in tests, live in production) — C7 harmlessness
  * rules: readOnly MODE, 250ms busy timeout, warn-and-skip, bounded
- * reads.  #882 D1: two PK-indexed queries (session_nodes discovery +
- * per-session backward scan) instead of the old full-table LEFT JOIN;
- * see the builders above for the plan and scanMissedWindow for the
- * semantics.
+ * reads.  #882 D1: two PK-indexed queries (see the builders above).
+ * #882 D2: the whole scan runs on a short-lived worker thread with a
+ * bounded timeout and a clean terminate() fallback, so neither a
+ * locked store nor cold page-ins can block this (main) thread.
+ *
+ * @param params.agentId        owner of the store (labels + path default)
+ * @param params.storePath      store override (tests); default
+ *                              <stateDir>/agents/<agentId>/agent/openclaw-agent.sqlite
+ * @param params.windowDays     lookback window; default SWEEP_WINDOW_DAYS (7)
+ * @param params.workerTimeoutMs worker budget before terminate();
+ *                              default SWEEP_WORKER_TIMEOUT_MS
+ * @param params.logger         warn sink for skip reasons
+ * @returns the window's missed messages, newest first; [] on any
+ *          skip (missing store, unreadable/corrupt store, busy store,
+ *          worker timeout, worker error — never a throw)
  */
 export async function readMissedWindow(params: {
   agentId: string;
   storePath?: string;
   windowDays?: number;
+  workerTimeoutMs?: number;
   logger?: { warn?: (m: string) => void };
 }): Promise<MissedMessage[]> {
   const storePath = params.storePath ?? resolveSessionStorePath(params.agentId);
+  // Fast path: an uninitialized store is a NORMAL skip (every agent
+  // boots before its first session) — zero warnings, no worker spawn.
   if (!existsSync(storePath)) return [];
   const windowMs = (params.windowDays ?? SWEEP_WINDOW_DAYS) * 24 * 3600_000;
   const cutoff = Date.now() - windowMs;
+  const timeoutMs = params.workerTimeoutMs ?? SWEEP_WORKER_TIMEOUT_MS;
   try {
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(storePath, { readOnly: true, timeout: 250 }) as unknown as DatabaseSyncLike;
-    try {
-      return scanMissedWindow(db, cutoff);
-    } finally {
-      db.close();
+    const { Worker } = await import("node:worker_threads");
+    const worker = new Worker(SWEEP_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        storePath,
+        cutoff,
+        batch: SWEEP_STORE_BATCH,
+        maxZstdBytes: EVENT_ZSTD_MAX_OUTPUT_BYTES,
+        // The exact shipped SQL, single-sourced from the builders
+        // (the EXPLAIN kill-check and the runtime share these strings).
+        sql: {
+          discoveryWithUpdatedAt: buildSessionDiscoverySql(true),
+          discoveryNoUpdatedAt: buildSessionDiscoverySql(false),
+          scanWithZstd: buildTranscriptScanSql(true),
+          scanPlain: buildTranscriptScanSql(false),
+        },
+      },
+    });
+    const outcome = await new Promise<SweepWorkerOutcome>((resolve) => {
+      let settled = false;
+      const finish = (value: SweepWorkerOutcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        // Bounded-budget fallback (TC-882-011): resolve the caller
+        // immediately; terminate() asks the thread to stop (a thread
+        // blocked in a native SQLite busy-wait exits when the call
+        // returns — the 250ms busy timeout bounds that), and the
+        // exit listener above is a no-op by then.
+        finish({ ok: false, error: `worker timeout after ${timeoutMs}ms` });
+        void worker.terminate().catch(() => {});
+      }, timeoutMs);
+      worker.on("message", (message) => finish(message as SweepWorkerOutcome));
+      worker.on("messageerror", (err) =>
+        finish({ ok: false, error: String((err as Error).message).slice(0, 200) })
+      );
+      worker.on("error", (err) =>
+        finish({ ok: false, error: String((err as Error).message).slice(0, 200) })
+      );
+      worker.on("exit", () => finish({ ok: false, error: "worker exited without a result" }));
+    });
+    if (outcome === null || typeof outcome !== "object" || outcome.ok !== true) {
+      const reason =
+        outcome !== null && typeof outcome === "object" && "error" in outcome
+          ? String(outcome.error).slice(0, 120)
+          : "unknown worker failure";
+      params.logger?.warn?.(
+        `[nova-mind-memory] sweep store read skipped agent=${params.agentId} reason=${reason}`
+      );
+      return [];
     }
+    return Array.isArray(outcome.messages) ? outcome.messages : [];
   } catch (err) {
     params.logger?.warn?.(
       `[nova-mind-memory] sweep store read skipped agent=${params.agentId} reason=${String((err as Error).message).slice(0, 120)}`

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 
 /**
  * nova-mind#876 unit tests: subagent & focus-* parent-DB routing
@@ -36,6 +36,7 @@ import {
   resolveAgentDatabaseName,
   resolveDbAgentId,
   resolveHostPeerDbAgent,
+  resolveReadScope,
   isFocusAgentId,
   isSubagentTurnSessionKey,
   normalizePluginConfig,
@@ -434,4 +435,584 @@ describe("nova-mind#876: resolveDbAgentId — subagent & focus-* host-peer routi
     expect(isFocusAgentId(123)).toBe(false);
     expect(isFocusAgentId(undefined)).toBe(false);
   });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// C2: caller-surface wiring. The registry method resolveTurnDbAgentId is
+// the ONE routing seam; these tests prove all five surfaces route
+// through it identically (TC-876-007) and that audience isolation and
+// the secret-hygiene contract hold under the split ids.
+// ═══════════════════════════════════════════════════════════════════════════
+
+import {
+  createMemorySearchTool,
+  createMemoryGetTool,
+  createIntentTool,
+  createMemoryFlushSaveTool,
+  fireIntents,
+  buildProviderRuntime,
+  createPool,
+  embedQuery,
+  SUPPORTED_EMBEDDING_MODEL,
+} from "../src/index.ts";
+import { applyRealDdl } from "./helpers/real-ddl.js";
+import * as nodeFs from "node:fs";
+import * as nodeOs from "node:os";
+import * as nodePath from "node:path";
+
+/**
+ * Shape-aware fake pool: answers the registry probe (pg_control_system),
+ * INSERT ... RETURNING id, and the intents SELECT; every other query
+ * returns empty rows. Records every statement so tests can prove WHICH
+ * physical pool executed a surface's SQL.
+ */
+function sharedPoolFixture(): {
+  pool: AgentPoolLike;
+  queries: Array<{ sql: string; params: unknown[] }>;
+} {
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const pool: AgentPoolLike = {
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      queries.push({ sql, params });
+      if (/pg_control_system/i.test(sql)) return { rows: [probeRow()] };
+      if (/RETURNING id/i.test(sql)) return { rows: [{ id: 1 }] };
+      if (/SELECT \* FROM nova_intents/i.test(sql)) return { rows: [] };
+      return { rows: [] };
+    }) as unknown as AgentPoolLike["query"],
+    end: vi.fn(async () => undefined),
+  };
+  return { pool, queries };
+}
+
+/** Registry over the shared-pool fixture with factory-call recording. */
+function makeSharedRegistry(): {
+  registry: AgentDbRegistry;
+  factoryCalls: string[];
+  queries: Array<{ sql: string; params: unknown[] }>;
+  warns: string[];
+} {
+  const fixture = sharedPoolFixture();
+  const factoryCalls: string[] = [];
+  const warns: string[] = [];
+  const registry = new AgentDbRegistry({
+    config: normalizePluginConfig(HOST_CONFIG),
+    poolFactory: async (overrides) => {
+      factoryCalls.push(overrides.database);
+      if (overrides.database !== "nova_memory") {
+        throw new Error(`unexpected database ${overrides.database}`);
+      }
+      return fixture.pool;
+    },
+    logger: { warn: (m: string) => warns.push(m), debug: vi.fn() },
+  });
+  return { registry, factoryCalls, queries: fixture.queries, warns };
+}
+
+describe("nova-mind#876 C2: caller-surface parity, isolation & adversarial wiring", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("TC-876-007: all 5 caller surfaces execute SQL against nova_memory for subagent & focus-* turns", async () => {
+    // Deterministic hermetic embedder: a nonexistent config path makes
+    // loadEmbeddingServiceConfig throw EmbeddingUnavailableError (the
+    // c5a pattern), so the search tools degrade to keyword-only without
+    // ever reaching the real Ollama service.
+    process.env.EMBEDDING_CONFIG_PATH_OVERRIDE = "/nonexistent/embedding-config.json";
+    try {
+      const { registry, factoryCalls, queries } = makeSharedRegistry();
+      const config = normalizePluginConfig({});
+      const coderCtx = {
+        agentId: "coder",
+        sessionKey: CODER_SUBAGENT_KEY,
+        memoryAudience: { kind: "owner-private", agentId: "coder" },
+      };
+      const focusCtx = {
+        agentId: "focus-library",
+        sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+        memoryAudience: { kind: "owner-private", agentId: "focus-library" },
+      };
+
+      // (1) memory_search from a named subagent turn.
+      const search = createMemorySearchTool({ registry, config, ctx: coderCtx });
+      const searchResult = (await search.execute("t1", { query: "shared db" })) as {
+        details: { results: unknown[]; corpusOutcomes?: Record<string, unknown> };
+      };
+      expect(Array.isArray(searchResult.details.results)).toBe(true);
+
+      // (2) memory_get from a channel-bound focus-* turn.
+      const get = createMemoryGetTool({ registry, ctx: focusCtx });
+      await get.execute("t2", { path: "entity_facts:1" });
+
+      // (3) intent create + list from a focus-* turn.
+      const intentTool = createIntentTool({ registry, ctx: focusCtx });
+      await intentTool.execute("t3", {
+        action: "create",
+        description: "parity probe intent",
+        triggerKeywords: ["parity-probe"],
+      });
+      await intentTool.execute("t4", { action: "list" });
+
+      // (4) memory_flush_save from a focus-* turn (flush run context).
+      const flush = createMemoryFlushSaveTool({
+        registry,
+        ctx: { ...focusCtx, memoryFlush: { flushId: "se1673-parity-1" } },
+      });
+      const flushResult = (await flush.execute("t5", { notes: "parity flush note" })) as {
+        details: { status?: string };
+      };
+      expect(flushResult.details.status).toBe("ok");
+
+      // (5) provider runtime open() from a focus-* turn with a matching
+      // audience (owner-private focus-library) — agent-wide scope.
+      const runtime = buildProviderRuntime({ registry, config });
+      const { provider } = await runtime.open({
+        agentId: "focus-library",
+        context: {
+          authority: {
+            kind: "session",
+            sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+            sandboxed: false,
+            audience: { kind: "owner-private", agentId: "focus-library" },
+          },
+          assertCurrent: () => undefined,
+        },
+      });
+      await provider.search({ query: "provider parity" });
+
+      // PARITY: every surface routed through the single host pool —
+      // factoryCalls contains ONLY ["nova_memory"], never coder_memory
+      // or focus_library_memory.
+      expect(factoryCalls).toEqual(["nova_memory"]);
+      // And each surface really executed SQL (the shared pool saw the
+      // search, get, intents and flush statements).
+      const sql = queries.map((q) => q.sql).join("\n");
+      expect(sql).toMatch(/FROM memory_embeddings/);
+      // memory_get addresses the corpus by BOUND source_type (the table
+      // name is a SQL constant per get.ts) — prove the get surface ran by
+      // its bound parameters, not the SQL text.
+      expect(
+        queries.some(
+          (q) => /FROM memory_embeddings/.test(q.sql) && q.params.includes("entity_facts")
+        )
+      ).toBe(true);
+      expect(sql).toMatch(/INTO nova_intents/);
+      expect(sql).toMatch(/INTO nova_flush_notes/);
+    } finally {
+      delete process.env.EMBEDDING_CONFIG_PATH_OVERRIDE;
+    }
+  });
+
+  it("TC-876-008: audience isolation holds when dbAgentId !== sessionAgentId (TC-430-025/024 preserved)", async () => {
+    // (b) FIRST — the denial rule itself: a focus-library session holding
+    // a FOREIGN audience must be denied by resolveReadScope.
+    const foreignResolution = resolveReadScope(
+      {
+        kind: "session",
+        sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+        sandboxed: false,
+        audience: { kind: "owner-private", agentId: "newhart" },
+      },
+      "focus-library"
+    );
+    expect(foreignResolution.denial).toBe("the memory audience belongs to another agent");
+
+    // Provider-handle enforcement (the C4 surface that denies BEFORE any
+    // query, per TC-430-023): shared-pool registry, foreign audience ->
+    // denial, zero pool queries, zero rows.
+    const { registry, factoryCalls, queries, warns } = makeSharedRegistry();
+    const runtime = buildProviderRuntime({ registry, config: normalizePluginConfig({}) });
+    const foreign = await runtime.open({
+      agentId: "focus-library",
+      context: {
+        authority: {
+          kind: "session",
+          sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+          sandboxed: false,
+          audience: { kind: "owner-private", agentId: "newhart" },
+        },
+        assertCurrent: () => undefined,
+      },
+    });
+    const denied = await foreign.provider.search({ query: "leak probe" });
+    expect(denied.warnings?.[0]).toMatch(/belongs to another agent/);
+    expect(denied.hits).toEqual([]);
+    // Zero rows leaked: the probe opened the host pool (routing) but the
+    // denial fired before ANY data query.
+    expect(queries.filter((q) => !/pg_control_system/i.test(q.sql))).toEqual([]);
+    expect(factoryCalls).toEqual(["nova_memory"]);
+
+    // (a) Matching owner-private audience: allowed agent-wide, queries
+    // the host peer's single pool.
+    const allowed = await runtime.open({
+      agentId: "focus-library",
+      context: {
+        authority: {
+          kind: "session",
+          sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+          sandboxed: false,
+          audience: { kind: "owner-private", agentId: "focus-library" },
+        },
+        assertCurrent: () => undefined,
+      },
+    });
+    const okResult = await allowed.provider.search({ query: "own memory" });
+    expect(okResult.warnings ?? []).not.toContain(
+      expect.stringMatching(/belongs to another agent/)
+    );
+    expect(factoryCalls).toEqual(["nova_memory"]);
+
+    // (c) Conversation audience: allowed, scoped to that conversation's
+    // session key ONLY (TC-430-024) — the transcript probe binds the
+    // session key as $1 on the host pool.
+    const conv = await runtime.open({
+      agentId: "focus-library",
+      context: {
+        authority: {
+          kind: "session",
+          sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+          sandboxed: false,
+          audience: {
+            kind: "conversation",
+            agentId: "focus-library",
+            sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+          },
+        },
+        assertCurrent: () => undefined,
+      },
+    });
+    await conv.provider.search({ query: "conversation probe" });
+    const transcriptProbe = queries.find((q) => /channel_transcripts/i.test(q.sql));
+    expect(transcriptProbe).toBeDefined();
+    expect(transcriptProbe!.params[0]).toBe(FOCUS_LIBRARY_CHANNEL_KEY);
+    // The denial surfaced exactly once — on the foreign handle's result
+    // (already asserted above) — and NEVER on the allowed paths' results,
+    // and the registry logger stayed clean (denials are returned to the
+    // caller, never logged as pool events).
+    expect(
+      (okResult.warnings ?? []).some((w: string) => /belongs to another agent/.test(w))
+    ).toBe(false);
+    expect(warns).toEqual([]);
+  });
+
+  it("TC-ADV-005: concurrent cold-boot interleaving coalesces onto ONE poolFactory call with zero collisions", async () => {
+    // Async-delayed factory (50ms probe latency) so five cold-boot
+    // callers overlap inside openForAgent's probe window.
+    const factoryCalls: string[] = [];
+    const warns: string[] = [];
+    const delayedFactory: PoolFactory = async (overrides) => {
+      factoryCalls.push(overrides.database);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (overrides.database !== "nova_memory") {
+        throw new Error(`unexpected database ${overrides.database}`);
+      }
+      return sharedPoolFixture().pool;
+    };
+    const registry = new AgentDbRegistry({
+      config: normalizePluginConfig(HOST_CONFIG),
+      poolFactory: delayedFactory,
+      logger: { warn: (m: string) => warns.push(m), debug: vi.fn() },
+    });
+    const config = normalizePluginConfig({});
+    process.env.EMBEDDING_CONFIG_PATH_OVERRIDE = "/nonexistent/embedding-config.json";
+    try {
+      const coderCtx = { agentId: "coder", sessionKey: CODER_SUBAGENT_KEY };
+      const gemCtx = {
+        agentId: "gem",
+        sessionKey: "agent:gem:subagent:6f2a1111-2222-3333-4444-555555555555",
+      };
+      const focusResearchCtx = {
+        agentId: "focus-research",
+        sessionKey: "agent:focus-research:discord:channel:2",
+      };
+      const focusLibraryCtx = {
+        agentId: "focus-library",
+        sessionKey: "agent:focus-library:discord:channel:1",
+      };
+
+      const search = createMemorySearchTool({ registry, config, ctx: coderCtx });
+      const get = createMemoryGetTool({ registry, ctx: focusLibraryCtx });
+      const flush = createMemoryFlushSaveTool({
+        registry,
+        ctx: { ...focusResearchCtx, memoryFlush: { flushId: "se1673-adv5-1" } },
+      });
+
+      // Five SIMULTANEOUS cold operations across the resolver's turn
+      // shapes: direct host open, search (subagent), get (focus channel),
+      // intents (subagent), flush (focus channel).
+      await Promise.all([
+        registry.openForAgent(
+          registry.resolveTurnDbAgentId({ agentId: "nova" })
+        ),
+        search.execute("c1", { query: "concurrent" }),
+        get.execute("c2", { path: "entity_facts:1" }),
+        fireIntents({
+          registry,
+          ctx: {
+            trigger: "user",
+            agentId: "gem",
+            sessionKey: "agent:gem:subagent:6f2a1111-2222-3333-4444-555555555555",
+            channelId: "discord",
+            conversationId: "adv5",
+            senderId: "sender-1",
+          },
+          promptText: "parity-probe concurrent sweep",
+          nowMs: Date.now(),
+        }),
+        flush.execute("c3", { notes: "concurrent flush note" }),
+      ]);
+
+      // All five coalesced onto 1 poolFactory("nova_memory") call.
+      expect(factoryCalls).toEqual(["nova_memory"]);
+      expect(warns.filter((w) => w.includes("same_physical_database"))).toEqual([]);
+      expect(warns.filter((w) => w.includes("no_pool"))).toEqual([]);
+      expect(registry.health().status).not.toBe("unavailable");
+      await registry.closeAll();
+    } finally {
+      delete process.env.EMBEDDING_CONFIG_PATH_OVERRIDE;
+    }
+  });
+
+  it("TC-ADV-008: synthetic canary secret never leaks into logs, health payloads, or error messages", async () => {
+    const canary = "CANARY_SECRET_718";
+    const logs: string[] = [];
+    const factoryCalls: string[] = [];
+    const registry = new AgentDbRegistry({
+      config: normalizePluginConfig({
+        ...HOST_CONFIG,
+        databaseDefaults: { password: canary },
+      }),
+      poolFactory: async (overrides) => {
+        factoryCalls.push(overrides.database);
+        // Simulate the pre-#876 failure mode on the WRONG target
+        // (coder_memory 3D000) to exercise the error/warn path shapes.
+        const err = new Error("fake open failure") as Error & { code: string };
+        err.code = overrides.database === "nova_memory" ? "X-none" : "3D000";
+        if (overrides.database === "nova_memory") return sharedPoolFixture().pool;
+        throw err;
+      },
+      logger: { warn: (m: string) => logs.push(m), debug: vi.fn(), error: (m: string) => logs.push(m) },
+    });
+    const config = normalizePluginConfig({
+      ...HOST_CONFIG,
+      databaseDefaults: { password: canary },
+    });
+    process.env.EMBEDDING_CONFIG_PATH_OVERRIDE = "/nonexistent/embedding-config.json";
+    try {
+      const coderCtx = { agentId: "coder", sessionKey: CODER_SUBAGENT_KEY };
+      const search = createMemorySearchTool({ registry, config, ctx: coderCtx });
+      const result = (await search.execute("l1", { query: "canary probe" })) as {
+        details: Record<string, unknown>;
+      };
+      // The envelope may carry a degraded warning — it must never carry
+      // the canary or a DSN.
+      const serialized = JSON.stringify(result) + logs.join("\n") + JSON.stringify(registry.health());
+      expect(serialized).not.toContain(canary);
+      expect(serialized).not.toContain("postgres://");
+      // Reason codes only (the #408 credential rule), on every warn line.
+      for (const line of logs) {
+        expect(line).not.toContain(canary);
+      }
+    } finally {
+      delete process.env.EMBEDDING_CONFIG_PATH_OVERRIDE;
+    }
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TC-876-010: LIVE scratch-DB integration (real pg.Pool, real SQL, real
+// embedder). Follows the approved c3b-live staging pattern: peer-auth
+// socket, throwaway databases prefixed nova_mind_718_nmm_*, created per
+// run, swept before and dropped after (WITH FORCE), template1 (which
+// carries pgvector) as the default template. NEVER touches production
+// databases; skipped entirely when the local cluster socket is absent.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const LIVE_SOCKET = "/var/run/postgresql";
+const LIVE_AVAILABLE = nodeFs.existsSync(nodePath.join(LIVE_SOCKET, ".s.PGSQL.5432"));
+const LIVE_PREFIX = `nova_mind_718_nmm_${process.pid.toString(36)}${Date.now()
+  .toString(36)
+  .slice(-4)}`;
+
+describe.skipIf(!LIVE_AVAILABLE)("nova-mind#876 live: TC-876-010 real scratch-DB integration", () => {
+  let adminPool: AgentPoolLike;
+  const createdDatabases: string[] = [];
+
+  /** One admin statement on the peer-auth socket (database postgres). */
+  async function adminQuery(sql: string): Promise<Record<string, unknown>[]> {
+    const result = await adminPool.query(sql);
+    return result.rows ?? [];
+  }
+
+  beforeAll(async () => {
+    adminPool = (await createPool({
+      database: "postgres",
+      host: LIVE_SOCKET,
+      user: nodeOs.userInfo().username,
+    })) as unknown as AgentPoolLike;
+    // Pre-run sweep: drop crashed-run leftovers from any previous run.
+    const rows = await adminQuery(
+      `SELECT datname FROM pg_database WHERE datname LIKE 'nova_mind_718_nmm_%'`
+    );
+    for (const row of rows) {
+      await adminQuery(`DROP DATABASE IF EXISTS "${row.datname}" WITH (FORCE)`);
+    }
+    // Default template = template1 (carries pgvector — the c3b-live
+    // derivation; no CREATE EXTENSION is ever run outside throwaways).
+    const name = `${LIVE_PREFIX}_scratch`;
+    await adminQuery(`CREATE DATABASE "${name}"`);
+    createdDatabases.push(name);
+    // Real schema DDL for the surfaces under test, applied the installer
+    // way (psql + ON_ERROR_STOP via applyRealDdl).
+    await applyRealDdl({
+      database: name,
+      objects: ["memory_embeddings", "nova_intents", "nova_flush_notes", "memory_type_priorities"],
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const name of createdDatabases) {
+      await adminQuery(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    }
+    // In-suite leak proof: zero leftover scratch DBs from this prefix.
+    const rows = await adminQuery(
+      `SELECT count(*)::int AS n FROM pg_database WHERE datname LIKE 'nova_mind_718_nmm_%'`
+    );
+    expect(Number((rows[0] as { n?: unknown })?.n ?? 0)).toBe(0);
+    await (adminPool as unknown as { end: () => Promise<void> }).end();
+  }, 120_000);
+
+  it(
+    "TC-876-010: real memory_search / intent / fireIntents / memory_flush_save from nova, coder and focus-library all succeed on the scratch DB",
+    async () => {
+      const scratchDb = createdDatabases[0];
+      const logs: string[] = [];
+      const registry = new AgentDbRegistry({
+        config: normalizePluginConfig({
+          agentDatabases: { nova: { database: scratchDb } },
+        }),
+        // The plugin's REAL factory (createPool) — no injection.
+        poolFactory: async (overrides) =>
+          (await createPool(overrides)) as unknown as AgentPoolLike,
+        logger: { warn: (m: string) => logs.push(m), debug: vi.fn(), error: (m: string) => logs.push(m) },
+      });
+      const config = normalizePluginConfig({});
+      const factoryDatabases: string[] = [];
+      try {
+        // Seed ONE real embedding row with the real embedder so the
+        // hybrid engine has something to find: vector + keyword halves.
+        const vector = await embedQuery("se1673 scratch fixture note about routing parity");
+        const seeded = await registry.withAgent("nova", async (pool) => {
+          const result = await pool.query(
+            `INSERT INTO memory_embeddings (source_type, source_id, content, embedding, embedding_model) ` +
+              `VALUES ('lesson', 'SE1673-1', $1, $2::vector, $3) RETURNING id`,
+            [
+              "se1673 scratch fixture note about routing parity",
+              JSON.stringify(vector),
+              SUPPORTED_EMBEDDING_MODEL,
+            ]
+          );
+          return (result.rows ?? []).length;
+        });
+        expect(seeded).toBe(1);
+
+        const contexts = [
+          {
+            label: "host peer (nova, main)",
+            ctx: {
+              agentId: "nova",
+              sessionKey: "agent:nova:discord:channel:900",
+              memoryAudience: { kind: "owner-private", agentId: "nova" },
+            },
+          },
+          {
+            label: "named subagent (coder)",
+            ctx: {
+              agentId: "coder",
+              sessionKey: CODER_SUBAGENT_KEY,
+              memoryAudience: { kind: "owner-private", agentId: "coder" },
+            },
+          },
+          {
+            label: "channel-bound focus-library",
+            ctx: {
+              agentId: "focus-library",
+              sessionKey: FOCUS_LIBRARY_CHANNEL_KEY,
+              memoryAudience: { kind: "owner-private", agentId: "focus-library" },
+            },
+          },
+        ];
+
+        for (const { label, ctx } of contexts) {
+          // Real memory_search: hybrid engine finds the seeded row.
+          const search = createMemorySearchTool({ registry, config, ctx });
+          const searchResult = (await search.execute("s1", {
+            query: "routing parity",
+          })) as { details: { results: Array<{ path?: string; snippet?: string }>; warning?: string } };
+          expect(
+            searchResult.details.results.length,
+            `${label}: hybrid search must find the seeded row`
+          ).toBeGreaterThanOrEqual(1);
+          expect(searchResult.details.results[0]?.snippet).toMatch(/routing parity/);
+
+          // Real intent create + list.
+          const intentTool = createIntentTool({ registry, ctx });
+          const created = (await intentTool.execute("s2", {
+            action: "create",
+            description: `${label} live intent`,
+            triggerKeywords: ["live-parity"],
+          })) as { details: { id?: string; error?: string } };
+          expect(created.details.error).toBeUndefined();
+          const listed = (await intentTool.execute("s3", { action: "list" })) as {
+            details: { intents: Array<{ description: string }> };
+          };
+          expect(
+            listed.details.intents.some((i) => i.description === `${label} live intent`)
+          ).toBe(true);
+
+          // Real fireIntents: the created intent fires on a matching prompt.
+          const injected = await fireIntents({
+            registry,
+            ctx: {
+              trigger: "user",
+              agentId: String(ctx.agentId),
+              sessionKey: String(ctx.sessionKey),
+              channelId: "discord",
+              conversationId: "tc876-010",
+              senderId: "sender-live",
+            },
+            promptText: "please check live-parity now",
+            nowMs: Date.now(),
+          });
+          // Derivation: the intent's description is `<label> live intent`
+          // and the injection line is `Standing intent (created ...): <description>`.
+          expect(injected).toMatch(/Standing intent/);
+          expect(injected).toMatch(/live intent/);
+
+          // Real memory_flush_save (flush run context).
+          const flush = createMemoryFlushSaveTool({
+            registry,
+            ctx: { ...ctx, memoryFlush: { flushId: `se1673-${label.replace(/\W+/g, "-")}` } },
+          });
+          const flushResult = (await flush.execute("s4", {
+            notes: `${label} live flush note`,
+          })) as { details: { status?: string; error?: string } };
+          expect(flushResult.details.status).toBe("ok");
+        }
+
+        // Registry health: the single scratch pool is ready — zero 3D000,
+        // zero unprovisioned warnings across every turn shape.
+        const health = registry.health();
+        expect(health.status).toBe("ready");
+        expect(health.details.readyCount).toBe(1);
+        expect(logs.filter((l) => l.includes("unprovisioned"))).toEqual([]);
+        expect(logs.filter((l) => l.includes("3D000"))).toEqual([]);
+        expect(logs.join("\n")).not.toContain("coder_memory");
+        expect(logs.join("\n")).not.toContain("focus_library_memory");
+      } finally {
+        await registry.closeAll();
+      }
+    },
+    180_000
+  );
 });

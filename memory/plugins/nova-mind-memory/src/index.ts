@@ -45,7 +45,7 @@ import {
   INTENT_PARAMETERS,
   type IntentTurnContext,
 } from "./intents.js";
-import { resolveAgentIdFromSessionKey } from "./agent-db.js";
+import { resolveAgentIdFromSessionKey, resolveDbAgentId } from "./agent-db.js";
 import {
   runMaintenanceCycle,
   getMaintenanceState,
@@ -336,7 +336,13 @@ export default function register(api: PluginApi): void {
     if (!cleanedBody.includes(MAINTENANCE_EVENT_TEXT)) {
       return undefined;
     }
-    const agentId = ctx.agentId ?? resolveAgentIdFromSessionKey(ctx.sessionKey) ?? "main";
+    // #876: maintenance cycles key on the DB-OWNING agent — a subagent
+    // or focus-* turn claiming the cron maintenance event must sweep the
+    // host peer's database, not a <subagent>_memory that 3D000-fails.
+    const agentId = registry.resolveTurnDbAgentId({
+      agentId: ctx.agentId,
+      sessionKey: ctx.sessionKey,
+    });
     if (!getMaintenanceState(registry).enabled) {
       // Parity with dreaming.ts:629-631: a disabled job still CLAIMS the
       // cron turn so no model call happens on a disabled schedule.
@@ -469,14 +475,17 @@ export default function register(api: PluginApi): void {
       const state = getMaintenanceState(registry);
       const args = (ctx.args ?? "").trim();
       const first = args.split(/\s+/)[0]?.toLowerCase() ?? "";
-      // D12 fix loop (nova-mind#860, TC-430-057/058): the persistence
-      // agentId must follow the session's REAL agent — the hardcoded
-      // "main" probed an unprovisioned agent on every peer/staging host
-      // (nova-staging), dropping the toggle entirely. Resolution order:
-      // the session's own agent, then the first configured agentDatabases
-      // key, then the OS user (the <user>_memory convention), else main.
+      // D12 fix loop (nova-mind#860, TC-430-057/058) + #876: the
+      // persistence agentId must follow the session's REAL agent — the
+      // hardcoded "main" probed an unprovisioned agent on every
+      // peer/staging host (nova-staging), dropping the toggle entirely.
+      // Resolution order: the turn-aware #876 resolver (a subagent or
+      // focus-* turn resolves to the host peer's database), then — only
+      // when it identifies nothing, the same agentless-operator case D12
+      // fixed — the first configured agentDatabases key, then the OS user
+      // (the <user>_memory convention), else main.
       const persistenceAgentId =
-        ctx.agentId ??
+        resolveDbAgentId({ agentId: ctx.agentId, config }) ??
         Object.keys(config.agentDatabases)[0] ??
         userInfo().username ??
         "main";
@@ -541,12 +550,21 @@ export function createIntentTool(params: {
   execute: (id: string, raw: unknown) => Promise<AgentToolResult<unknown>>;
 } {
   const ctx = params.ctx ?? {};
-  const agentId =
+  // #876: the SESSION agent id rides the turn context (lineage: who created
+  // the intent — coder, focus-library — recorded in scope/source fields);
+  // the DB-OWNING id routes the registry calls below, so unmapped
+  // subagent and focus-* turns persist intents in the host peer's
+  // database instead of 3D000-failing on <subagent>_memory.
+  const sessionAgentId =
     (typeof ctx.agentId === "string" && ctx.agentId.trim() ? ctx.agentId : undefined) ??
     resolveAgentIdFromSessionKey(typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined) ??
     "main";
+  const dbAgentId = params.registry.resolveTurnDbAgentId({
+    agentId: ctx.agentId,
+    sessionKey: ctx.sessionKey,
+  });
   const turn: IntentTurnContext = {
-    agentId,
+    agentId: sessionAgentId,
     sessionKey: typeof ctx.sessionKey === "string" ? ctx.sessionKey : undefined,
     channelId: typeof ctx.channelId === "string" ? ctx.channelId : undefined,
     chatId: typeof ctx.chatId === "string" ? ctx.chatId : undefined,
@@ -571,19 +589,19 @@ export function createIntentTool(params: {
           // Wrapped per #869: createIntent resolves a NovaIntent or an
           // { error } record — both are details payloads, never raw returns.
           return jsonToolResult(
-            await createIntent({ registry: params.registry, agentId, input, ctx: turn })
+            await createIntent({ registry: params.registry, agentId: dbAgentId, input, ctx: turn })
           );
         }
         if (action === "list") {
           const status = typeof input.status === "string" ? input.status : undefined;
           return jsonToolResult({
-            intents: await listIntents({ registry: params.registry, agentId, status }),
+            intents: await listIntents({ registry: params.registry, agentId: dbAgentId, status }),
           });
         }
         if (action === "cancel") {
           const cancelled = await cancelIntent({
             registry: params.registry,
-            agentId,
+            agentId: dbAgentId,
             id: String(input.id ?? ""),
           });
           return cancelled

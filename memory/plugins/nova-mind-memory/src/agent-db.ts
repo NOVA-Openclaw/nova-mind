@@ -539,6 +539,39 @@ export class AgentDbRegistry {
   }
 
   /**
+   * Resolve the DB-OWNING agent id for one session turn (nova-mind#876):
+   * the id every registry call (openForAgent/withAgent) must key on.
+   *
+   * WHY a registry method and not a bare helper call at each surface: the
+   * registry already owns the normalized config, so every caller routes
+   * through ONE seam — the redirect rules can never drift between tools,
+   * intents, flush and the provider runtime (TC-876-007's parity).
+   * Semantics are resolveDbAgentId's decision order (explicit mapping
+   * wins; subagent/focus turns redirect to the host peer); the "main"
+   * fallback preserves each caller's legacy chain for agentless,
+   * non-subagent turns.
+   *
+   * @param params.agentId    raw ctx.agentId (any shape tolerated)
+   * @param params.sessionKey raw ctx.sessionKey (any shape tolerated)
+   * @param params.hostPeer   optional host-peer override (tests / hook)
+   * @returns the DB-owning agent id (never undefined)
+   */
+  resolveTurnDbAgentId(params: {
+    agentId?: unknown;
+    sessionKey?: unknown;
+    hostPeer?: string;
+  }): string {
+    return (
+      resolveDbAgentId({
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        hostPeer: params.hostPeer,
+        config: this.config,
+      }) ?? "main"
+    );
+  }
+
+  /**
    * Get or create the registry entry for an agent, probing on first open.
    * NEVER throws for connection/collision problems — the entry's status
    * carries them, so the gateway always finishes booting (TC-430-080/086).

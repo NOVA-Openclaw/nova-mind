@@ -407,8 +407,15 @@ export async function fireIntents(params: {
   nowMs?: number;
 }): Promise<string | undefined> {
   if (!isEligibleIntentTurn(params.ctx)) return undefined;
-  const agentId =
-    params.ctx.agentId ?? resolveAgentIdFromSessionKey(params.ctx.sessionKey) ?? "main";
+  // #876: pool routing keys on the DB-OWNING agent (subagent/focus turns
+  // share the host peer's database — resolveTurnDbAgentId); row scoping in
+  // this store is channel/sender-based (channel_scope/sender_scope/source_
+  // session_id), never agent-keyed, so ONLY withAgent's target changes and
+  // intent visibility semantics stay exactly as before.
+  const agentId = params.registry.resolveTurnDbAgentId({
+    agentId: params.ctx.agentId,
+    sessionKey: params.ctx.sessionKey,
+  });
   const now = params.nowMs ?? Date.now();
 
   const rows = await params.registry.withAgent(agentId, async (pool: AgentPoolLike) => {

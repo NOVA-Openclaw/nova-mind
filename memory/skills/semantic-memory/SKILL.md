@@ -63,7 +63,7 @@ import json
 import urllib.request
 from psycopg2 import connect
 
-# Database name is dynamic: ${USER//-/_}_memory (e.g., nova_memory, argus_memory)
+# Database name is dynamic: ${USER//-/_}_memory (e.g., nova_memory, newhart_memory, graybeard_memory, victoria_memory)
 # Uses PG* environment variables set by ~/.openclaw/lib/pg_env.py or pg-env.sh
 def get_db_name() -> str:
     return os.environ.get("PGDATABASE", f"{os.environ.get('USER', 'nova').replace('-', '_')}_memory")

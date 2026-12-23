@@ -13,7 +13,7 @@ These workflows accompany the **AWL Getting Started Guide** (`~/.openclaw/worksp
 ```bash
 nova-workflow run workflows/getting-started/hello-world.awl.yaml \
   --var name="Nova" \
-  --var agent_name="scribe"
+  --var agent_name="nova"
 ```
 
 ### 2. write-with-approval.awl.yaml

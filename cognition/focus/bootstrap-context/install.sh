@@ -76,12 +76,57 @@ else
 fi
 echo ""
 
+# sync_fallback_files <fallback_src_dir> <fallback_target_dir>
+# Copy emergency fallback *.md files into the target directory, skipping
+# files whose content is already identical.  #881: when an existing target
+# file is chattr +i immutable or unwritable (e.g. root:root 0444
+# ~/.openclaw/bootstrap-fallback/AGENTS.md), never silently swallow the
+# failure and never let a raw `cp` abort — emit an actionable diagnostic
+# and continue copying the writable sibling files.
+sync_fallback_files() {
+    local src_dir="$1"
+    local tgt_dir="$2"
+    local copied=0 skipped=0 locked=0
+    local src_file tgt_file src_hash tgt_hash attrs
+
+    for src_file in "$src_dir/"*.md; do
+        [ -f "$src_file" ] || continue
+        tgt_file="$tgt_dir/$(basename "$src_file")"
+        if [ -f "$tgt_file" ]; then
+            src_hash=$(sha256sum "$src_file" | awk '{print $1}')
+            tgt_hash=$(sha256sum "$tgt_file" | awk '{print $1}')
+            if [ "$src_hash" = "$tgt_hash" ]; then
+                skipped=$((skipped + 1))
+                continue
+            fi
+            # Immutable (chattr +i, lsattr attribute field 1 only — never
+            # match 'i' in the file path) or unwritable target.
+            attrs=$(lsattr -d "$tgt_file" 2>/dev/null | awk '{print $1}') || true
+            if [ ! -w "$tgt_file" ] || { [ -n "$attrs" ] && printf '%s' "$attrs" | grep -q 'i'; }; then
+                echo "⚠️  WARNING: fallback target is immutable/unwritable — NOT updated:"
+                echo "    target: $tgt_file"
+                echo "    source: $src_file"
+                echo "    fix:    sudo chattr -i $tgt_file"
+                echo "            sudo install -o root -g root -m 0444 $src_file $tgt_file"
+                echo "            sudo chattr +i $tgt_file"
+                locked=$((locked + 1))
+                continue
+            fi
+        fi
+        if cp "$src_file" "$tgt_file" 2>/dev/null; then
+            copied=$((copied + 1))
+        else
+            echo "⚠️  WARNING: could not copy $src_file -> $tgt_file"
+            locked=$((locked + 1))
+        fi
+    done
+    echo "✅ Fallback files: $copied copied, $skipped unchanged, $locked not updated (immutable/unwritable)"
+}
+
 # Create fallback directory
-echo "Creating fallback directory..."
 mkdir -p "$FALLBACK_DIR"
 if [ -d "$SCRIPT_DIR/fallback" ]; then
-    cp "$SCRIPT_DIR/fallback/"*.md "$FALLBACK_DIR/" 2>/dev/null || true
-    echo "✅ Fallback files copied"
+    sync_fallback_files "$SCRIPT_DIR/fallback" "$FALLBACK_DIR"
 else
     echo "⚠️  No fallback files found (optional)"
 fi

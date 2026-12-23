@@ -2,7 +2,7 @@
 
 > **Current Ecosystem Topology (`nova-mind#850`, `#718`, `#876`, `#810`):**
 > - **Dedicated per-peer databases:** In the current multi-peer production topology, each peer agent (`nova`, `newhart`, `graybeard`, `victoria`) owns its own dedicated PostgreSQL database (`nova_memory`, `newhart_memory`, `graybeard_memory`, `victoria_memory`) on port `5432` — peer databases are **no longer** aliased onto `nova_memory` (contrast the historical pgbouncer table below). Shared `UNIVERSAL`/`GLOBAL`/`DOMAIN` bootstrap context rows, `ai_models`, and `recommended_model_for_domain()` recommendations federate live from `shared_memory` via `postgres_fdw` (see [`../../database/BOOTSTRAP-FDW-REPLICATION.md`](../../database/BOOTSTRAP-FDW-REPLICATION.md)), and inter-agent messaging uses the dedicated `agent_chat` database (`#320`/`#579`).
-> - **Host-peer routing for subagents & channel-bound `focus-*` agents (`nova-mind#876`):** Spawned subagents (`:subagent:` session keys — named `coder`/`gem`/`scribe`/`gidget` or same-agent `Focus[<domain>]` threads) and dedicated channel-bound `focus-<slug>` route agents (`focus-library`, `focus-research`, `focus-law`, `nova-mind#718`) do **not** own separate `<subagent>_memory` / `<focus>_memory` databases and require **no** pgbouncer aliases. Inside `nova-mind-memory`, `AgentDbRegistry.resolveTurnDbAgentId()` / `resolveDbAgentId()` automatically redirects unmapped subagent and `^focus-*` turns to the **host peer's** `<parent>_memory` pool (resolved via `resolveHostPeerDbAgent()`: explicit override → `osUser` in `agentDatabases` → `databaseDefaults.user` → single-entry `agentDatabases` → `osUser`) while keeping `sessionAgentId` for `resolveReadScope` audience isolation (`TC-430-025`) and intent/flush lineage (`nova_flush_notes.agent_id`). An explicit `agentDatabases.<id>` override in `openclaw.json` still wins if a subagent or focus agent is ever given its own database (`TC-876-005`).
+> - **Host-peer routing for subagents & channel-bound `focus-*` agents (`nova-mind#876`):** Spawned subagents (`:subagent:` session keys — same-agent `Focus[<domain>]` threads and legacy named keys) and dedicated channel-bound `focus-<slug>` route agents (`focus-library`, `focus-research`, `focus-law`, `nova-mind#718`) do **not** own separate `<subagent>_memory` / `<focus>_memory` databases and require **no** pgbouncer aliases. Inside `nova-mind-memory`, `AgentDbRegistry.resolveTurnDbAgentId()` / `resolveDbAgentId()` automatically redirects unmapped subagent and `^focus-*` turns to the **host peer's** `<parent>_memory` pool (resolved via `resolveHostPeerDbAgent()`: explicit override → `osUser` in `agentDatabases` → `databaseDefaults.user` → single-entry `agentDatabases` → `osUser`) while keeping `sessionAgentId` for `resolveReadScope` audience isolation (`TC-430-025`) and intent/flush lineage (`nova_flush_notes.agent_id`). An explicit `agentDatabases.<id>` override in `openclaw.json` still wins if a subagent or focus agent is ever given its own database (`TC-876-005`).
 > - **Same-brain Focus write access (`nova-mind#810`):** Because Focus threads and `focus-*` route agents execute as the host peer role (`nova`), legacy subagent-only `protect_library_*` and `protect_research_*` write-guard triggers were removed in pre-migration `011` (`database/pre-migrations/011-drop-library-research-write-guards.sql`), while peer `SOUL` protection (`protect_bootstrap_context_writes_v2()`) remains enforced.
 >
 > The pgbouncer configuration sections below are retained as a reference for deployments that route multiple logical `<user>_memory` names to a shared database through pgbouncer on port `6432`.
@@ -35,14 +35,14 @@ Only agents that need persistent database access have aliases configured:
 | Database Name | Target | Agent | Rationale |
 |---------------|--------|-------|-----------|
 | `nova_memory` | nova_memory | NOVA | Primary agent, memory owner |
-| `newhart_memory` | nova_memory | Newhart | Peer agent, runs persistently |
-| `argus_memory` | nova_memory | Argus | Security agent, logs findings |
-| `quill_memory` | nova_memory | Quill | Creative Writing agent, needs context |
+| `newhart_memory` | nova_memory | Newhart | Historical alias (now dedicated `newhart_memory`) |
+| `argus_memory` | nova_memory | Argus *(retired)* | Historical example — now `Focus[Information Security]` on `nova_memory` |
+| `quill_memory` | nova_memory | Quill *(retired)* | Historical example — now `Focus[Creative Writing]` on `nova_memory` |
 | `nova_staging_memory` | nova_staging_memory | (testing) | Isolated staging environment |
 
 ### Why Not All Agents?
 
-Most subagents (Coder, Gidget, Scout, Scribe, etc.) are **ephemeral**:
+Same-agent `Focus[<Domain>]` threads are **ephemeral** (and share their host peer's `<parent>_memory` DB via `#876`):
 - Spawn, complete a task, and exit
 - Don't connect to the database directly
 - Report back to NOVA who handles memory storage

@@ -101,19 +101,19 @@ In `~/.openclaw/openclaw.json`, agent definitions live under the keyed `agents.e
           ]
         },
         "subagents": {
-          "allowAgents": ["coder", "gidget", "scout"]
+          "allowAgents": ["focus-library", "focus-research", "focus-law"]
         }
       },
-      "scout": {
+      "focus-research": {
         "model": {
           "primary": "google/gemini-3.8-flash",
           "fallbacks": ["openrouter/google/gemini-3.8-flash"]
         }
       },
-      "gidget": {
+      "focus-library": {
         "model": {
-          "primary": "openai/gpt-6.2-sol",
-          "fallbacks": ["openrouter/openai/gpt-6.2-sol"]
+          "primary": "google/gemini-3.8-flash",
+          "fallbacks": ["openrouter/google/gemini-3.8-flash"]
         }
       }
     }
@@ -197,8 +197,8 @@ openclaw gateway status
 # (From within an OpenClaw session)
 agents_list
 
-# Test subagent spawn
-sessions_spawn(agentId="scout", task="Test: confirm you can spawn and respond")
+# Test same-agent Focus spawn (omitting agentId; model/thinking from recommended_model_for_domain())
+sessions_spawn(label="Focus[Research]", task="Test: confirm you can spawn and respond")
 ```
 
 ## Advanced Configuration

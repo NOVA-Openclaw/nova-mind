@@ -266,7 +266,7 @@ Dynamic context generation for agent delegation decisions. The `generate-delegat
 Provides agents with "who can help" and "how work flows" knowledge for effective delegation.
 
 ### [System-Level Controls](docs/system-level-controls.md)
-OS-level mechanisms that enforce agent role boundaries independent of policy or convention. Covers the global git pre-push hook as a concrete example: it reads `OPENCLAW_AGENT_ID` (injected by OpenClaw at runtime) to enforce the delegation model at the system level — Gidget can push anything, Coder/Scribe can push feature branches, all other agents are blocked. Works alongside GitHub branch protection for layered enforcement.
+OS-level mechanisms that enforce agent role boundaries independent of policy or convention. Covers the global git pre-push hook as a historical example (`nova-mind#718`/`#885` retired the named `Gidget`/`Coder`/`Scribe` subagents in favor of same-self `Focus[<Domain>]` threads and the four peers `nova`, `newhart`, `graybeard`, `victoria`). Works alongside GitHub branch protection for layered enforcement.
 
 ## Philosophy
 
@@ -306,7 +306,7 @@ We contribute patches back to upstream [Clawdbot](https://github.com/clawdbot/cl
 
 **Solution:** Pass `CLAWDBOT_AGENT_ID` environment variable to subagent processes.
 
-**Impact:** Enables patterns like "Gidget is authorized to push to git, but NOVA must delegate to Gidget."
+**Impact:** Enables scoped role-based authorization patterns (historically e.g. a dedicated git-ops subagent; post-`#718` handled via `Focus[Version Control]`).
 
 **Patch:** [nova-mind/memory/](https://github.com/NOVA-Openclaw/nova-mind/tree/main/memory) — formerly in the `nova-memory` repo.
 

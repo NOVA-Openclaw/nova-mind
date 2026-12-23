@@ -17,7 +17,7 @@ This guide shows you how to integrate and use the Agent Workflow Language (AWL) 
 Before you start, ensure you have:
 
 - [ ] **nova-mind** (with the `cognition/` subsystem) installed and running
-- [ ] At least **one agent** (like `newhart` or `scribe`) available for tasks
+- [ ] At least **one agent** (e.g. peer `newhart`, or a `Focus[<Domain>]` spawn / channel-bound `focus-*` route) available for tasks
 - [ ] **Database access** (PostgreSQL with nova_memory schema)
 - [ ] **Agent chat system** configured (for notifications)
 - [ ] Basic familiarity with **YAML** syntax

@@ -57,12 +57,12 @@ INSERT INTO agents (
     access_method, access_details, skills,
     collaborative, persistent, instantiation_sop
 ) VALUES (
-    'coder-agent', 
-    'Specialized coding agent with Ralph Loop patterns',
+    'focus-software-dev',
+    'Software Development Focus route example (post-#718 Focus[<Domain>] model)',
     'coding',
     'openai', 'openai/gpt-6.2-sol',
     'openclaw_session', 
-    '{"session_key": "agent:coder:main", "workspace": "~/.openclaw/workspace"}',
+    '{"session_key": "agent:nova:subagent:focus-software-dev", "workspace": "~/.openclaw/workspace"}',
     ARRAY['git', 'code-review', 'debugging', 'refactoring'],
     false, -- Task-based, not collaborative
     false, -- Ephemeral, spawned on-demand  
@@ -82,24 +82,24 @@ Nova-cognition's jobs system uses nova-memory's database for persistence and coo
 
 ```sql
 -- Example: Research → Analysis → Decision pipeline
--- Step 1: NOVA creates research job for Scout agent
+-- Step 1: NOVA creates research job for Focus[Research] / focus-research
 INSERT INTO agent_jobs (
     agent_name, requester_agent, job_type, title, topic,
     notify_agents, root_job_id
 ) VALUES (
-    'scout', 'nova', 'research', 
+    'focus-research', 'nova', 'research',
     'Analyze sustainable materials for art installation',
     'sustainable art materials research burning man',
     ARRAY['analysis-agent'], -- Route to analysis next
     currval('agent_jobs_id_seq') -- Self-reference as root
 );
 
--- Step 2: Scout completes research, system auto-creates analysis job
+-- Step 2: focus-research completes research, system auto-creates analysis job
 INSERT INTO agent_jobs (
     agent_name, requester_agent, job_type, title, topic,
     parent_job_id, root_job_id, notify_agents
 ) VALUES (
-    'analysis-agent', 'scout', 'analysis',
+    'analysis-agent', 'focus-research', 'analysis',
     'Analyze feasibility of sustainable materials research',
     'sustainable art materials research burning man',  
     1, 1, -- Parent and root job IDs
@@ -378,7 +378,7 @@ workflow = {
 INSERT INTO agent_jobs (
     agent_name, requester_agent, job_type, title, topic, notify_agents
 ) VALUES (
-    'scout', 'nova', 'research',
+    'focus-research', 'nova', 'research',
     'Sustainable materials research for Burning Man art',
     'sustainable materials burning man art installation', 
     ARRAY['analysis-agent', 'nova']
@@ -386,22 +386,22 @@ INSERT INTO agent_jobs (
 ```
 
 ```python
-# 5. Scout agent spawned with memory context
-scout_context = {
+# 5. Focus[Research] spawned with memory context (omitting agentId, label="Focus[Research]")
+research_context = {
     "previous_research": await query_memory("sustainable materials research"),
     "burning_man_context": await query_memory("burning man projects"),  
     "methodology": await get_sop("research-methodology"),
     "task": "Research sustainable materials for art installation"
 }
 
-scout_agent = await spawn_subagent("scout", scout_context)
+research_focus = await sessions_spawn(label="Focus[Research]", task=research_context)
 ```
 
 ```sql
--- 6. Scout completes research, stores findings
+-- 6. Focus[Research] completes research, stores findings attributed to nova
 INSERT INTO entity_facts (entity_id, key, value, source) VALUES
     ((SELECT id FROM entities WHERE name = 'burning-man'), 'sustainable_materials', 
-     'Bamboo, recycled steel, solar panels, biodegradable plastics', 'scout-research-2026-02-08');
+     'Bamboo, recycled steel, solar panels, biodegradable plastics', 'nova-research-2026-02-08');
 
 -- 7. Job completion triggers notification
 UPDATE agent_jobs SET 
@@ -430,7 +430,7 @@ async def handle_job_completion(job_id: int):
 -- 9. Final memory update with complete context
 INSERT INTO events (event, participants, metadata) VALUES (
     'Completed sustainable materials research for Burning Man project',
-    ARRAY['nova', 'scout', 'analysis-agent', 'user'],
+    ARRAY['nova', 'focus-research', 'analysis-agent', 'user'],
     '{"materials_found": 4, "research_duration": "2 hours", "confidence": 0.9}'
 );
 ```

@@ -128,11 +128,11 @@
 | channel_activity | Tracks last message per channel for idle detection. Read/write: NOVA, Newhart. | 3 |
 | channel_sessions | - | 16 |
 | channel_transcripts | - | 14 |
-| comms_checks | Individual Hermes check run results. Each row = one social/email/digest check. Replaces memory/hermes-*.md files. Owner: Communications domain (hermes). | 11 |
-| comms_digests | Daily/weekly communications digests. Replaces hermes-social-digest-*.md and NOVA_Comms_Digest_*.html. Owner: Communications domain (hermes). | 11 |
-| comms_items | Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs). Dedupe key `(platform, item_id)`. Will replace the inbound-lifecycle role of `social_interactions` once migration 164 folds/removes it (issue #474) — as of the #506 audit, migration 164 has not yet run against production and `social_interactions` is still live (see row below). Owner: Communications domain (hermes). | 12 |
-| comms_responses | Approval-gate sub-lifecycle for outbound responses to inbound X/Nostr mentions and DMs. 1:1 linked to `comms_items` (issue #474). Owner: NOVA Operations (approval), Communications domain (draft creation). | 9 |
-| comms_state | Per-platform communications tracking state (seen IDs, cursors). Replaces hermes-social-state.json. Owner: Communications domain (hermes). | 5 |
+| comms_checks | Individual `Focus[Communications]` check run results. Each row = one social/email/digest check. Advisory domain owner: `Focus[Communications]` (running as DB user `nova`). | 11 |
+| comms_digests | Daily/weekly communications digests (`NOVA_Comms_Digest_*.html`; `generated_by DEFAULT 'nova'`, `#885`). Advisory domain owner: `Focus[Communications]` (running as DB user `nova`). | 11 |
+| comms_items | Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs). Dedupe key `(platform, item_id)`. Will replace the inbound-lifecycle role of `social_interactions` once migration 164 folds/removes it (issue #474) — as of the #506 audit, migration 164 has not yet run against production and `social_interactions` is still live (see row below). Advisory domain owner: `Focus[Communications]` (running as DB user `nova`). | 12 |
+| comms_responses | Approval-gate sub-lifecycle for outbound responses to inbound X/Nostr mentions and DMs. 1:1 linked to `comms_items` (issue #474). Advisory domain owners: `Focus[NOVA Operations]` (approval), `Focus[Communications]` (draft creation). | 9 |
+| comms_state | Per-platform communications tracking state (seen IDs, cursors). Advisory domain owner: `Focus[Communications]` (running as DB user `nova`). | 5 |
 | d100_roll_log | Roll history for motivation_d100 (issue #358), populated by a trigger on motivation_d100. Used by the Proactive Mode gate check to force a D100 roll after 12h regardless of other steps' state. `announced_at` (issue #432) tracks deterministic cron-based announcement to #proactive-mode, decoupled from the heartbeat LLM turn. | 4 |
 | entities | People, AIs, organizations. NOVA has full access. Use entity_facts for attributes. | 22 |
 | entity_credibility | Computed per-(entity, domain) source credibility (S axis of S×D×V). NEVER hand-assigned — derived from claim track record + verification events; recomputed by a daily maintenance script. Domain taxonomy reuses `entity_facts.category` vocabulary + `agent_domains` topics; `_global` is the fallback. **Not declared in `database/schema.sql` or any migration file — flagged during the #506 audit for the schema/Database domain owner to add.** | 10 |
@@ -170,8 +170,8 @@
 | memory_embeddings | 1024-dim `snowflake-arctic-embed2` vector embeddings + GIN FTS corpus for semantic memory search (`embedding_model` provenance column added in migration `090`, `#430`). Consumed by `nova-mind-memory` and `proactive-recall.py`. | 10 |
 | memory_embeddings_archive | Archived vector embeddings from semantic memory system. Historical embeddings for backup/analysis. | 11 |
 | memory_type_priorities | Priority weights for semantic recall by `source_type` (`numeric(3,2) DEFAULT 1.00`). Consumed by both `proactive-recall.py` (`turn-context`) and `nova-mind-memory` (`AgentDbRegistry.typePrioritiesFor(agentId)`, 60s TTL cache, overridden by `openclaw.json` `memory_type_priorities`, `#869`). Higher = more likely to surface. NOVA can modify. | 5 |
-| music_analysis | Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Managed by Erato. | 11 |
-| music_library | Music-specific metadata extending media_consumed. Managed by Erato. | 37 |
+| music_analysis | Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Advisory domain owner: `Focus[Music]` (running as DB user `nova`). | 11 |
+| music_library | Music-specific metadata extending media_consumed. Advisory domain owner: `Focus[Music]` (running as DB user `nova`). | 37 |
 | music_works | Original music compositions (AI-generated or human-composed). Complements music_library which holds collected external sources. | 42 |
 | nova_flush_notes | Pre-compaction flush notes written by `memory_flush_save` (`UNIQUE (flush_id)`, `vector(1024)` + GIN FTS, migration `095`, `#430`). Searchable and addressable (`flush_note:<flush_id>`) under owner-private/operator scopes. | 8 |
 | nova_intents | Per-agent standing-intent store for `nova-mind-memory` (`intent` tool + read-only every-boot import from `openclaw-agent.sqlite`, migration `091`, `#430`). | 17 |

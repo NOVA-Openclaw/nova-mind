@@ -1,5 +1,7 @@
 # System-Level Controls: Enforcing Agent Role Boundaries
 
+> **Post-`#718`/`#885` Roster Note:** The named subagents (`gidget`, `coder`, `scribe`) shown in the historical `~/.config/git/hooks/pre-push` example below are **retired**; current orchestration uses same-self `Focus[<Domain>]` spawns (omitting `agentId`, `label="Focus[<Domain>]"`, model/thinking via `recommended_model_for_domain()`), NOVA's three channel-bound Focus routes (`focus-library`, `focus-research`, `focus-law`), and the four peer agents (`nova`, `newhart`, `graybeard`, `victoria`). The hook snippet is preserved accurately as historical documentation of the `OPENCLAW_AGENT_ID` enforcement pattern.
+
 ## Overview
 
 Agent delegation in the NOVA system is not purely a matter of policy and convention — it is reinforced by **system-level controls** that operate independently of any individual agent's judgment. This document covers how OS-level mechanisms enforce the boundaries between agents, using the global git pre-push hook as a concrete example.

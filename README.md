@@ -85,6 +85,8 @@ The installer is **idempotent** — safe to run multiple times. It installs all 
 
 Schema changes execute as `DB_USER` (`#756`) through automatic pre-migrations (`database/pre-migrations/*.sql`, `#860`/`#810`) & declarative renames → peer-shadowed relation detection & scratch `.pgschemaignore` injection (`database/detect_peer_shadowed.py` + `database/inject_peer_shadowed_ignores.py`, `#1231`/`#838`) → `pgschema plan` → dependency-aware reorder (`database/plan_reorder.py`, `#597`/`#864`/`#866`) → destructive & non-owned step stripping (`database/strip_destructive.py`, `#765`/`#838`) → superuser & ownership plan gate (`database/plan_check_superuser.py`, `#743`/`#838`) → `pgschema apply` → post-apply grant reconciliation (`database/filter_shadowed_grants.py` + `database/grant_reconcile_gate.py`, `#452`/`#756`). A failure at any schema-apply stage aborts the install with a nonzero exit code instead of continuing silently. See `ARCHITECTURE.md#installer-architecture` for details.
 
+**Immutable / unwritable targets (`#881`):** During directory and emergency-fallback syncs, `agent-install.sh` (`sync_directory`, `_immutable_or_unwritable_target`, `_report_immutable_target`) and `cognition/focus/bootstrap-context/install.sh` (`sync_fallback_files`) test writeability first and check `lsattr -d` attribute field 1 only (so filenames containing `i`, such as `IDENTITY.md`, never false-positive). Checksum-identical locked files skip quietly; changed immutable/unwritable targets (e.g. `chattr +i` `root:root 0444` `fallback/AGENTS.md` or `~/.openclaw/bootstrap-fallback/AGENTS.md`) emit exact `target`, `source`, and `sudo chattr -i` / `install -o root -g root -m 0444` / `chattr +i` remediation instructions, increment `SYNC_IMMUTABLE` (reported as `immutable-skipped`) / `not updated`, and continue copying writable sibling files instead of aborting or silently swallowing errors.
+
 ### Prerequisites
 
 - PostgreSQL 12+ with `pgvector` extension
@@ -103,7 +105,7 @@ Schema changes execute as `DB_USER` (`#756`) through automatic pre-migrations (`
 | `--verify-only` | Check installation without modifying anything |
 | `--force` | Force overwrite existing files |
 | `--no-restart` | Skip automatic gateway restart |
-| `--no-cron` | Skip installation of all cron-installed scripts (daily-log generation, D100 roll announcer, Hermes comms-check, completion-log-reconcile) |
+| `--no-cron` | Skip installation of all cron-installed scripts (daily-log generation, D100 roll announcer, comms-check [`hermes-comms-check`, flagged in `#885` as still targeting the dropped `hermes` PG role], completion-log-reconcile) |
 | `--regenerate-agents-json` | Backup and regenerate `~/.openclaw/agents.json` from the database |
 | `--database NAME` / `-d NAME` | Override database name (default: `${USER}_memory`) |
 

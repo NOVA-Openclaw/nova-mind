@@ -72,8 +72,8 @@ which is unaffected.
 ### 6. Unsolved Problems Research Workflow (id=32)
 
 **Type:** Database workflow
-**Role:** Structured research workflow delegating data gathering to Scout and reserving
-reasoning/synthesis for NOVA. Triggered by cascade Step 9 when `unsolved_problems` with
+**Role:** Structured research workflow delegating data gathering to `Focus[Research]`
+(or channel-bound `focus-research`) and reserving reasoning/synthesis for NOVA. Triggered by cascade Step 9 when `unsolved_problems` with
 `status != 'solved'` exist.
 
 ### 7. Blocker Registry & Outreach (Step 8)

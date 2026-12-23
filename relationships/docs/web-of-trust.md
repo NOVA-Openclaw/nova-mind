@@ -16,7 +16,7 @@ NOVA Root CA
 │   └── Agent Certificate (agent-charlie)
 └── Direct Agent Certificates
     ├── Agent Certificate (nova-main)
-    ├── Agent Certificate (nova-scribe)
+    ├── Agent Certificate (nova-focus-research)
     └── Agent Certificate (trusted-external-agent)
 ```
 

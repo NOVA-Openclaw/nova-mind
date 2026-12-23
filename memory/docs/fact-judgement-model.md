@@ -60,7 +60,7 @@ audit, 2026-07-20). Verify against `\d entity_fact_sources` or
 |----------|-------------------|-------------|
 | **Self-report** | The entity's own ID (fact's `entity_id` == source's entity_id) | Highest — the entity directly stated it about themselves |
 | **Direct observation** | `1` (NOVA's entity_id) | High — NOVA evaluated or inferred it directly |
-| **Agent research** | Agent's entity ID (e.g., Scout, Athena) | Medium-high — depends on agent trust |
+| **Agent research** | Agent's entity ID (e.g., `nova` for `Focus[Research]` / `Focus[Library]`, or a peer agent) | Medium-high — depends on agent trust |
 | **Secondhand / hearsay** | Speaker's entity ID | Lower — someone said it *about* someone else |
 | **External source** | `source_citation` / `source_url` populated, `source_entity_id` may be a placeholder | Variable — credentials tracked separately |
 
@@ -129,7 +129,7 @@ INSERT INTO entity_fact_sources (fact_id, source_entity_id)
 SELECT id, 2 FROM new_fact;  -- source_entity_id = 2 (I)ruid, self-report)
 ```
 
-Later, another agent (Scout) researches and finds: *"I)ruid favorite pizza topping is pepperoni."*
+Later, a `Focus[Research]` session (or `focus-research` route, attributed to `nova`) researches and finds: *"I)ruid favorite pizza topping is pepperoni."*
 
 ```sql
 -- Agent research: medium credibility
@@ -139,12 +139,12 @@ WITH new_fact AS (
     RETURNING id
 )
 INSERT INTO entity_fact_sources (fact_id, source_entity_id)
-SELECT id, 7 FROM new_fact;  -- source_entity_id = 7 (scout's entity ID)
+SELECT id, 1 FROM new_fact;  -- source_entity_id = 1 (NOVA / Focus[Research])
 ```
 
 **Both facts coexist.** At query time, NOVA reasons:
 
-1. **Source credibility:** Self-report (I)ruid) > agent research (Scout)
+1. **Source credibility:** Self-report (I)ruid) > agent research (`Focus[Research]`)
 2. **Recency:** The pepperoni fact is newer, but that's weaker than the source signal
 3. **Consistency:** If I)ruid has mentioned pineapple in multiple conversations, the self-report is reinforced
 4. **Judgement:** NOVA prefers pineapple as the more credible answer, but notes pepperoni as a possibility worth clarifying
@@ -168,7 +168,7 @@ The following approaches are **explicitly contrary** to the testimony model:
 | **Auto-resolving conflicts by keeping only the "newest" fact** | Newest is not always truest. Source credibility matters more than recency. |
 | **Reducing confidence scores on facts just because a conflicting one exists** | Each fact stands on its own provenance. A conflicting fact doesn't make the first one less reliable — it just means there are two competing testimonies. |
 | **Leaving `entity_fact_sources` unpopulated when the origin is known** | Missing provenance cripples query-time reasoning. Always attribute. |
-| **Attributing agent-sourced facts to "auto-extracted" instead of the specific agent** | "auto-extracted" loses the chain of custody. The specific agent (scout, athena, coder) preserves accountability. |
+| **Attributing agent-sourced facts to "auto-extracted" instead of the specific agent** | "auto-extracted" loses the chain of custody. Attributing to the acting peer (`nova`, `newhart`, `graybeard`, `victoria` — never retired subagent names) preserves accountability. |
 | **Deleting facts to resolve ambiguity** | Deletion destroys signal. Reason about truth at query time, not storage time. |
 
 ## Relationship to SOURCE-AUTHORITY.md

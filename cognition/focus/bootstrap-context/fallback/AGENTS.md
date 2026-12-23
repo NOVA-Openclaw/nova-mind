@@ -6,10 +6,10 @@ This is a minimal fallback version. Full agent roster unavailable.
 
 ## Known Agents
 
-- **NOVA** - Primary coordination agent
+- **NOVA** - Primary coordination agent (delegates via same-self `Focus[<Domain>]` threads and channel-bound `focus-library` / `focus-research` / `focus-law` routes)
 - **Newhart** - Non-Human Resources (agent architecture)
-- **Coder** - Software development
-- **Scout** - Research and information gathering
+- **Graybeard** - Systems administration
+- **Victoria** - Peer agent
 - **Druid** - Policy and standards enforcement
 
 ## Recovery

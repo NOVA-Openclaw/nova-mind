@@ -1,6 +1,6 @@
 # AWL Quick Reference
 
-> ⚠️ **Status: Design Proposal, not yet implemented.** No `nova-workflow` CLI or executor exists in this repo yet. See `agent-workflow-language.md` for the current spec status.
+> ⚠️ **Status: Design Proposal, not yet implemented.** No `nova-workflow` CLI or executor exists in this repo yet. See `agent-workflow-language.md` for the current spec status. *(Example agent names `coder`/`scribe` are historical; post-`#718`/`#885` uses `Focus[<Domain>]` spawns and the four peers `nova`, `newhart`, `graybeard`, `victoria`.)*
 
 **Agent Workflow Language (AWL) - Essential syntax and patterns for rapid development**
 

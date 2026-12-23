@@ -15,7 +15,7 @@ The motivation system is **entirely configuration-driven** — there is no custo
 3. **Proactive Mode workflow** (id=27) — 11-step priority cascade defining what NOVA does when idle, evaluated deterministically by `motivation/scripts/proactive-gate-check.py`
 4. **`blockers` registry table** — Curated registry of items blocked on another entity's action, populated by Steps 6/7, consumed by the dedicated Step 8 Blocker Outreach step (issue #356)
 5. **D100 motivation table** (`motivation_d100`) — 100-slot random task roller for variety in autonomous work, backed by `d100_roll_log` roll-history and forced past 12h staleness (issue #358). Slots may be **populated** (fixed `task_name`/`task_description`) or **generative empty slots** that ask NOVA to invent the task on the spot (issue #444) — see [D100 Roll Mechanics](#d100-roll-mechanics) below. Roll results are announced to `#proactive-mode` deterministically by a dedicated cron script (`memory/scripts/announce-d100-rolls.py`, issue #432) — not by the heartbeat LLM turn; see [D100 Roll Announcer](#d100-roll-announcer) below.
-6. **Unsolved Problems Research workflow** (id=32) — Structured research workflow that delegates data gathering to Scout and reserves reasoning/synthesis for NOVA
+6. **Unsolved Problems Research workflow** (id=32) — Structured research workflow that delegates data gathering to `Focus[Research]` (or channel-bound `focus-research`) and reserves reasoning/synthesis for NOVA
 7. **`unsolved_problems` table** — NOVA's notebook for 8 humanity-scale research problems
 
 ## Operational Flow
@@ -66,7 +66,7 @@ stderr (which may contain secrets) is safe to log.
 **`unsolved_problems`** — NOVA's research problem registry and synthesis notebook.
 - `current_approach` — NOVA's current thinking on how to tackle the problem
 - `progress_notes` — Session-by-session synthesis log (NOT raw research data)
-- Research data lives in Scout's `research_*` tables, not here
+- Research data lives in the `research_*` tables (advisory domain owner: `Focus[Research]`, running as DB user `nova`; legacy `protect_research_*` triggers removed in `nova-mind#810`), not here
 
 **`motivation_d100`** — 100-slot random task table with tracking.
 - `roll_d100()` function picks a random enabled slot and updates tracking; see [D100 Roll Mechanics](#d100-roll-mechanics) for the full slot-selection algorithm (issue #444)
@@ -85,7 +85,7 @@ stderr (which may contain secrets) is safe to log.
 
 - `workflows` / `workflow_steps` — Workflow definitions (cognition subsystem)
 - `tasks` — Task backlog (memory subsystem)
-- `research_projects` / `research_tasks` / `research_findings` / `research_conclusions` — Scout's research database (memory subsystem)
+- `research_projects` / `research_tasks` / `research_findings` / `research_conclusions` — Research tables (advisory domain owner: `Focus[Research]` / `focus-research`, memory subsystem)
 - `agent_bootstrap_context` — Bootstrap records including HEARTBEAT (cognition subsystem)
 
 ## Unsolved Problems Research
@@ -93,8 +93,8 @@ stderr (which may contain secrets) is safe to log.
 The research workflow (id=32) separates concerns:
 
 1. **NOVA** selects a problem and formulates a research question
-2. **Scout** (Research domain) does exhaustive web research, stores structured findings with citations in `research_*` tables
-3. **NOVA** performs a reasoning/synthesis pass over Scout's findings
+2. **`Focus[Research]`** (same-agent spawn omitting `agentId`, `label="Focus[Research]"`, model via `recommended_model_for_domain('Research')`; or channel-bound `focus-research`) does exhaustive web research and stores structured findings with citations in `research_*` tables
+3. **NOVA** performs a reasoning/synthesis pass over those findings
 4. **NOVA** updates `unsolved_problems` metadata (approach, synthesis) and triggers embedding
 
 This ensures research data is structured, deduplicated, citation-tracked, and vector-embedded for semantic recall.

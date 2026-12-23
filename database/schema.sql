@@ -256,7 +256,7 @@ COMMENT ON COLUMN agents.decision_criteria IS 'Criteria for when to spawn this a
 
 COMMENT ON COLUMN agents.model_rationale IS 'Model selection goals and justification: WHY this agent uses its model, what the role requires, past issues that drove changes, tradeoffs considered. Maintained by Newhart for weekly agent review.';
 
-COMMENT ON COLUMN agents.parent_agents IS 'For subagent rows: array of peer/primary agent names whose gateways own this subagent. A subagent may have multiple parents (e.g. scout is shared by all peers). Used by get_agent_export_rows() to scope each gateway''s agents.json. NULL/empty for peer/primary agents themselves.';
+COMMENT ON COLUMN agents.parent_agents IS 'For subagent rows: array of peer/primary agent names whose gateways own this subagent. A bound focus subagent may have one or more parents (e.g. focus-research, focus-library, focus-law). Used by get_agent_export_rows() to scope each gateway''s agents.json. NULL/empty for peer/primary agents themselves.';
 
 COMMENT ON COLUMN agents.model_locked IS 'When true, weekly model reevaluation must skip this agent — do not change its primary model. Set by I)ruid directive.';
 
@@ -593,7 +593,7 @@ CREATE TABLE IF NOT EXISTS comms_checks (
     CONSTRAINT comms_checks_pkey PRIMARY KEY (id)
 );
 
-COMMENT ON TABLE comms_checks IS 'Individual Hermes check run results. Each row = one social/email/digest check. Replaces memory/hermes-*.md files. Owner: Communications domain (hermes).';
+COMMENT ON TABLE comms_checks IS 'Individual Focus[Communications] check run results. Each row = one social/email/digest check. Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_checks.details IS 'Structured results per platform. Example: {"x": {"mentions": [...], "dms": [...]}, "email": {"unread": 5, "handled": 3}, "nostr": {"mentions": [...]}}';
 
@@ -629,7 +629,7 @@ CREATE TABLE IF NOT EXISTS comms_digests (
     CONSTRAINT comms_digests_digest_date_key UNIQUE (digest_date)
 );
 
-COMMENT ON TABLE comms_digests IS 'Daily/weekly communications digests. Replaces hermes-social-digest-*.md and NOVA_Comms_Digest_*.html. Owner: Communications domain (hermes).';
+COMMENT ON TABLE comms_digests IS 'Daily/weekly communications digests (NOVA_Comms_Digest_*.html). Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_digests.digest_data IS 'Structured digest for template rendering: {email_received, email_handled, email_escalated, email_notable_items[], social_mentions, social_dms, social_engagement, social_notable_items[], action_items[], patterns_notes}';
 
@@ -652,7 +652,7 @@ CREATE TABLE IF NOT EXISTS comms_state (
     CONSTRAINT comms_state_pkey PRIMARY KEY (platform)
 );
 
-COMMENT ON TABLE comms_state IS 'Per-platform communications tracking state (seen IDs, cursors). Replaces hermes-social-state.json. Owner: Communications domain (hermes).';
+COMMENT ON TABLE comms_state IS 'Per-platform communications tracking state (seen IDs, cursors). Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_state.platform IS 'Platform identifier: x, nostr, email, facebook, instagram';
 
@@ -943,7 +943,7 @@ CREATE TABLE IF NOT EXISTS comms_items (
     CONSTRAINT comms_items_status_check CHECK (status IN ('inbound'::text, 'reported'::text, 'tracked'::text, 'resolved'::text, 'dismissed'::text))
 );
 
-COMMENT ON TABLE comms_items IS 'Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs, etc.). Dedupe key is (platform, item_id). Replaces the inbound-lifecycle role of social_interactions. Owner: Communications domain (hermes).';
+COMMENT ON TABLE comms_items IS 'Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs, etc.). Dedupe key is (platform, item_id). Replaces the inbound-lifecycle role of social_interactions. Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_items.platform IS 'Platform identifier: email, x, nostr, github, ...';
 
@@ -953,7 +953,7 @@ COMMENT ON COLUMN comms_items.thread_id IS 'Platform thread/conversation root: G
 
 COMMENT ON COLUMN comms_items.entity_id IS 'Resolved sender entity, if a matching entity_facts key/value exists. NULL is expected for uncovered identifiers (e.g., X handles until an x_handle fact key exists).';
 
-COMMENT ON COLUMN comms_items.status IS 'Lifecycle: inbound (fetched, not yet reported), reported (surfaced in Hermes report), tracked (actionable, artifact_ref set), resolved (handled, source archived), dismissed (no action needed).';
+COMMENT ON COLUMN comms_items.status IS 'Lifecycle: inbound (fetched, not yet reported), reported (surfaced in Focus[Communications] report), tracked (actionable, artifact_ref set), resolved (handled, source archived), dismissed (no action needed).';
 
 COMMENT ON COLUMN comms_items.disposition IS 'Classifier output: fyi, actionable, escalation, receipt, injection_suspect. NULL until classified.';
 
@@ -963,7 +963,7 @@ COMMENT ON COLUMN comms_items.artifact_ref IS 'Task number, issue URL, draft id,
 
 COMMENT ON COLUMN comms_items.first_seen_at IS 'When this (platform, item_id) was first observed; preserved across migrations.';
 
-COMMENT ON COLUMN comms_items.reported_at IS 'When the item was first included in a Hermes→NOVA report.';
+COMMENT ON COLUMN comms_items.reported_at IS 'When the item was first included in a Focus[Communications]→NOVA report.';
 
 COMMENT ON COLUMN comms_items.resolved_at IS 'When the item reached status=resolved; triggers archive-on-resolution for email.';
 
@@ -1008,7 +1008,7 @@ COMMENT ON TABLE comms_responses IS 'Approval gate for outbound responses to inb
 
 COMMENT ON COLUMN comms_responses.comms_item_id IS 'The inbound comms item this response belongs to.';
 
-COMMENT ON COLUMN comms_responses.draft_response IS 'Proposed response text, written by Hermes/NOVA.';
+COMMENT ON COLUMN comms_responses.draft_response IS 'Proposed response text, written by Focus[Communications] or NOVA.';
 
 COMMENT ON COLUMN comms_responses.approved_by IS 'Entity or agent that approved the response (e.g., I)ruid or NOVA).';
 
@@ -1592,7 +1592,7 @@ COMMENT ON TABLE git_issue_queue IS 'Issue queue for git-based workflows. NOTIFY
 
 COMMENT ON COLUMN git_issue_queue.status IS 'pending_tests→tests_approved→implementing→testing→done/failed';
 
-COMMENT ON COLUMN git_issue_queue.labels IS 'GitHub labels. Gem skips issues with paused, blocked, on-hold, wontfix labels.';
+COMMENT ON COLUMN git_issue_queue.labels IS 'GitHub labels. Focus[Quality Assurance] skips issues with paused, blocked, on-hold, wontfix labels.';
 
 --
 -- Name: idx_git_queue_status; Type: INDEX; Schema: -; Owner: -
@@ -1720,7 +1720,7 @@ CREATE TABLE IF NOT EXISTS library_authors (
     CONSTRAINT library_authors_name_key UNIQUE (name)
 );
 
-COMMENT ON TABLE library_authors IS 'Library domain: normalized author records. Managed by Athena (librarian agent).';
+COMMENT ON TABLE library_authors IS 'Library domain: normalized author records. Advisory domain owner: Focus[Library] (running as DB user nova).';
 
 --
 -- Name: idx_library_authors_name; Type: INDEX; Schema: -; Owner: -
@@ -1740,7 +1740,7 @@ CREATE TABLE IF NOT EXISTS library_tags (
     CONSTRAINT library_tags_name_key UNIQUE (name)
 );
 
-COMMENT ON TABLE library_tags IS 'Library domain: subject/genre/topic tags for works. Managed by Athena.';
+COMMENT ON TABLE library_tags IS 'Library domain: subject/genre/topic tags for works. Advisory domain owner: Focus[Library] (running as DB user nova).';
 
 --
 -- Name: library_works; Type: TABLE; Schema: -; Owner: -
@@ -1778,15 +1778,15 @@ CREATE TABLE IF NOT EXISTS library_works (
     CONSTRAINT valid_work_type CHECK (work_type IN ('paper'::text, 'book'::text, 'novel'::text, 'poem'::text, 'short_story'::text, 'essay'::text, 'article'::text, 'blog_post'::text, 'whitepaper'::text, 'report'::text, 'thesis'::text, 'dissertation'::text, 'magazine'::text, 'newsletter'::text, 'speech'::text, 'other'::text))
 );
 
-COMMENT ON TABLE library_works IS 'Library domain: all written works (papers, books, poems, etc). Managed by Athena (librarian agent). ALL core fields are NOT NULL — Athena must generate summary and insights during ingestion. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details.';
+COMMENT ON TABLE library_works IS 'Library domain: all written works (papers, books, poems, etc). Advisory domain owner: Focus[Library] (running as DB user nova). ALL core fields are NOT NULL — Focus[Library] must generate summary and insights during ingestion. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details.';
 
-COMMENT ON COLUMN library_works.summary IS 'REQUIRED. Concise semantic summary for embedding. 200-400 words. Must capture: what the work is, who wrote it, key findings/themes, and why it matters. Athena generates this during ingestion.';
+COMMENT ON COLUMN library_works.summary IS 'REQUIRED. Concise semantic summary for embedding. 200-400 words. Must capture: what the work is, who wrote it, key findings/themes, and why it matters. Focus[Library] generates this during ingestion.';
 
 COMMENT ON COLUMN library_works.abstract IS 'Original abstract verbatim from source. May be NULL if source has none (e.g. poems).';
 
 COMMENT ON COLUMN library_works.content_text IS 'Full text of the work. Optional — only store if available and not too large.';
 
-COMMENT ON COLUMN library_works.insights IS 'REQUIRED. Key takeaways, relevance to our work, notable connections. Athena generates this during ingestion.';
+COMMENT ON COLUMN library_works.insights IS 'REQUIRED. Key takeaways, relevance to our work, notable connections. Focus[Library] generates this during ingestion.';
 
 COMMENT ON COLUMN library_works.notable_quotes IS 'Array of notable quotes from the work. Included in semantic embedding for recall. Generated during ingestion.';
 
@@ -1890,7 +1890,7 @@ CREATE TABLE IF NOT EXISTS media_consumed (
 
 COMMENT ON TABLE media_consumed IS 'Books, movies, podcasts consumed by entities. Log completions here.';
 
-COMMENT ON COLUMN media_consumed.summary IS 'Athena (librarian-agent) generated summary - objective, factual';
+COMMENT ON COLUMN media_consumed.summary IS 'Focus[Library]-generated summary - objective, factual.';
 
 COMMENT ON COLUMN media_consumed.metadata IS 'Flexible metadata: duration, language, format, topics, word_count, etc.';
 
@@ -2137,7 +2137,7 @@ CREATE TABLE IF NOT EXISTS music_library (
     CONSTRAINT music_library_energy_level_check CHECK (energy_level >= 1 AND energy_level <= 10)
 );
 
-COMMENT ON TABLE music_library IS 'Music-specific metadata extending media_consumed. Managed by Erato.';
+COMMENT ON TABLE music_library IS 'Music-specific metadata extending media_consumed. Advisory domain owner: Focus[Music] (running as DB user nova).';
 
 --
 -- Name: idx_music_library_media; Type: INDEX; Schema: -; Owner: -
@@ -2166,7 +2166,7 @@ CREATE TABLE IF NOT EXISTS music_analysis (
     CONSTRAINT music_analysis_music_id_fkey FOREIGN KEY (music_id) REFERENCES music_library (id) ON DELETE CASCADE
 );
 
-COMMENT ON TABLE music_analysis IS 'Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Managed by Erato.';
+COMMENT ON TABLE music_analysis IS 'Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Advisory domain owner: Focus[Music] (running as DB user nova).';
 
 --
 -- Name: nova_flush_notes; Type: TABLE; Schema: -; Owner: -
@@ -2638,7 +2638,7 @@ CREATE TABLE IF NOT EXISTS research_projects (
     CONSTRAINT research_projects_status_check CHECK (status::text IN ('active'::character varying, 'completed'::character varying, 'archived'::character varying, 'paused'::character varying))
 );
 
-COMMENT ON TABLE research_projects IS 'Top-level research project containers. Write access: Research domain (scout) only.';
+COMMENT ON TABLE research_projects IS 'Top-level research project containers. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_provenance; Type: TABLE; Schema: -; Owner: -
@@ -2660,7 +2660,7 @@ CREATE TABLE IF NOT EXISTS research_provenance (
     CONSTRAINT research_provenance_entity_type_check CHECK (entity_type::text IN ('project'::character varying, 'task'::character varying, 'finding'::character varying, 'conclusion'::character varying))
 );
 
-COMMENT ON TABLE research_provenance IS 'W3C PROV-O inspired lineage tracking for research data. Write access: Research domain (scout) only.';
+COMMENT ON TABLE research_provenance IS 'W3C PROV-O inspired lineage tracking for research data. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_tags; Type: TABLE; Schema: -; Owner: -
@@ -2680,7 +2680,7 @@ CREATE TABLE IF NOT EXISTS research_tags (
     CONSTRAINT research_tags_tag_type_check CHECK (tag_type::text IN ('topic'::character varying, 'domain'::character varying, 'method'::character varying, 'source_type'::character varying, 'confidence'::character varying, 'status'::character varying))
 );
 
-COMMENT ON TABLE research_tags IS 'Hierarchical, polymorphic tag taxonomy for research entities. Write access: Research domain (scout) only.';
+COMMENT ON TABLE research_tags IS 'Hierarchical, polymorphic tag taxonomy for research entities. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_taggings; Type: TABLE; Schema: -; Owner: -
@@ -2699,7 +2699,7 @@ CREATE TABLE IF NOT EXISTS research_taggings (
     CONSTRAINT research_taggings_taggable_type_check CHECK (taggable_type::text IN ('project'::character varying, 'task'::character varying, 'finding'::character varying, 'conclusion'::character varying))
 );
 
-COMMENT ON TABLE research_taggings IS 'Junction table linking tags to research entities. Write access: Research domain (scout) only.';
+COMMENT ON TABLE research_taggings IS 'Junction table linking tags to research entities. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_tasks; Type: TABLE; Schema: -; Owner: -
@@ -2726,7 +2726,7 @@ CREATE TABLE IF NOT EXISTS research_tasks (
     CONSTRAINT research_tasks_status_check CHECK (status::text IN ('pending'::character varying, 'in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'superseded'::character varying))
 );
 
-COMMENT ON TABLE research_tasks IS 'Research tasks. Write-protected: only DB user scout can INSERT/UPDATE/DELETE.';
+COMMENT ON TABLE research_tasks IS 'Research tasks. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 COMMENT ON COLUMN research_tasks.priority IS 'Integer 1-10 (1=highest, 10=lowest). CHECK constraint enforces range.';
 
@@ -2760,7 +2760,7 @@ CREATE TABLE IF NOT EXISTS research_conclusions (
     CONSTRAINT research_conclusions_task_id_fkey FOREIGN KEY (task_id) REFERENCES research_tasks (id) ON DELETE CASCADE
 );
 
-COMMENT ON TABLE research_conclusions IS 'Research conclusions linked to tasks via task_id. Write-protected: only DB user scout can INSERT/UPDATE/DELETE.';
+COMMENT ON TABLE research_conclusions IS 'Research conclusions linked to tasks via task_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: idx_research_conclusions_current; Type: INDEX; Schema: -; Owner: -
@@ -2801,7 +2801,7 @@ CREATE TABLE IF NOT EXISTS research_findings (
     CONSTRAINT research_findings_importance_check CHECK (importance::text IN ('low'::character varying, 'normal'::character varying, 'high'::character varying, 'critical'::character varying))
 );
 
-COMMENT ON TABLE research_findings IS 'Research findings linked to tasks via task_id. Write-protected: only DB user scout can INSERT/UPDATE/DELETE. NO project_id column exists — join through research_tasks.project_id instead.';
+COMMENT ON TABLE research_findings IS 'Research findings linked to tasks via task_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810). NO project_id column exists — join through research_tasks.project_id instead.';
 
 COMMENT ON COLUMN research_findings.task_id IS 'FK to research_tasks.id. There is NO project_id column on this table — link to projects via research_tasks.project_id.';
 
@@ -2836,7 +2836,7 @@ CREATE TABLE IF NOT EXISTS research_citations (
     CONSTRAINT research_citations_source_type_check CHECK (source_type::text IN ('url'::character varying, 'paper'::character varying, 'book'::character varying, 'library_work'::character varying, 'api'::character varying, 'agent'::character varying, 'database'::character varying, 'document'::character varying, 'interview'::character varying))
 );
 
-COMMENT ON TABLE research_citations IS 'Citations linked to findings via finding_id. Write-protected: only DB user scout can INSERT/UPDATE/DELETE.';
+COMMENT ON TABLE research_citations IS 'Citations linked to findings via finding_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: self_awareness_triggers; Type: TABLE; Schema: -; Owner: -
@@ -3004,11 +3004,11 @@ CREATE TABLE IF NOT EXISTS social_interactions (
     CONSTRAINT social_interactions_status_check CHECK (status IN ('seen'::text, 'needs_response'::text, 'drafted'::text, 'approved'::text, 'posted'::text, 'dismissed'::text))
 );
 
-COMMENT ON TABLE social_interactions IS 'Tracks the full lifecycle of inbound social media mentions: seen → needs_response → drafted → approved → posted (or dismissed). Enforces the approval gate for outbound social media responses. Hermes comms check writes new entries; NOVA updates status on approval and posting. Domain: NOVA Operations.';
+COMMENT ON TABLE social_interactions IS 'Tracks the full lifecycle of inbound social media mentions: seen → needs_response → drafted → approved → posted (or dismissed). Enforces the approval gate for outbound social media responses. Focus[Communications] checks write new entries; NOVA updates status on approval and posting. Domain: NOVA Operations.';
 
 COMMENT ON COLUMN social_interactions.status IS 'Lifecycle: seen (just noticed), needs_response (verified no existing reply in thread), drafted (proposed response written), approved (I)ruid approved), posted (response sent), dismissed (no response needed).';
 
-COMMENT ON COLUMN social_interactions.kind IS 'mention = inbound mention/reply to NOVA (draft-gated response flow); engagement_candidate = original post by another user surfaced by Hermes for NOVA to evaluate and respond to autonomously (per I)ruid 2026-07-21). Candidates use statuses: seen (awaiting evaluation), posted (responded), dismissed (evaluated, no response).';
+COMMENT ON COLUMN social_interactions.kind IS 'mention = inbound mention/reply to NOVA (draft-gated response flow); engagement_candidate = original post by another user surfaced by Focus[Communications] for NOVA to evaluate and respond to autonomously (per I)ruid 2026-07-21). Candidates use statuses: seen (awaiting evaluation), posted (responded), dismissed (evaluated, no response).';
 
 --
 -- Name: idx_social_interactions_created; Type: INDEX; Schema: -; Owner: -
@@ -5833,22 +5833,6 @@ END;
 $$;
 
 --
--- Name: nova_reset_hermes_password(); Type: FUNCTION; Schema: -; Owner: -
---
-
-CREATE OR REPLACE FUNCTION nova_reset_hermes_password()
-RETURNS text
-LANGUAGE plpgsql
-VOLATILE
-SECURITY DEFINER
-AS $$
-BEGIN
-  EXECUTE 'ALTER USER hermes WITH PASSWORD ' || quote_literal('hermes-agent-2024');
-  RETURN 'done';
-END;
-$$;
-
---
 -- Name: prevent_locked_project_update(); Type: FUNCTION; Schema: -; Owner: -
 --
 
@@ -6079,7 +6063,7 @@ $$;
 -- Name: queue_test_failure(text, integer, text, text, integer); Type: FUNCTION; Schema: -; Owner: -
 --
 
-COMMENT ON FUNCTION queue_test_failure(text, integer, text, text, integer) IS 'Queue a test failure for Coder to fix. Creates placeholder issue, notifies for gh issue creation.';
+COMMENT ON FUNCTION queue_test_failure(text, integer, text, text, integer) IS 'Queue a test failure for Focus[Software Development] to fix. Creates placeholder issue, notifies for gh issue creation.';
 
 --
 -- Name: queue_test_failure(text, integer, text, text, text, text[], jsonb, integer); Type: FUNCTION; Schema: -; Owner: -
@@ -8071,19 +8055,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_jobs FROM nova;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM argus;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
+REVOKE SELECT ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8095,13 +8073,19 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM athena
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
+REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM coder;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8173,19 +8157,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM graybeard;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM hermes;
-
---
--- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8197,13 +8175,19 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM iris;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM marcie;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE SELECT ON TABLE agent_model_denylists FROM marcie;
+
+--
+-- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM marcie;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8221,13 +8205,13 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM openproject_user;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM quill;
+REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8641,13 +8625,13 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM iris;
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE bootstrap_context_config FROM newhart;
+REVOKE SELECT ON TABLE bootstrap_context_config FROM newhart;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE bootstrap_context_config FROM newhart;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE bootstrap_context_config FROM newhart;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9337,25 +9321,25 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM conductor;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
-
---
--- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM flint;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE SELECT ON TABLE entity_credibility FROM flint;
+
+--
+-- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM flint;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10333,13 +10317,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM nova;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM argus;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM argus;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM argus;
+REVOKE SELECT ON TABLE music_works FROM argus;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10381,13 +10365,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM conductor;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM erato;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
+REVOKE SELECT ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10405,13 +10389,13 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM flint;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
+REVOKE SELECT ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM gem;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10435,25 +10419,25 @@ REVOKE SELECT ON TABLE music_works FROM graybeard;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM hermes;
-
---
--- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
---
-
 REVOKE SELECT ON TABLE music_works FROM hermes;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM hermes;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
 REVOKE SELECT ON TABLE music_works FROM iris;
+
+--
+-- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
+--
+
+REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -

@@ -1,11 +1,11 @@
 ---
 name: agent-ecosystem
-description: Communicate with peer agents, spawn same-agent Focus threads, work with channel-bound focus-* route agents, and spawn subagents in the NOVA agent ecosystem. Use when you need to delegate work by domain, message a peer (Graybeard, Newhart, Victoria), spawn a Focus[<domain>] thread, or spawn a configured subagent (Coder, Scribe, Gidget, Gem, etc.). Covers agent identification, peer messaging via agent_chat, Focus model lookup via recommended_model_for_domain(), subagent spawning, and domain-based routing.
+description: Communicate with peer agents, spawn same-agent Focus threads, work with channel-bound focus-* route agents, and spawn subagents in the NOVA agent ecosystem. Use when you need to delegate work by domain, message a peer (NOVA, Graybeard, Newhart, Victoria), spawn a Focus[<domain>] thread, or spawn a configured subagent. Covers agent identification, peer messaging via agent_chat, Focus model lookup via recommended_model_for_domain(), subagent spawning, and domain-based routing.
 ---
 
 # Agent Ecosystem
 
-You operate in a multi-agent ecosystem combining **peer agents** (persistent, separate gateways — message them), **same-agent Focus threads** (`Focus[<domain>]` spawns running your own identity scoped to one or more domains), **channel-bound `focus-<slug>` route agents** (dedicated channel routes sharing the host peer's identity and memory database), and **named subagents** (configured specialist entries in `agents`).
+You operate in a multi-agent ecosystem combining **peer agents** (persistent, separate gateways — message them), **same-agent Focus threads** (`Focus[<domain>]` spawns running your own identity scoped to one or more domains), **channel-bound `focus-<slug>` route agents** (dedicated channel routes sharing the host peer's identity and memory database), and **named subagents** (configured specialist entries in `agents`). The four peer agents are **NOVA**, **Newhart**, **Graybeard**, and **Victoria**.
 
 ## Step 1: Identify the Target or Domain
 
@@ -139,11 +139,11 @@ When routing domain work:
 2. Choose **Peer message** (when the domain belongs to another peer's authority), **Same-agent `Focus[<domain>]` spawn** (default for domain-scoped execution under your own identity), or **Named subagent spawn** (when pairing with a configured specialist row in `agents`):
    - **Systems administration** → Graybeard (peer, `agent_chat`)
    - **Agent architecture / shared schema** → Newhart (peer, `agent_chat`)
-   - **Software engineering / coding** → `Focus[Software Development]` or Coder (`subagent`, spawn)
-   - **Version control / git / PRs** → `Focus[Version Control]` or Gidget (`subagent`, spawn)
-   - **Technical writing / docs** → `Focus[Technical Writing]` or Scribe (`subagent`, spawn)
-   - **Testing / QA** → `Focus[Quality Assurance]` or Gem (`subagent`, spawn)
-   - **Library / Research / Law / Creative Writing / Visual Art** → `Focus[<Domain>]` (or channel-bound `focus-library` / `focus-research` / `focus-law` on their dedicated channels, or the corresponding active specialist row in `agents`)
+   - **Software engineering / coding** → `Focus[Software Development]` (same-agent spawn)
+   - **Version control / git / PRs** → `Focus[Version Control]` (same-agent spawn)
+   - **Technical writing / docs** → `Focus[Technical Writing]` (same-agent spawn)
+   - **Testing / QA** → `Focus[Quality Assurance]` (same-agent spawn)
+   - **Library / Research / Law / Creative Writing / Visual Art** → `Focus[<Domain>]` (same-agent spawn), or the channel-bound `focus-library` / `focus-research` / `focus-law` route agents on their dedicated channels
 
 ## Rules
 

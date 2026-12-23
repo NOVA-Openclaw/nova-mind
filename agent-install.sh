@@ -2728,12 +2728,58 @@ copy_excluding() {
     done)
 }
 
+# _immutable_or_unwritable_target <file>
+# Exit 0 (true) when <file> exists and cannot be overwritten by the current
+# user: either chattr +i is set (lsattr attribute field 1 contains 'i') or
+# the file is simply not writable.  #881: a plain `cp` onto such a file
+# dies with a raw "Operation not permitted" that aborts the whole sync.
+# Design notes:
+#   * The writeability test runs FIRST so detection also works where lsattr
+#     is missing or unsupported (tmpfs/overlayfs: lsattr prints
+#     "Operation not supported" and exits 1).
+#   * The lsattr check matches ONLY attribute field 1 so a filename that
+#     merely contains the letter 'i' (IDENTITY.md, dir_with_i/) can never
+#     false-positive the way `lsattr "$f" | grep -q i` does.
+#   * `|| true` / if-condition guards keep `set -euo pipefail` intact when
+#     lsattr is absent or fails; failures degrade to the writeability test.
+_immutable_or_unwritable_target() {
+    local f="$1"
+    if [ ! -w "$f" ]; then
+        return 0
+    fi
+    local attrs
+    attrs=$(lsattr -d "$f" 2>/dev/null | awk '{print $1}') || true
+    if [ -n "$attrs" ] && printf '%s' "$attrs" | grep -q 'i'; then
+        return 0
+    fi
+    return 1
+}
+
+# _report_immutable_target <rel_path> <src_file> <tgt_file>
+# #881: actionable diagnostic for a target we could not overwrite.  Names
+# the exact source and destination and the exact remediation, and never
+# aborts the calling sync — sibling writable files continue.
+_report_immutable_target() {
+    local rel_path="$1"
+    local src_file="$2"
+    local tgt_file="$3"
+    echo -e "    ${WARNING} $rel_path (immutable/unwritable target — NOT updated)"
+    echo -e "        target: $tgt_file"
+    echo -e "        source: $src_file"
+    echo -e "        fix:    sudo chattr -i $tgt_file"
+    echo -e "                sudo install -o root -g root -m 0444 $src_file $tgt_file"
+    echo -e "                sudo chattr +i $tgt_file"
+}
+
 # sync_directory <source_dir> <target_dir> [label]
 # Hash-based file sync — copies new/changed files, skips identical.
-# Honors FORCE_INSTALL. Sets SYNC_UPDATED, SYNC_SKIPPED, SYNC_ADDED.
+# Honors FORCE_INSTALL. Sets SYNC_UPDATED, SYNC_SKIPPED, SYNC_ADDED and
+# SYNC_IMMUTABLE (files skipped because the existing target was chattr +i
+# immutable or unwritable, #881).
 SYNC_UPDATED=0
 SYNC_SKIPPED=0
 SYNC_ADDED=0
+SYNC_IMMUTABLE=0
 
 sync_directory() {
     local src_dir="$1"
@@ -2743,6 +2789,7 @@ sync_directory() {
     SYNC_UPDATED=0
     SYNC_SKIPPED=0
     SYNC_ADDED=0
+    SYNC_IMMUTABLE=0
 
     if [ ! -d "$src_dir" ]; then
         echo -e "  ${WARNING} Source directory not found: $src_dir"
@@ -2757,31 +2804,57 @@ sync_directory() {
 
         mkdir -p "$(dirname "$tgt_file")"
 
+        local tgt_exists=0 content_changed=0
+        local src_hash tgt_hash
+        if [ -f "$tgt_file" ]; then
+            tgt_exists=1
+            src_hash=$(sha256sum "$src_file" | awk '{print $1}')
+            tgt_hash=$(sha256sum "$tgt_file" | awk '{print $1}')
+            if [ "$src_hash" != "$tgt_hash" ]; then
+                content_changed=1
+            fi
+        fi
+
+        # Unchanged content: always skip quietly (never warn, never write,
+        # #881 case: checksum-identical immutable targets stay untouched).
+        if [ "$tgt_exists" -eq 1 ] && [ "$content_changed" -eq 0 ] && [ "$FORCE_INSTALL" -eq 0 ]; then
+            echo -e "    ${INFO} $rel_path (unchanged, skipped)"
+            SYNC_SKIPPED=$((SYNC_SKIPPED + 1))
+            continue
+        fi
+
+        # Existing target we cannot overwrite (#881): emit the actionable
+        # diagnostic instead of letting a raw `cp` abort the whole sync, and
+        # continue with sibling files.  A forced sync of identical content
+        # onto a locked file still skips cleanly (no churn, no warning).
+        if [ "$tgt_exists" -eq 1 ] && _immutable_or_unwritable_target "$tgt_file"; then
+            if [ "$content_changed" -eq 0 ]; then
+                echo -e "    ${INFO} $rel_path (unchanged, skipped)"
+                SYNC_SKIPPED=$((SYNC_SKIPPED + 1))
+                continue
+            fi
+            _report_immutable_target "$rel_path" "$src_file" "$tgt_file"
+            SYNC_IMMUTABLE=$((SYNC_IMMUTABLE + 1))
+            continue
+        fi
+
         if [ "$FORCE_INSTALL" -eq 1 ]; then
             cp "$src_file" "$tgt_file"
             echo -e "    ${CHECK_MARK} $rel_path (force-updated)"
             SYNC_UPDATED=$((SYNC_UPDATED + 1))
-        elif [ ! -f "$tgt_file" ]; then
+        elif [ "$tgt_exists" -eq 0 ]; then
             cp "$src_file" "$tgt_file"
             echo -e "    ${CHECK_MARK} $rel_path (added)"
             SYNC_ADDED=$((SYNC_ADDED + 1))
         else
-            local src_hash tgt_hash
-            src_hash=$(sha256sum "$src_file" | awk '{print $1}')
-            tgt_hash=$(sha256sum "$tgt_file" | awk '{print $1}')
-            if [ "$src_hash" != "$tgt_hash" ]; then
-                cp "$src_file" "$tgt_file"
-                echo -e "    ${CHECK_MARK} $rel_path (updated)"
-                SYNC_UPDATED=$((SYNC_UPDATED + 1))
-            else
-                echo -e "    ${INFO} $rel_path (unchanged, skipped)"
-                SYNC_SKIPPED=$((SYNC_SKIPPED + 1))
-            fi
+            cp "$src_file" "$tgt_file"
+            echo -e "    ${CHECK_MARK} $rel_path (updated)"
+            SYNC_UPDATED=$((SYNC_UPDATED + 1))
         fi
     done < <(cd "$src_dir" && find . -type f -not -path '*/node_modules/*' -not -path '*/dist/*' -print0 | sed -z 's|^\./||')
 
-    local total=$((SYNC_UPDATED + SYNC_SKIPPED + SYNC_ADDED))
-    echo -e "  Summary: $total $label — $SYNC_ADDED added, $SYNC_UPDATED updated, $SYNC_SKIPPED unchanged"
+    local total=$((SYNC_UPDATED + SYNC_SKIPPED + SYNC_ADDED + SYNC_IMMUTABLE))
+    echo -e "  Summary: $total $label — $SYNC_ADDED added, $SYNC_UPDATED updated, $SYNC_SKIPPED unchanged, $SYNC_IMMUTABLE immutable-skipped"
 }
 
 # install_hook <hook_name> <source_base_dir>

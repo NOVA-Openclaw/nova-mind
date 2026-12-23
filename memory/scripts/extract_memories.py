@@ -881,7 +881,7 @@ Resolution hierarchy: author > publisher > publication title.
 
 DELEGATION CONTEXT:
 NOVA frequently delegates tasks to specialized agents. Extract agent delegation facts with subject="NOVA".
-Known agents: Coder (coding), Gidget (git-ops), Scout (research), IRIS (creative), Hermes (comms), Scribe (docs), Ticker (portfolio), Athena (media), Newhart (meta/agents).
+Known agents: NOVA (primary agent; uses same-self Focus[<Domain>] threads and channel-bound focus-library / focus-research / focus-law routes for coding, git-ops, research, QA, docs, art, music, comms, library, law, and infra), Newhart (agent architecture), Graybeard (systems administration), Victoria (peer agent). Attribute NOVA's Focus[<Domain>] work to NOVA — never mint entities or facts for retired subagent names.
 
 Return a JSON object. Omit empty arrays.
 

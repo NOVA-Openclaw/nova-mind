@@ -86,10 +86,10 @@ Before identifying gaps, apply recursive Socratic questioning to each significan
 4. **"If that assumption changed, what else would break?"** — Map the blast radius.
 
 **Example:**
-- Action: "Scout's research report was truncated in session transit"
+- Action: "Focus[Research]'s report was truncated in session transit"
 - Why? → Session response has a size limit; the report exceeded it.
 - Assumption? → Research output is delivered via session response text.
-- Where else? → Any subagent that produces large deliverables (Scribe's documentation, Quill's creative writing, Athena's library catalogs).
+- Where else? → Any subagent that produces large deliverables (Focus[Technical Writing] documentation, Focus[Creative Writing] pieces, Focus[Library] catalogs).
 - What else breaks? → Any task where we spawn a subagent and expect the full result in the completion event.
 
 **Stop recursing when:**
@@ -337,7 +337,7 @@ VALUES (
 **Lesson quality guidelines:**
 - Each lesson should be a self-contained statement that makes sense without surrounding context
 - Include the "why" not just the "what" — "Do X because Y" not just "Do X"
-- Be specific — "Scout must write research to database tables, not session response, because session responses truncate beyond ~4KB" not "Use the database for research"
+- Be specific — "Focus[Research] must write research to database tables, not session response, because session responses truncate beyond ~4KB" not "Use the database for research"
 - One lesson per INSERT — don't bundle multiple learnings into one row
 
 #### Step 2: Trigger immediate embedding

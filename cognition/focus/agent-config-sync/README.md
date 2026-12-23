@@ -60,14 +60,14 @@ On startup, the plugin performs an **initial sync** for both `agents.json` and a
     },
     "thinkingDefault": "high",
     "subagents": {
-      "allowAgents": ["coder", "researcher"]
+      "allowAgents": ["focus-library", "focus-research", "focus-law"]
     }
   },
-  "coder": {
+  "focus-research": {
     "model": "openai/gpt-6.2-sol",
     "thinkingDefault": "high"
   },
-  "researcher": {
+  "focus-library": {
     "model": "google/gemini-3.8-flash",
     "thinkingDefault": "medium"
   }

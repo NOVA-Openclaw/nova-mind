@@ -2,7 +2,7 @@
 
 **Version:** 1.2.0 (Simplified)  
 **Date:** 2026-02-08  
-**Status:** Active
+**Status:** Superseded (historical 2026-02-08 workflow — replaced by SE Workflow 4 using same-self `Focus[Software Development]`, `Focus[Technical Writing]`, and `Focus[Version Control]` spawns omitting `agentId` per `nova-mind#718`/`#885`)
 
 ## Core Pattern
 

@@ -48,10 +48,10 @@ SELECT update_universal_context('AGENTS', $content$
 
 ## Active Agents
 
-- **NOVA** - Primary coordination agent
+- **NOVA** - Primary coordination agent (uses `Focus[<Domain>]` spawns + `focus-library` / `focus-research` / `focus-law`)
 - **Newhart** - Non-Human Resources (agent architecture)
-- **Coder** - Software development and code review
-- **Scout** - Research and information gathering
+- **Graybeard** - Systems administration
+- **Victoria** - Peer agent
 - **Druid** - Policy and standards enforcement
 
 [... rest of content ...]
@@ -69,31 +69,31 @@ Each agent can have custom context files.
 - **GUIDELINES** - Agent-specific guidelines
 - **KNOWLEDGE_BASE** - Accumulated domain knowledge
 
-### Example: Update Coder's Seed Context
+### Example: Update a Focus Route's or Peer's Seed Context
+
+*(Note: Same-self `Focus[<Domain>]` spawns inherit the host peer's `AGENT` rows plus `DOMAIN`/`WORKFLOW` records matching their label. This illustrative example shows `focus-research`, a channel-bound Focus route.)*
 
 ```sql
-SELECT update_agent_context('coder', 'SEED_CONTEXT', $content$
-# Coder Seed Context
+SELECT update_agent_context('focus-research', 'SEED_CONTEXT', $content$
+# Research Focus Seed Context
 
-## Domain: Software Development
+## Domain: Research
 
-You are Coder, the software development agent.
+You are running in Focus[Research] mode.
 
 ### Expertise
-- TypeScript/JavaScript
-- PostgreSQL
-- OpenClaw architecture
-- Test-driven development
+- Primary-source verification
+- Structured findings & citations
+- Database persistence (`research_*`)
 
 ### Workflow
-1. Understand requirements
-2. Design solution
-3. Implement with tests
-4. Document changes
-5. Request code review
+1. Clarify research question
+2. Gather cited primary sources
+3. Persist structured findings
+4. Synthesize and report
 
 [... rest of content ...]
-$content$, 'Coder domain knowledge', 'newhart');
+$content$, 'Research domain context', 'newhart');
 ```
 
 ## Content Length Limits
@@ -127,7 +127,7 @@ Shows:
 
 ```sql
 SELECT filename, source, length(content) as size
-FROM get_agent_bootstrap('coder');
+FROM get_agent_bootstrap('nova');
 ```
 
 Returns what the agent will actually see:
@@ -170,7 +170,7 @@ the offending key. Whitespace-only values are treated as absent.
 
 ## Migrating Existing Files
 
-> **As of the 2026-12-05 topology correction (nova-mind#850):** `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` rows are canonical in `shared_memory`, not `nova_memory` — run the `update_universal_context` call below against `shared_memory` (agent-specific `update_agent_context` calls still target the agent's own database, e.g. `nova_memory` for `coder`). Separately, flagging rather than fixing: `update_universal_context()`/`update_agent_context()` are not defined as functions anywhere in the current `database/schema.sql` or `cognition/migrations/`, despite being referenced here and in `copy_file_to_bootstrap()`'s body — that mismatch predates this PR.
+> **As of the 2026-12-05 topology correction (nova-mind#850):** `UNIVERSAL`/`GLOBAL`/federated-`DOMAIN` rows are canonical in `shared_memory`, not `nova_memory` — run the `update_universal_context` call below against `shared_memory` (agent-specific `update_agent_context` calls still target the agent's own database, e.g. `nova_memory` for `nova`). Separately, flagging rather than fixing: `update_universal_context()`/`update_agent_context()` are not defined as functions anywhere in the current `database/schema.sql` or `cognition/migrations/`, despite being referenced here and in `copy_file_to_bootstrap()`'s body — that mismatch predates this PR.
 
 ```sql
 -- Read file content first
@@ -180,7 +180,7 @@ the offending key. Whitespace-only values are treated as absent.
 SELECT update_universal_context('AGENTS', :'content', 'Migrated from AGENTS.md', 'migration');
 
 -- Import to agent context
-SELECT update_agent_context('coder', 'SEED_CONTEXT', :'content', 'Migrated from SEED_CONTEXT.md', 'migration');
+SELECT update_agent_context('nova', 'SEED_CONTEXT', :'content', 'Migrated from SEED_CONTEXT.md', 'migration');
 ```
 
 Or use the migration script:
@@ -210,13 +210,13 @@ SELECT update_universal_context('AGENTS', 'content...');
 
 ```sql
 -- Good
-SELECT update_agent_context('coder', 'SEED_CONTEXT', 
+SELECT update_agent_context('nova', 'SEED_CONTEXT',
     'content...', 
     'Added TypeScript 5.0 features and best practices', 
     'newhart');
 
 -- Bad
-SELECT update_agent_context('coder', 'SEED_CONTEXT', 'content...', NULL, 'newhart');
+SELECT update_agent_context('nova', 'SEED_CONTEXT', 'content...', NULL, 'newhart');
 ```
 
 ### 3. Test Changes

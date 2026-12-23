@@ -4,7 +4,7 @@
 > no workflow executor, and no `workflow_executions`/`workflow_gates` tables in this repo.
 > See `agent-workflow-language.md` for the current AWL spec status. Treat the commands and
 > output below as a design mockup of the intended developer experience, not something you
-> can run today.
+> can run today. *(Example agent names `coder`/`scribe` are historical; post-`#718`/`#885` uses `Focus[<Domain>]` spawns and the four peers `nova`, `newhart`, `graybeard`, `victoria`.)*
 
 ## What is AWL?
 

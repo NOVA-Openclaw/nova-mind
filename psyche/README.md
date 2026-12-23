@@ -21,8 +21,8 @@ Design and implement a psychological architecture for NOVA that provides:
 
 NOVA's existing architecture uses **faceted delegation**:
 - **Core NOVA** — Executive function, primary identity, decision-making
-- **Sub-agents (facets)** — Specialized focus modes (Coder, Gidget, Hermes, Scout, etc.)
-- **Peer agents** — Separate entities (Newhart/NHR — the agent architect)
+- **Focus threads & channel-bound routes** — Same-self `Focus[<Domain>]` spawns (omitting `agentId`, `label="Focus[<Domain>]"`, model via `recommended_model_for_domain()`) plus NOVA's three channel-bound Focus routes (`focus-library`, `focus-research`, `focus-law`), replacing retired named subagents (`nova-mind#718`, `#885`)
+- **Peer agents** — Separate entities (`nova`, `newhart`, `graybeard`, `victoria`)
 
 Sub-agents are *extensions* of NOVA, not separate personalities. They represent specialized skill sets brought to bear when needed, like shifting focus rather than calling a different person.
 

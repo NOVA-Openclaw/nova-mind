@@ -84,7 +84,7 @@ git clone https://github.com/NOVA-Openclaw/nova-mind.git
 
 # 2. Set up PostgreSQL database
 cd nova-mind
-# Database name is based on your username (e.g., nova_memory, argus_memory)
+# Database name is based on your username (e.g., nova_memory, newhart_memory, graybeard_memory, victoria_memory)
 DB_USER=$(whoami)
 DB_NAME="${DB_USER//-/_}_memory"
 createdb "$DB_NAME"
@@ -237,7 +237,7 @@ $$ LANGUAGE plpgsql;
 #### Workflow Example
 
 ```
-1. NOVA tries: UPDATE agents SET nickname = 'Quill' WHERE name = 'quill';
+1. NOVA tries: UPDATE agents SET nickname = 'Focus[Creative Writing]' WHERE name = 'focus-creative';
 2. PostgreSQL: "permission denied for table agents"
 3. NOVA checks: SELECT obj_description('agents'::regclass, 'pg_class');
 4. Comment says: "Modifications via NHR (Newhart) only"
@@ -338,7 +338,7 @@ The `agents` table tracks AI agent instances you can delegate tasks to:
 | `notes` | text | Usage notes, caveats |
 | `persistent` | boolean | true = always running, false = instantiated on-demand |
 | `instantiation_sop` | varchar(100) | SOP name with full procedure to spawn this agent |
-| `nickname` | varchar(50) | Short friendly name for easy reference (e.g., "Nova", "Coder") |
+| `nickname` | varchar(50) | Short friendly name for easy reference (e.g., "NOVA", "Newhart", "Graybeard", "Victoria") |
 | `instance_type` | varchar(20) | 'subagent' (spawned session) or 'peer' (separate OpenClaw instance) |
 | `unix_user` | varchar(50) | Unix username for peer agents with own system resources |
 | `home_dir` | varchar(255) | Workspace path for peer agents |
@@ -347,7 +347,7 @@ The `agents` table tracks AI agent instances you can delegate tasks to:
 | `fallback_model` | varchar(100) | Alternative model to use if primary model unavailable |
 
 **Collaborative vs Task-Based Agents:**
-- **Collaborative** (`collaborative = true`): Work WITH NOVA in back-and-forth dialogue (e.g., IRIS for art, Newhart for design discussions)
+- **Collaborative** (`collaborative = true`): Work WITH NOVA in back-and-forth dialogue (e.g., `Focus[Visual Art]` for art critique/design, Newhart for agent-architecture discussions)
 - **Task-Based** (`collaborative = false`): Work FOR NOVA - spawn with a task, return results (e.g., research agent, git agent)
 
 **Persistent vs Ephemeral Agents:**
@@ -438,10 +438,10 @@ The `agent_jobs` and `job_messages` tables enable task coordination between agen
 
 **Example - Create a pipeline job:**
 ```sql
--- Scout researches, then notifies Newhart AND NOVA when done
+-- focus-research investigates, then notifies Newhart AND NOVA when done
 INSERT INTO agent_jobs (agent_name, requester_agent, job_type, title, topic, notify_agents)
-VALUES ('scout', 'nova', 'research', 'Research authors for Quill', 
-        'erato literary agent authors', ARRAY['newhart', 'nova']);
+VALUES ('focus-research', 'nova', 'research', 'Research authors for Focus[Creative Writing]',
+        'literary agent authors', ARRAY['newhart', 'nova']);
 ```
 
 **Example - Query pending jobs:**

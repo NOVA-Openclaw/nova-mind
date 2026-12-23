@@ -119,7 +119,7 @@ Agents receive DOMAIN context based on their entries in the `agent_domains` tabl
 -- See which domains an agent is assigned to
 SELECT domain_topic FROM agent_domains ad
 JOIN agents a ON a.id = ad.agent_id
-WHERE a.name = 'coder';
+WHERE a.name = 'nova';
 
 -- See which agents are in a domain
 SELECT a.name FROM agents a
@@ -195,7 +195,7 @@ discovery records, label resolution order, rank contract).
 Returns all context for an agent:
 
 ```sql
-SELECT source, filename, content FROM get_agent_bootstrap('coder');
+SELECT source, filename, content FROM get_agent_bootstrap('nova');
 ```
 
 Sources returned (UPPERCASE — these strings feed `db:${source}/${filename}` path emission in the hook handler, e.g. `db:UNIVERSAL/CORE.md`, `db:DOMAIN:Project Leadership/ORCHESTRATION.md`):
@@ -216,8 +216,10 @@ The synthetic `db:<SOURCE>/<filename>` identifiers produced from these labels ar
 
 Three-tier fallback:
 1. **Database** — Primary source via `get_agent_bootstrap()`
-2. **Static files** — `~/.openclaw/bootstrap-fallback/*.md`
+2. **Static files** — `~/.openclaw/bootstrap-fallback/*.md` (synced by `cognition/focus/bootstrap-context/install.sh::sync_fallback_files`)
 3. **Emergency context** — Minimal recovery instructions
+
+**Immutable / unwritable fallback targets (`#881`):** If an existing target file such as `~/.openclaw/bootstrap-fallback/AGENTS.md` is `chattr +i` immutable or unwritable (e.g. `root:root 0444`), `sync_fallback_files` skips it silently when checksum-identical and, when content differs, emits an actionable warning naming `target`, `source`, and the exact `sudo chattr -i` / `sudo install -o root -g root -m 0444` / `sudo chattr +i` remediation while continuing to copy writable sibling files. It reports honest `copied`, `unchanged`, and `not updated (immutable/unwritable)` counts instead of swallowing `cp` errors. `agent-install.sh::sync_directory` applies the same writeability-first + `lsattr -d` attribute-field-1 check (tracking `SYNC_IMMUTABLE` / `immutable-skipped`) across directory syncs including `fallback/AGENTS.md`.
 
 ## Hook
 

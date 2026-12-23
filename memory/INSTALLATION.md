@@ -321,7 +321,7 @@ DB_NAME="${DB_USER//-/_}_memory"  # Replace hyphens with underscores
 **Examples:**
 - User `nova` → database `nova_memory`
 - User `nova-staging` → database `nova_staging_memory`
-- User `argus` → database `argus_memory`
+- User `graybeard` → database `graybeard_memory`
 
 **Files Updated:**
 - `install.sh` - Dynamic DB_NAME generation
@@ -369,7 +369,7 @@ Created `install.sh` - a fully idempotent installer that:
 - ✅ Checks for pgvector extension availability
 
 #### Database Setup (Idempotent)
-- Creates database named `{username}_memory` (e.g., `nova_memory`, `argus_memory`)
+- Creates database named `{username}_memory` (e.g., `nova_memory`, `newhart_memory`, `graybeard_memory`, `victoria_memory`)
 - Automatically replaces hyphens with underscores (e.g., `nova-staging` → `nova_staging_memory`)
 - Applies schema declaratively via `pgschema` (plan → hazard-check → apply)
 - Reports what was created vs what already existed

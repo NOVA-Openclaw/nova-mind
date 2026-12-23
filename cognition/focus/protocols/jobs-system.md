@@ -8,7 +8,7 @@
 
 Inter-agent task tracking and coordination for reliable work handoffs.
 
-> ⚠️ **Status: design proposal, not implemented.** The `agent_jobs` and `job_messages`
+> ⚠️ **Status: design proposal, not implemented.** *(Post-`#718`/`#885`: named subagent examples below such as `scout`/`athena`/`quill` are retired; current equivalents are `Focus[<Domain>]` spawns omitting `agentId` or channel-bound `focus-research` / `focus-library` / `focus-law`.)* The `agent_jobs` and `job_messages`
 > tables described below do exist in `database/schema.sql` and are actively granted to
 > agent roles, but both are empty on the live database (`SELECT count(*)` returns 0 for
 > both) and no code implements the auto-creation/auto-notification logic described in

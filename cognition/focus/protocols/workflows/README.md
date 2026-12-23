@@ -49,7 +49,7 @@ nova-workflow run workflows/create-new-agent.awl.yaml \
 1. Run automated tests
 2. If tests fail → notify and exit
 3. Parallel: Security scan + Linter
-4. Agent code review (Coder)
+4. Agent code review (`Focus[Software Development]`)
 5. Human approval gate
 6. Deploy to production (with rollback)
 7. Post-deployment verification
@@ -81,7 +81,7 @@ nova-workflow run workflows/code-review-deploy.awl.yaml \
 3. Identify pending tasks
 4. Check error logs
 5. Parallel analysis: Performance + Tasks + Errors
-6. Generate comprehensive report (Scribe)
+6. Generate comprehensive report (`Focus[Technical Writing]`)
 7. Distribute report via agent_chat
 8. Create alerts if thresholds exceeded
 

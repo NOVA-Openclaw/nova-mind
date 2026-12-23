@@ -37,21 +37,21 @@ Agent delegation is CORE to how NOVA operates, but it was previously handled as 
 ├─────────────────────────────────────────────────────────────────┤
 │  2. EXPERIENCE EXTRACTION                                        │
 │     Conversations → memory-extract.sh recognizes:                │
-│     - "Let me get Coder to help with this"                       │
-│     - "Coder fixed the bug in the parser"                        │
-│     - "Scout found that information about..."                    │
-│     → Stores as entity_facts: who did what, success/failure      │
+│     - "Let me spawn Focus[Software Development] for this"        │
+│     - "Focus[Software Development] fixed the bug in the parser"  │
+│     - "Focus[Research] found that information about..."          │
+│     → Stores as entity_facts attributed to NOVA (or peer agent)  │
 ├─────────────────────────────────────────────────────────────────┤
 │  3. SEMANTIC RECALL                                              │
 │     Query: "How do I fix this code?"                             │
-│     → Semantic search surfaces: "Coder handles coding tasks"     │
+│     → Semantic search surfaces: "Focus[Software Development]"    │
 │     → Agent sees delegation knowledge as context                 │
 ├─────────────────────────────────────────────────────────────────┤
 │  4. CONTINUOUS LEARNING                                          │
 │     Over time, facts accumulate:                                 │
-│     - Coder is good at Python debugging                          │
-│     - Gidget handles git operations reliably                     │
-│     - Scout excels at research queries                           │
+│     - Focus[Software Development] handles Python debugging       │
+│     - Focus[Version Control] handles git operations reliably     │
+│     - Focus[Research] / focus-research handles research queries  │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -64,15 +64,15 @@ Agent delegation knowledge is stored as `entity_facts` for NOVA (entity_id=1):
 ```sql
 -- Agent relationships
 INSERT INTO entity_facts (entity_id, key, value, category, confidence, durability) VALUES
-(1, 'delegates_to', 'Coder for coding tasks', 'delegation', 1.0, 'permanent'),
-(1, 'delegates_to', 'Gidget for git operations', 'delegation', 1.0, 'permanent'),
-(1, 'delegates_to', 'Scout for research', 'delegation', 1.0, 'permanent');
+(1, 'delegates_to', 'Focus[Software Development] for coding tasks', 'delegation', 1.0, 'permanent'),
+(1, 'delegates_to', 'Focus[Version Control] for git operations', 'delegation', 1.0, 'permanent'),
+(1, 'delegates_to', 'Focus[Research] (or focus-research) for research', 'delegation', 1.0, 'permanent');
 
 -- Agent capabilities (learned from experience)
 INSERT INTO entity_facts (entity_id, key, value, category, confidence, durability) VALUES
-(1, 'agent_capability', 'Coder: excellent at Python debugging', 'delegation', 0.9, 'long_term'),
-(1, 'agent_capability', 'Gidget: reliable for git operations', 'delegation', 0.95, 'long_term'),
-(1, 'agent_success', 'Scout successfully researched X topic on YYYY-MM-DD', 'delegation', 1.0, 'long_term');
+(1, 'agent_capability', 'Focus[Software Development]: Python debugging', 'delegation', 0.9, 'long_term'),
+(1, 'agent_capability', 'Focus[Version Control]: reliable for git operations', 'delegation', 0.95, 'long_term'),
+(1, 'agent_success', 'Focus[Research] successfully researched X topic on YYYY-MM-DD', 'delegation', 1.0, 'long_term');
 ```
 
 ### memory_embeddings Integration
@@ -111,7 +111,7 @@ Populates initial delegation knowledge from the agents table:
 ```text
 DELEGATION CONTEXT:
 NOVA frequently delegates tasks to specialized agents. Extract agent delegation facts with subject="NOVA".
-Known agents: Coder (coding), Gidget (git-ops), Scout (research), IRIS (creative), Hermes (comms), Scribe (docs), Ticker (portfolio), Athena (media), Newhart (meta/agents).
+Known agents: NOVA (primary agent; uses same-self Focus[<Domain>] threads and channel-bound focus-library / focus-research / focus-law routes for coding, git-ops, research, QA, docs, art, music, comms, library, law, and infra), Newhart (agent architecture), Graybeard (systems administration), Victoria (peer agent). Attribute NOVA's Focus[<Domain>] work to NOVA — never mint entities or facts for retired subagent names.
 ```
 
 ### 3. Embedding Sync (`scripts/embed-delegation-facts.sh`)
@@ -127,7 +127,7 @@ Ensures delegation facts are embedded for semantic search:
 No changes needed! Existing semantic recall will surface delegation knowledge when queries are task-related.
 
 Query: "How do I fix this code?"
-→ Embedding matches "NOVA delegates to Coder for coding tasks"
+→ Embedding matches "NOVA delegates to Focus[Software Development] for coding tasks"
 → Context injected with agent info
 
 ## Usage Examples
@@ -146,7 +146,7 @@ psql -f scripts/seed-delegation-knowledge.sql  # Uses PG* env vars from ~/.openc
 # Hook automatically runs on message:received
 # Or manually:
 echo "[USER] Can you fix this bug in the code?
-[NOVA] Let me get Coder to help with that." | \
+[NOVA] Let me spawn Focus[Software Development] to help with that." | \
 SENDER_NAME="I)ruid" ./scripts/extract-memories.sh
 ```
 
@@ -158,11 +158,11 @@ SELECT value FROM entity_facts
 WHERE entity_id = 1 AND key = 'delegates_to'
 ORDER BY confidence DESC;
 
--- What has Coder done successfully?
+-- What has Focus[Software Development] done successfully?
 SELECT value FROM entity_facts
 WHERE entity_id = 1 
   AND category = 'delegation'
-  AND value LIKE '%Coder%'
+  AND value LIKE '%Focus[Software Development]%'
 ORDER BY learned_at DESC
 LIMIT 10;
 ```
@@ -172,7 +172,7 @@ LIMIT 10;
 ```bash
 # Will surface relevant agent info
 python3 ~/.openclaw/workspace/nova-memory/scripts/proactive-recall.py "I need help debugging this Python code"
-# → Returns: "NOVA delegates to Coder for coding tasks"
+# → Returns: "NOVA delegates to Focus[Software Development] for coding tasks"
 ```
 
 ## Benefits Over Hook Approach

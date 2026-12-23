@@ -3,7 +3,7 @@
 **Version:** 0.1.0  
 **Date:** 2026-02-08  
 **Author:** Newhart  
-**Status:** Design Proposal
+**Status:** Design Proposal *(Historical named-subagent examples such as `coder`/`scribe` predate `nova-mind#718`/`#885`; current equivalents are `Focus[<Domain>]` spawns omitting `agentId`, `focus-library` / `focus-research` / `focus-law`, and the four peers `nova`, `newhart`, `graybeard`, `victoria`.)*
 
 ## Overview
 

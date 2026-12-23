@@ -114,7 +114,7 @@ Needs task focus:
 
 ```json
 {
-  "agent_id": "scout",
+  "agent_id": "focus-research",
   "role": "research",
   "seed_context": {
     "files": [

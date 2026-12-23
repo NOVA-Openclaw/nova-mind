@@ -40,11 +40,11 @@ openclaw gateway status
 {
   "agents": {
     "entries": {
-      "scout": { "model": "google/gemini-3.8-flash" },
+      "focus-research": { "model": "google/gemini-3.8-flash" },
       "nova": {
         "model": "google/gemini-4-carbon",
         "subagents": {
-          "allowAgents": []  // ← scout missing for cross-agent agentId="scout" spawns!
+          "allowAgents": []  // ← focus-research missing for cross-agent agentId="focus-research" spawns!
         }
       }
     }
@@ -52,9 +52,9 @@ openclaw gateway status
 }
 ```
 
-**Symptom:** `sessions_spawn(agentId="scout", ...)` returns "forbidden" or "agentId not allowed".
+**Symptom:** `sessions_spawn(agentId="focus-research", ...)` returns "forbidden" or "agentId not allowed".
 
-**Fix:** Update `agents.allowed_subagents` in PostgreSQL (which `agent-config-sync` syncs to `agents.entries.<peer>.subagents.allowAgents` in `~/.openclaw/agents.json`), or spawn a same-agent `Focus[Research]` thread omitting `agentId`.
+**Fix:** Update `agents.allowed_subagents` in PostgreSQL (which `agent-config-sync` syncs to `agents.entries.<peer>.subagents.allowAgents` in `~/.openclaw/agents.json`), or prefer a same-agent `Focus[Research]` thread omitting `agentId` with `label="Focus[Research]"` and model/thinking from `recommended_model_for_domain('Research')`.
 
 ---
 

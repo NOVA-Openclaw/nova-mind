@@ -21,7 +21,7 @@ The agent architecture maps surprisingly well:
 
 | Psychology | Agent System |
 |------------|--------------|
-| Parts | Subagents (Coder, IRIS, Gidget, etc.) |
+| Parts | Same-self `Focus[<Domain>]` threads & channel-bound `focus-library` / `focus-research` / `focus-law` routes |
 | Self | MCP as orchestrator |
 | Parts dialogue | Agent chat / jobs system |
 | Integration | Deliverables returned to unified context |

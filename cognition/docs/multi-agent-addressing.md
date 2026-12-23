@@ -43,11 +43,11 @@ Each OpenClaw instance needs a unique `id` in its `agents.list`:
 ```
 
 ```jsonc
-// Gidget's openclaw.json
+// Graybeard's openclaw.json (historical list shape; gidget is retired per #718/#885)
 {
   "agents": {
     "list": [
-      { "id": "gidget", "name": "Gidget", "default": true }
+      { "id": "graybeard", "name": "Graybeard", "default": true }
     ]
   }
 }

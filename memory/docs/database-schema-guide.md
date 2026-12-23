@@ -213,7 +213,7 @@ UPDATE projects SET locked = TRUE WHERE name = 'nova-memory';
 ```sql
 CREATE TABLE agents (
     id SERIAL PRIMARY KEY,
-    name VARCHAR(100) UNIQUE NOT NULL,     -- e.g., 'nova', 'coder'
+    name VARCHAR(100) UNIQUE NOT NULL,     -- e.g., 'nova', 'newhart', 'graybeard', 'victoria', 'focus-research'
     description TEXT,
     role VARCHAR(100),                     -- general, coding, research, quick-qa, monitoring
     provider VARCHAR(50),                  -- google, openai, xai, deepseek, moonshot, local (Anthropic removed #1043989)
@@ -246,7 +246,7 @@ COMMENT ON TABLE agents IS 'Agent definitions. READ-ONLY except Newhart (Agent D
 | Type | persistent | collaborative | Use Case |
 |------|------------|---------------|----------|
 | **Main Instance** | true | false | Primary assistant (NOVA) |
-| **Collaborative Peer** | true | true | Design discussions (IRIS, Newhart) |  
+| **Collaborative Peer** | true | true | Design discussions (Newhart, Graybeard, Victoria) |
 | **Task Agent** | false | false | Research, coding tasks |
 | **Monitoring Agent** | true | false | System health, alerts |
 
@@ -281,12 +281,12 @@ CREATE TABLE agent_jobs (
 
 **Pipeline routing example:**
 ```sql
--- Create job that routes: Scout → Newhart → NOVA
+-- Create job that routes: focus-research → Newhart → NOVA
 INSERT INTO agent_jobs (
     agent_name, requester_agent, job_type, title, topic,
     notify_agents
 ) VALUES (
-    'scout', 'nova', 'research', 
+    'focus-research', 'nova', 'research',
     'Research sustainable materials for Burning Man project',
     'burning man sustainable materials research',
     ARRAY['newhart', 'nova'] -- Fan-out to multiple agents

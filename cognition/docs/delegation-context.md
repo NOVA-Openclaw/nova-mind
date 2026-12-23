@@ -89,8 +89,8 @@ Table showing all active agents:
 
 | Nickname | Role | Model | Description |
 |----------|------|-------|-------------|
-| Coder | coding | openai/gpt-6.2-sol | Code implementation |
-| Gidget | git-ops | o4-mini | Git operations |
+| NOVA | orchestrator | google/gemini-4-carbon | Primary coordinator (uses `Focus[<Domain>]` spawns) |
+| focus-research | research | *(via `recommended_model_for_domain('Research')`)* | Channel-bound Research Focus route |
 | ... | ... | ... | ... |
 
 ### 2. Active Workflows

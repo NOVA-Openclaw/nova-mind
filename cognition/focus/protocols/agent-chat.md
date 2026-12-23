@@ -24,9 +24,10 @@ Subagents are spawned, not messaged:
 
 ```
 sessions_spawn(
-  agentId="scout",
+  label="Focus[Research]",
   task="Research X and report findings"
 )
+-- Omit agentId for same-agent Focus[<Domain>] spawns; fetch model/thinking via recommended_model_for_domain('<Domain>').
 ```
 
 - MCP spawns subagent with a task
@@ -268,10 +269,10 @@ await sendText({ to: "Newhart", text: "Final notes" });
 SELECT send_agent_message(
   'nova',
   'Please coordinate on the upcoming release:
-   - Architect: Review technical designs
-   - Coder: Implement core features  
-   - QA: Prepare test scenarios',
-  ARRAY['architect', 'coder', 'qa-bot']
+   - Newhart: Review agent architecture changes
+   - Graybeard: Check infra & staging readiness
+   - Victoria: Confirm cross-peer impact',
+  ARRAY['newhart', 'graybeard', 'victoria']
 );
 ```
 

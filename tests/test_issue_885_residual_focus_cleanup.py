@@ -292,6 +292,7 @@ class TestGuardCalibration:
             "memory/scripts/extract_memories.py",
             "skills/agent-ecosystem/SKILL.md",
             "tests/test_plan_reorder_issue_866.py",
+            "tests/test_plan_reorder_issue_864.py",
         }
         allowed_new = {
             "tests/retired_subagent_guard.py",
@@ -326,7 +327,7 @@ class TestGuardCalibration:
         untracked = {
             ln[3:].strip() for ln in r.stdout.splitlines()
             if ln.startswith("??") and ln.strip()
-            and not re.search(r"(\.pytest_cache|__pycache__|^\.openclaw/tmp$|^\.openclaw/tmp/)", ln)
+            and not re.search(r"(\.pytest_cache|__pycache__|\.openclaw/tmp)", ln)
         }
         assert untracked == set(), f"untracked artifacts leaked: {untracked}"
         # Zero secrets-bearing or temp artifacts anywhere in the diff/status.

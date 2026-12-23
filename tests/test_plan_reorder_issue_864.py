@@ -955,11 +955,16 @@ def _schema_statements() -> list[str]:
 
 
 def test_tc864_040_full_schema_sql_reorder_and_invariants():
-    """TC-864-040: all ~3,240 schema.sql statements reorder with zero cycles
+    """TC-864-040: all schema.sql statements reorder with zero cycles
     in both natural and reverse input order; invariant validation passes and
-    the concrete index invariants from the SE #1657 incident hold."""
+    the concrete index invariants from the SE #1657 incident hold.
+
+    Count floor (#885 Round 3 derivation): schema.sql carried 3,225 statements
+    at c7cea37; removing the 2,082 retired-role GRANT/REVOKE statements
+    (cluster-wide role drop, SQLSTATE 42704 staging blocker) leaves 1,143.
+    The floor guards against a truncated parse, not an exact census."""
     stmts = _schema_statements()
-    assert len(stmts) > 3000, f"unexpected schema.sql statement count: {len(stmts)}"
+    assert len(stmts) > 1000, f"unexpected schema.sql statement count: {len(stmts)}"
 
     for label, ordered in (("natural", list(stmts)), ("reverse", list(reversed(stmts)))):
         plan = _make_plan([_step(s) for s in ordered])

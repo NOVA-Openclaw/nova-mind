@@ -752,11 +752,16 @@ def _schema_statements() -> list[str]:
 
 
 def test_tc866_022_full_schema_sql_natural_and_reversed():
-    """TC-866-022: all 3,240 schema.sql statements reorder with zero cycles
+    """TC-866-022: all schema.sql statements reorder with zero cycles
     in both natural and reversed input order; the strengthened validator
-    passes and the SE #1657 / #866 culprit invariants hold on flat indices."""
+    passes and the SE #1657 / #866 culprit invariants hold on flat indices.
+
+    Count floor (#885 Round 3 derivation): schema.sql carried 3,225 statements
+    at c7cea37; removing the 2,082 retired-role GRANT/REVOKE statements
+    (cluster-wide role drop, SQLSTATE 42704 staging blocker) leaves 1,143.
+    The floor guards against a truncated parse, not an exact census."""
     stmts = _schema_statements()
-    assert len(stmts) > 3000, f"unexpected schema.sql statement count: {len(stmts)}"
+    assert len(stmts) > 1000, f"unexpected schema.sql statement count: {len(stmts)}"
 
     for label, ordered in (("natural", list(stmts)), ("reverse", list(reversed(stmts)))):
         plan = _make_plan([_step(s) for s in ordered])
@@ -958,14 +963,16 @@ def _applied_empty_schema():
             # out-of-band stand-ins may exist before planning.
             assert r.stdout.strip() == "0", r.stdout
 
-            # --- Plan (multi-step; measured 1 group / ~2,479 steps on this
-            # schema — schema.sql contains no CREATE INDEX CONCURRENTLY,
-            # see the module docstring deviation note).
+            # --- Plan (multi-step; measured 1 group / ~959 steps on this
+            # schema post-#885 (2,082 retired-role grant statements removed
+            # from schema.sql; the pre-#885 measure was ~2,479 steps) —
+            # schema.sql contains no CREATE INDEX CONCURRENTLY, see the
+            # module docstring deviation note).
             plan_path = str(work / "plan.json")
             _pgschema_plan(dbname, schema_path, plan_path, str(work))
             plan = json.loads(Path(plan_path).read_text())
             plan_steps = sum(len(g["steps"]) for g in plan["groups"])
-            assert len(plan["groups"]) >= 1 and plan_steps >= 2000, (len(plan["groups"]), plan_steps)
+            assert len(plan["groups"]) >= 1 and plan_steps >= 900, (len(plan["groups"]), plan_steps)
 
             # --- Reorder + invariant validation (the fix under test).
             reordered_path = str(work / "reordered.json")
@@ -1047,7 +1054,7 @@ def test_tc866_030_zero_table_full_schema_apply(_applied_empty_schema):
     sequence, view and function.
     """
     ctx = _applied_empty_schema
-    assert ctx.plan_steps >= 2000
+    assert ctx.plan_steps >= 900  # ~959 post-#885 (was ~2,479 pre-#885)
 
     def psql_at(sql: str) -> str:
         return _psql(ctx.dbname, sql).stdout.strip()

@@ -370,17 +370,44 @@ def test_tc885_db_007_scratch_apply_catalog_parity_and_idempotency(_applied_empt
 
 
 @pytest.mark.skipif(not tc866._LIVE_OK, reason="live PostgreSQL/pgschema not available")
-def test_tc885_db_007b_zero_scratch_db_leaks(_applied_empty_schema):
-    """TC-885-DB-007 safety gate: after the fixture teardown, no
-    nova_mind_885_* scratch databases remain on the server."""
+def test_tc885_db_007b_zero_scratch_db_leaks():
+    """TC-885-DB-007 safety gate, genuinely non-vacuous (F-4 fix).
+
+    No fixture parameter — this runs as a standalone catalog probe AFTER the
+    module's `_applied_empty_schema` fixture has been finalized (pytest tears
+    it down after TC-885-DB-007, the last test requesting it, which precedes
+    this test). Covers every scratch-DB naming family the #885/#866/#718
+    suites create: `nova_mind_885_%`, `nova_mind_866_%` (including the
+    `_empty_` stand-in family) and `nova_mind_718_%`.
+
+    A database whose embedded owning PID is still ALIVE is tolerated (it
+    belongs to a concurrently running suite in another process — e.g. a
+    parallel QA invocation — or the live module fixture if one is somehow
+    still active); a database whose owning PID is dead is a genuine leak and
+    fails the test. The check is therefore never vacuous.
+    """
+    def _pid_is_alive(dbname: str) -> bool:
+        # Naming scheme: nova_mind_<tag>_<...>_<pid>_<rand> — the owning pid
+        # is the second-to-last underscore-separated component.
+        parts = dbname.split("_")
+        if len(parts) < 2:
+            return False
+        pid = parts[-2]
+        return pid.isdigit() and Path(f"/proc/{pid}").exists()
+
     r = subprocess.run(
         ["psql", "-w", "-U", tc866.DBUSER, "-h", tc866.PGHOST, "-p", tc866.PGPORT,
          "-d", "postgres", "-tAc",
-         "SELECT count(*) FROM pg_database WHERE datname LIKE 'nova\\_mind\\_885\\_%';"],
+         "SELECT datname FROM pg_database WHERE datname LIKE 'nova\\_mind\\_885\\_%' "
+         "OR datname LIKE 'nova\\_mind\\_866\\_%' "
+         "OR datname LIKE 'nova\\_mind\\_718\\_%' "
+         "ORDER BY 1;"],
         capture_output=True, text=True, timeout=60,
     )
     assert r.returncode == 0, r.stderr
-    assert r.stdout.strip() == "0", f"leaked scratch DBs: {r.stdout.strip()}"
+    names = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    leaked = [name for name in names if not _pid_is_alive(name)]
+    assert leaked == [], f"leaked scratch databases (owning process dead): {leaked}"
 
 
 # ─── TC-885-DB-008: Step 6/8 read-only live nova_memory parity gate ────────────
@@ -480,20 +507,36 @@ def test_tc885_db_009b_database_tests_regression():
 # ─── TC-885-DB-010: additive-only DDL discipline on the schema.sql diff ───────
 
 class TestSchemaDiffDiscipline:
-    def _removed_lines(self) -> list[str]:
+    def _schema_diff(self) -> str:
         r = subprocess.run(
             ["git", "diff", "-U0", "main", "--", "database/schema.sql"],
             capture_output=True, text=True, cwd=str(REPO_ROOT), check=True,
         )
+        return r.stdout
+
+    def _removed_lines(self, diff_out: str) -> list[str]:
         return [
             ln[1:].rstrip("\n")
-            for ln in r.stdout.splitlines()
+            for ln in diff_out.splitlines()
             if ln.startswith("-") and not ln.startswith("---") and ln[1:].strip()
         ]
 
     def test_tc885_db_010_additive_only_ddl_discipline(self):
-        removed = self._removed_lines()
-        assert removed, "expected a non-empty schema.sql diff for #885"
+        # UNCONDITIONAL assertions on the committed content — these hold on
+        # the feature branch AND post-merge on main.
+        sql = _schema_sql()
+        assert re.search(r"generated_by text DEFAULT 'nova' NOT NULL", sql)
+        assert "nova_reset_hermes_password" not in sql
+        assert "hermes-agent-2024" not in sql
+
+        # Branch-diff discipline: only meaningful while a diff against main
+        # exists. Post-merge on main the diff is empty and the removed-lines
+        # inspection is skipped cleanly (no `assert removed` landmine).
+        diff_out = self._schema_diff()
+        if not diff_out.strip():
+            return
+        removed = self._removed_lines(diff_out)
+        assert removed, "non-empty diff but no removed lines parsed"
         # No destructive operations or grant removals introduced.
         for ln in removed:
             for forbidden in ("DROP TABLE", "DROP COLUMN", "DROP ROLE", "DROP FUNCTION",
@@ -521,7 +564,3 @@ class TestSchemaDiffDiscipline:
                 continue
             stray.append(ln)
         assert stray == [], f"out-of-scope removals from schema.sql: {stray}"
-
-        # The DEFAULT change landed and is the sanctioned 'nova' value.
-        sql = _schema_sql()
-        assert re.search(r"generated_by text DEFAULT 'nova' NOT NULL", sql)

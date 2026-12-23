@@ -242,17 +242,19 @@ class TestGuardCalibration:
 
     def test_tc885_guard_003_peer_preservation_across_deliverables(self):
         # extract_memories.py prompt: all 4 peers (checked via the prompt).
-        try:
-            import psycopg2  # noqa: F401
-        except ImportError:
-            pytest.skip("extract_memories import requires psycopg2 (system python3 runner)")
+        # Runs under BOTH runners: the .venv (pglast/pytest, no psycopg2) and
+        # system python3. extract_memories imports psycopg2/requests at module
+        # level but never touches them at prompt-build time, so absent/external
+        # deps are stubbed for the import only, and every stub plus the cached
+        # module itself is restored in finally — no cross-test contamination.
         sys.path.insert(0, str(REPO_ROOT / "memory" / "scripts"))
         from unittest.mock import MagicMock
-        sys.modules.setdefault("pg_env", MagicMock())
-        # Mock env_loader too: hermeticity — the real one reads the live
-        # ~/.openclaw environment and may shell out to the 1Password CLI.
-        sys.modules.setdefault("env_loader", MagicMock())
+        _stub_names = ("pg_env", "env_loader", "psycopg2", "psycopg2.extras", "requests")
+        _saved = {name: sys.modules.get(name) for name in _stub_names}
+        for name in _stub_names:
+            sys.modules.setdefault(name, MagicMock())
         try:
+            sys.modules.pop("extract_memories", None)
             import extract_memories as em  # noqa: F401
             prompt = em.build_extraction_prompt(
                 "Focus[Research] finished the survey.", "I)ruid",
@@ -260,8 +262,12 @@ class TestGuardCalibration:
             )
             assert all_peers_present(prompt) == []
         finally:
-            sys.modules.pop("pg_env", None)
-            sys.modules.pop("env_loader", None)
+            sys.modules.pop("extract_memories", None)
+            for name, mod in _saved.items():
+                if mod is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = mod
             sys.path.remove(str(REPO_ROOT / "memory" / "scripts"))
         # Both skill copies: all 4 peers.
         for path in (SKILL_MAIN, SKILL_FOCUS):
@@ -298,13 +304,21 @@ class TestGuardCalibration:
             ["git", "diff", "--name-only", "main"],
             capture_output=True, text=True, cwd=str(REPO_ROOT), check=True,
         )
-        modified = {ln for ln in r.stdout.splitlines() if ln.strip()}
-        unexpected_modified = modified - allowed_modified
-        assert unexpected_modified == set(), f"out-of-scope modified files: {unexpected_modified}"
-        assert allowed_modified <= modified, (
-            f"expected deliverables missing from diff: {allowed_modified - modified}"
-        )
+        changed = {ln for ln in r.stdout.splitlines() if ln.strip()}
+        if changed:
+            # Feature branch: every changed file must be a sanctioned
+            # deliverable, and every modified production file must appear.
+            assert changed <= (allowed_modified | allowed_new), (
+                f"out-of-scope changed files: {changed - (allowed_modified | allowed_new)}"
+            )
+            assert allowed_modified <= changed, (
+                f"expected deliverables missing from diff: {allowed_modified - changed}"
+            )
+        # else: post-merge on main — `git diff main` is empty and the
+        # branch-diff scope check does not apply; nothing to assert here.
 
+        # Working-tree artifact hygiene is UNCONDITIONAL (both on the
+        # feature branch and post-merge on main).
         r = subprocess.run(
             ["git", "status", "--porcelain"],
             capture_output=True, text=True, cwd=str(REPO_ROOT), check=True,
@@ -314,10 +328,9 @@ class TestGuardCalibration:
             if ln.startswith("??") and ln.strip()
             and not re.search(r"(\.pytest_cache|__pycache__|^\.openclaw/tmp$|^\.openclaw/tmp/)", ln)
         }
-        unexpected_untracked = untracked - allowed_new
-        assert unexpected_untracked == set(), f"untracked artifacts leaked: {unexpected_untracked}"
+        assert untracked == set(), f"untracked artifacts leaked: {untracked}"
         # Zero secrets-bearing or temp artifacts anywhere in the diff/status.
-        for entry in list(modified) + list(untracked):
+        for entry in list(changed) + list(untracked):
             assert not re.search(r"\.(bak|tmp|orig|rej)$|secrets|\.pgpass", entry), entry
 
 

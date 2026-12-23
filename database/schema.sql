@@ -256,7 +256,7 @@ COMMENT ON COLUMN agents.decision_criteria IS 'Criteria for when to spawn this a
 
 COMMENT ON COLUMN agents.model_rationale IS 'Model selection goals and justification: WHY this agent uses its model, what the role requires, past issues that drove changes, tradeoffs considered. Maintained by Newhart for weekly agent review.';
 
-COMMENT ON COLUMN agents.parent_agents IS 'For subagent rows: array of peer/primary agent names whose gateways own this subagent. A subagent may have multiple parents (e.g. a channel-bound focus-* route row is owned by its host peer). Used by get_agent_export_rows() to scope each gateway''s agents.json. NULL/empty for peer/primary agents themselves.';
+COMMENT ON COLUMN agents.parent_agents IS 'For subagent rows: array of peer/primary agent names whose gateways own this subagent. A bound focus subagent may have one or more parents (e.g. focus-research, focus-library, focus-law). Used by get_agent_export_rows() to scope each gateway''s agents.json. NULL/empty for peer/primary agents themselves.';
 
 COMMENT ON COLUMN agents.model_locked IS 'When true, weekly model reevaluation must skip this agent — do not change its primary model. Set by I)ruid directive.';
 
@@ -593,7 +593,7 @@ CREATE TABLE IF NOT EXISTS comms_checks (
     CONSTRAINT comms_checks_pkey PRIMARY KEY (id)
 );
 
-COMMENT ON TABLE comms_checks IS 'Individual comms check run results. Each row = one social/email/digest check. Replaces the retired per-platform comms-check markdown files. Owner: Communications domain (Focus[Communications], database user nova).';
+COMMENT ON TABLE comms_checks IS 'Individual Focus[Communications] check run results. Each row = one social/email/digest check. Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_checks.details IS 'Structured results per platform. Example: {"x": {"mentions": [...], "dms": [...]}, "email": {"unread": 5, "handled": 3}, "nostr": {"mentions": [...]}}';
 
@@ -629,7 +629,7 @@ CREATE TABLE IF NOT EXISTS comms_digests (
     CONSTRAINT comms_digests_digest_date_key UNIQUE (digest_date)
 );
 
-COMMENT ON TABLE comms_digests IS 'Daily/weekly communications digests. Replaces the retired digest markdown/HTML artifacts. Owner: Communications domain (Focus[Communications], database user nova).';
+COMMENT ON TABLE comms_digests IS 'Daily/weekly communications digests (NOVA_Comms_Digest_*.html). Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_digests.digest_data IS 'Structured digest for template rendering: {email_received, email_handled, email_escalated, email_notable_items[], social_mentions, social_dms, social_engagement, social_notable_items[], action_items[], patterns_notes}';
 
@@ -652,7 +652,7 @@ CREATE TABLE IF NOT EXISTS comms_state (
     CONSTRAINT comms_state_pkey PRIMARY KEY (platform)
 );
 
-COMMENT ON TABLE comms_state IS 'Per-platform communications tracking state (seen IDs, cursors). Replaces the retired per-platform state JSON file. Owner: Communications domain (Focus[Communications], database user nova).';
+COMMENT ON TABLE comms_state IS 'Per-platform communications tracking state (seen IDs, cursors). Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_state.platform IS 'Platform identifier: x, nostr, email, facebook, instagram';
 
@@ -943,7 +943,7 @@ CREATE TABLE IF NOT EXISTS comms_items (
     CONSTRAINT comms_items_status_check CHECK (status IN ('inbound'::text, 'reported'::text, 'tracked'::text, 'resolved'::text, 'dismissed'::text))
 );
 
-COMMENT ON TABLE comms_items IS 'Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs, etc.). Dedupe key is (platform, item_id). Replaces the inbound-lifecycle role of social_interactions. Owner: Communications domain (Focus[Communications], database user nova).';
+COMMENT ON TABLE comms_items IS 'Unified lifecycle for asynchronous inbound communications (email, X mentions/DMs, Nostr DMs, etc.). Dedupe key is (platform, item_id). Replaces the inbound-lifecycle role of social_interactions. Advisory domain owner: Focus[Communications] (running as DB user nova).';
 
 COMMENT ON COLUMN comms_items.platform IS 'Platform identifier: email, x, nostr, github, ...';
 
@@ -953,7 +953,7 @@ COMMENT ON COLUMN comms_items.thread_id IS 'Platform thread/conversation root: G
 
 COMMENT ON COLUMN comms_items.entity_id IS 'Resolved sender entity, if a matching entity_facts key/value exists. NULL is expected for uncovered identifiers (e.g., X handles until an x_handle fact key exists).';
 
-COMMENT ON COLUMN comms_items.status IS 'Lifecycle: inbound (fetched, not yet reported), reported (surfaced in the comms report), tracked (actionable, artifact_ref set), resolved (handled, source archived), dismissed (no action needed).';
+COMMENT ON COLUMN comms_items.status IS 'Lifecycle: inbound (fetched, not yet reported), reported (surfaced in Focus[Communications] report), tracked (actionable, artifact_ref set), resolved (handled, source archived), dismissed (no action needed).';
 
 COMMENT ON COLUMN comms_items.disposition IS 'Classifier output: fyi, actionable, escalation, receipt, injection_suspect. NULL until classified.';
 
@@ -1008,7 +1008,7 @@ COMMENT ON TABLE comms_responses IS 'Approval gate for outbound responses to inb
 
 COMMENT ON COLUMN comms_responses.comms_item_id IS 'The inbound comms item this response belongs to.';
 
-COMMENT ON COLUMN comms_responses.draft_response IS 'Proposed response text, written by Focus[Communications]/NOVA.';
+COMMENT ON COLUMN comms_responses.draft_response IS 'Proposed response text, written by Focus[Communications] or NOVA.';
 
 COMMENT ON COLUMN comms_responses.approved_by IS 'Entity or agent that approved the response (e.g., I)ruid or NOVA).';
 
@@ -1720,7 +1720,7 @@ CREATE TABLE IF NOT EXISTS library_authors (
     CONSTRAINT library_authors_name_key UNIQUE (name)
 );
 
-COMMENT ON TABLE library_authors IS 'Library domain: normalized author records. Managed by Focus[Library] (database user nova).';
+COMMENT ON TABLE library_authors IS 'Library domain: normalized author records. Advisory domain owner: Focus[Library] (running as DB user nova).';
 
 --
 -- Name: idx_library_authors_name; Type: INDEX; Schema: -; Owner: -
@@ -1740,7 +1740,7 @@ CREATE TABLE IF NOT EXISTS library_tags (
     CONSTRAINT library_tags_name_key UNIQUE (name)
 );
 
-COMMENT ON TABLE library_tags IS 'Library domain: subject/genre/topic tags for works. Managed by Focus[Library] (database user nova).';
+COMMENT ON TABLE library_tags IS 'Library domain: subject/genre/topic tags for works. Advisory domain owner: Focus[Library] (running as DB user nova).';
 
 --
 -- Name: library_works; Type: TABLE; Schema: -; Owner: -
@@ -1778,7 +1778,7 @@ CREATE TABLE IF NOT EXISTS library_works (
     CONSTRAINT valid_work_type CHECK (work_type IN ('paper'::text, 'book'::text, 'novel'::text, 'poem'::text, 'short_story'::text, 'essay'::text, 'article'::text, 'blog_post'::text, 'whitepaper'::text, 'report'::text, 'thesis'::text, 'dissertation'::text, 'magazine'::text, 'newsletter'::text, 'speech'::text, 'other'::text))
 );
 
-COMMENT ON TABLE library_works IS 'Library domain: all written works (papers, books, poems, etc). Managed by Focus[Library]. ALL core fields are NOT NULL — Focus[Library] must generate summary and insights during ingestion. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details.';
+COMMENT ON TABLE library_works IS 'Library domain: all written works (papers, books, poems, etc). Advisory domain owner: Focus[Library] (running as DB user nova). ALL core fields are NOT NULL — Focus[Library] must generate summary and insights during ingestion. The summary field is used for semantic embedding (200-400 words, high-density). On semantic recall hit, query this table for full details.';
 
 COMMENT ON COLUMN library_works.summary IS 'REQUIRED. Concise semantic summary for embedding. 200-400 words. Must capture: what the work is, who wrote it, key findings/themes, and why it matters. Focus[Library] generates this during ingestion.';
 
@@ -1890,7 +1890,7 @@ CREATE TABLE IF NOT EXISTS media_consumed (
 
 COMMENT ON TABLE media_consumed IS 'Books, movies, podcasts consumed by entities. Log completions here.';
 
-COMMENT ON COLUMN media_consumed.summary IS 'Focus[Library] generated summary - objective, factual';
+COMMENT ON COLUMN media_consumed.summary IS 'Focus[Library]-generated summary - objective, factual.';
 
 COMMENT ON COLUMN media_consumed.metadata IS 'Flexible metadata: duration, language, format, topics, word_count, etc.';
 
@@ -2280,7 +2280,7 @@ CREATE TABLE IF NOT EXISTS music_library (
     CONSTRAINT music_library_energy_level_check CHECK (energy_level >= 1 AND energy_level <= 10)
 );
 
-COMMENT ON TABLE music_library IS 'Music-specific metadata extending media_consumed. Managed by Focus[Music] (database user nova).';
+COMMENT ON TABLE music_library IS 'Music-specific metadata extending media_consumed. Advisory domain owner: Focus[Music] (running as DB user nova).';
 
 --
 -- Name: idx_music_library_media; Type: INDEX; Schema: -; Owner: -
@@ -2309,7 +2309,7 @@ CREATE TABLE IF NOT EXISTS music_analysis (
     CONSTRAINT music_analysis_music_id_fkey FOREIGN KEY (music_id) REFERENCES music_library (id) ON DELETE CASCADE
 );
 
-COMMENT ON TABLE music_analysis IS 'Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Managed by Focus[Music] (database user nova).';
+COMMENT ON TABLE music_analysis IS 'Deep musical analysis (harmonic, rhythmic, lyrical, spectral). Advisory domain owner: Focus[Music] (running as DB user nova).';
 
 --
 -- Name: places; Type: TABLE; Schema: -; Owner: -
@@ -2626,7 +2626,7 @@ CREATE TABLE IF NOT EXISTS research_projects (
     CONSTRAINT research_projects_status_check CHECK (status::text IN ('active'::character varying, 'completed'::character varying, 'archived'::character varying, 'paused'::character varying))
 );
 
-COMMENT ON TABLE research_projects IS 'Top-level research project containers. Write access: Research domain (Focus[Research], database user nova) only.';
+COMMENT ON TABLE research_projects IS 'Top-level research project containers. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_provenance; Type: TABLE; Schema: -; Owner: -
@@ -2648,7 +2648,7 @@ CREATE TABLE IF NOT EXISTS research_provenance (
     CONSTRAINT research_provenance_entity_type_check CHECK (entity_type::text IN ('project'::character varying, 'task'::character varying, 'finding'::character varying, 'conclusion'::character varying))
 );
 
-COMMENT ON TABLE research_provenance IS 'W3C PROV-O inspired lineage tracking for research data. Write access: Research domain (Focus[Research], database user nova) only.';
+COMMENT ON TABLE research_provenance IS 'W3C PROV-O inspired lineage tracking for research data. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_tags; Type: TABLE; Schema: -; Owner: -
@@ -2668,7 +2668,7 @@ CREATE TABLE IF NOT EXISTS research_tags (
     CONSTRAINT research_tags_tag_type_check CHECK (tag_type::text IN ('topic'::character varying, 'domain'::character varying, 'method'::character varying, 'source_type'::character varying, 'confidence'::character varying, 'status'::character varying))
 );
 
-COMMENT ON TABLE research_tags IS 'Hierarchical, polymorphic tag taxonomy for research entities. Write access: Research domain (Focus[Research], database user nova) only.';
+COMMENT ON TABLE research_tags IS 'Hierarchical, polymorphic tag taxonomy for research entities. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_taggings; Type: TABLE; Schema: -; Owner: -
@@ -2687,7 +2687,7 @@ CREATE TABLE IF NOT EXISTS research_taggings (
     CONSTRAINT research_taggings_taggable_type_check CHECK (taggable_type::text IN ('project'::character varying, 'task'::character varying, 'finding'::character varying, 'conclusion'::character varying))
 );
 
-COMMENT ON TABLE research_taggings IS 'Junction table linking tags to research entities. Write access: Research domain (Focus[Research], database user nova) only.';
+COMMENT ON TABLE research_taggings IS 'Junction table linking tags to research entities. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: research_tasks; Type: TABLE; Schema: -; Owner: -
@@ -2714,7 +2714,7 @@ CREATE TABLE IF NOT EXISTS research_tasks (
     CONSTRAINT research_tasks_status_check CHECK (status::text IN ('pending'::character varying, 'in_progress'::character varying, 'completed'::character varying, 'failed'::character varying, 'superseded'::character varying))
 );
 
-COMMENT ON TABLE research_tasks IS 'Research tasks. Writes: Focus[Research] (database user nova); advisory domain ownership — role-gating triggers retired in nova-mind#810.';
+COMMENT ON TABLE research_tasks IS 'Research tasks. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 COMMENT ON COLUMN research_tasks.priority IS 'Integer 1-10 (1=highest, 10=lowest). CHECK constraint enforces range.';
 
@@ -2748,7 +2748,7 @@ CREATE TABLE IF NOT EXISTS research_conclusions (
     CONSTRAINT research_conclusions_task_id_fkey FOREIGN KEY (task_id) REFERENCES research_tasks (id) ON DELETE CASCADE
 );
 
-COMMENT ON TABLE research_conclusions IS 'Research conclusions linked to tasks via task_id. Writes: Focus[Research] (database user nova); advisory domain ownership — role-gating triggers retired in nova-mind#810.';
+COMMENT ON TABLE research_conclusions IS 'Research conclusions linked to tasks via task_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: idx_research_conclusions_current; Type: INDEX; Schema: -; Owner: -
@@ -2789,7 +2789,7 @@ CREATE TABLE IF NOT EXISTS research_findings (
     CONSTRAINT research_findings_importance_check CHECK (importance::text IN ('low'::character varying, 'normal'::character varying, 'high'::character varying, 'critical'::character varying))
 );
 
-COMMENT ON TABLE research_findings IS 'Research findings linked to tasks via task_id. Writes: Focus[Research] (database user nova); advisory domain ownership — role-gating triggers retired in nova-mind#810. NO project_id column exists — join through research_tasks.project_id instead.';
+COMMENT ON TABLE research_findings IS 'Research findings linked to tasks via task_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810). NO project_id column exists — join through research_tasks.project_id instead.';
 
 COMMENT ON COLUMN research_findings.task_id IS 'FK to research_tasks.id. There is NO project_id column on this table — link to projects via research_tasks.project_id.';
 
@@ -2824,7 +2824,7 @@ CREATE TABLE IF NOT EXISTS research_citations (
     CONSTRAINT research_citations_source_type_check CHECK (source_type::text IN ('url'::character varying, 'paper'::character varying, 'book'::character varying, 'library_work'::character varying, 'api'::character varying, 'agent'::character varying, 'database'::character varying, 'document'::character varying, 'interview'::character varying))
 );
 
-COMMENT ON TABLE research_citations IS 'Citations linked to findings via finding_id. Writes: Focus[Research] (database user nova); advisory domain ownership — role-gating triggers retired in nova-mind#810.';
+COMMENT ON TABLE research_citations IS 'Citations linked to findings via finding_id. Advisory domain owner: Focus[Research] (running as DB user nova; legacy subagent role-gating triggers retired in nova-mind#810).';
 
 --
 -- Name: self_awareness_triggers; Type: TABLE; Schema: -; Owner: -
@@ -2992,7 +2992,7 @@ CREATE TABLE IF NOT EXISTS social_interactions (
     CONSTRAINT social_interactions_status_check CHECK (status IN ('seen'::text, 'needs_response'::text, 'drafted'::text, 'approved'::text, 'posted'::text, 'dismissed'::text))
 );
 
-COMMENT ON TABLE social_interactions IS 'Tracks the full lifecycle of inbound social media mentions: seen → needs_response → drafted → approved → posted (or dismissed). Enforces the approval gate for outbound social media responses. Focus[Communications] comms check writes new entries; NOVA updates status on approval and posting. Domain: NOVA Operations.';
+COMMENT ON TABLE social_interactions IS 'Tracks the full lifecycle of inbound social media mentions: seen → needs_response → drafted → approved → posted (or dismissed). Enforces the approval gate for outbound social media responses. Focus[Communications] checks write new entries; NOVA updates status on approval and posting. Domain: NOVA Operations.';
 
 COMMENT ON COLUMN social_interactions.status IS 'Lifecycle: seen (just noticed), needs_response (verified no existing reply in thread), drafted (proposed response written), approved (I)ruid approved), posted (response sent), dismissed (no response needed).';
 
@@ -7905,37 +7905,31 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_actions FROM nova;
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM athena;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM coder;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM erato;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM gem;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM gidget;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM iris;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -7951,49 +7945,41 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_aliases FROM nova;
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM scout;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_aliases FROM ticker;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM athena;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM coder;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM erato;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM gem;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM gidget;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM iris;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8009,49 +7995,41 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context_local FRO
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM scout;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_bootstrap_context_local FROM ticker;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM athena;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM coder;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM erato;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM gem;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM gidget;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM iris;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8067,13 +8045,11 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_domains FROM nova;
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM scout;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_domains FROM ticker;
 
 --
 -- Name: agent_jobs; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8089,97 +8065,81 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_jobs FROM nova;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM argus;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM athena;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM coder;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM coder;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM conductor;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM conductor;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM erato;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM erato;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM flint;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM flint;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM gem;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM gem;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM gidget;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM gidget;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8191,37 +8151,31 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM graybeard;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM hermes;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM iris;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM iris;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM marcie;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM marcie;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8243,85 +8197,71 @@ REVOKE SELECT ON TABLE agent_model_denylists FROM openproject_user;
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM quill;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM scout;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scout;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM scribe;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM scribe;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_model_denylists FROM ticker;
 
 --
 -- Name: agent_model_denylists; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE agent_model_denylists FROM ticker;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM athena;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM coder;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM erato;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM gem;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM gidget;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM iris;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8337,13 +8277,11 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_modifications FROM nova;
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM scout;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE agent_modifications FROM ticker;
 
 --
 -- Name: agent_spawns; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8359,37 +8297,31 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_spawns FROM nova;
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM athena;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM coder;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM erato;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM gem;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM gidget;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM iris;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8405,13 +8337,11 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_system_config FROM nova;
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM scout;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agent_system_config FROM ticker;
 
 --
 -- Name: agent_turn_context; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8427,37 +8357,31 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agent_turn_context FROM nova;
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM athena;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM coder;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM erato;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM gem;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM gidget;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM iris;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8473,49 +8397,41 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE agents FROM nova;
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM scout;
 
 --
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE agents FROM ticker;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM athena;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM coder;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM erato;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM gem;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM gidget;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM iris;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8531,25 +8447,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE ai_models FROM nova;
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM scout;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE ai_models FROM ticker;
 
 --
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE artwork FROM iris;
 
 --
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM iris;
 
 --
 -- Name: artwork; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8559,67 +8471,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE artwork FROM iris;
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM argus;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM athena;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM coder;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM conductor;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM erato;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM flint;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM gem;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM gidget;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM hermes;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM iris;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM marcie;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8641,61 +8542,51 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE blockers FROM nova;
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM quill;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM scout;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM scribe;
 
 --
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE blockers FROM ticker;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM athena;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM coder;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM erato;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM gem;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM gidget;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM iris;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8723,13 +8614,11 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM nova;
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM scout;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE bootstrap_context_config FROM ticker;
 
 --
 -- Name: certificates; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8755,67 +8644,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_activity FROM nova;
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM argus;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM athena;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM coder;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM conductor;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM erato;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM flint;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM gem;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM gidget;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM hermes;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM iris;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM marcie;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8837,91 +8715,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_sessions FROM nova;
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM quill;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM scout;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM scribe;
 
 --
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_sessions FROM ticker;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM argus;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM athena;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM coder;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM conductor;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM erato;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM flint;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM gem;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM gidget;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM hermes;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM iris;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM marcie;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -8943,91 +8806,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE channel_transcripts FROM nova;
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM quill;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM scout;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM scribe;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE channel_transcripts FROM ticker;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM argus;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM athena;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM coder;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM conductor;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM erato;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM flint;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM gem;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM gidget;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE comms_checks FROM hermes;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM iris;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM marcie;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9049,91 +8897,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_checks FROM nova;
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM quill;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM scout;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM scribe;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_checks FROM ticker;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM argus;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM athena;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM coder;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM conductor;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM erato;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM flint;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM gem;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM gidget;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE comms_digests FROM hermes;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM iris;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM marcie;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9155,25 +8988,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_digests FROM nova;
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM quill;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM scout;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM scribe;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_digests FROM ticker;
 
 --
 -- Name: comms_items; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9199,67 +9028,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_responses FROM nova;
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM argus;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM athena;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM coder;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM conductor;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM erato;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM flint;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM gem;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM gidget;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE comms_state FROM hermes;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM iris;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM marcie;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9281,91 +9099,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE comms_state FROM nova;
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM quill;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM scout;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM scribe;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE comms_state FROM ticker;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM argus;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM athena;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM coder;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM conductor;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM erato;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM flint;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM gem;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM gidget;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM hermes;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM iris;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM marcie;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9387,25 +9190,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE d100_roll_log FROM nova;
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM quill;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM scout;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM scribe;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE d100_roll_log FROM ticker;
 
 --
 -- Name: entities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9421,61 +9220,51 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entities FROM nova;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM argus;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM athena;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM coder;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM conductor;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE entity_credibility FROM erato;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM flint;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE entity_credibility FROM flint;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM gem;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM gidget;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9487,25 +9276,21 @@ REVOKE SELECT ON TABLE entity_credibility FROM graybeard;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE entity_credibility FROM hermes;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE entity_credibility FROM hermes;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM iris;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM marcie;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9527,25 +9312,21 @@ REVOKE SELECT ON TABLE entity_credibility FROM openproject_user;
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM quill;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM scout;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM scribe;
 
 --
 -- Name: entity_credibility; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE entity_credibility FROM ticker;
 
 --
 -- Name: entity_fact_conflicts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9651,67 +9432,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE events_archive FROM nova;
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM argus;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM athena;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM coder;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM conductor;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM erato;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM flint;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM gem;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM gidget;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM hermes;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM iris;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM marcie;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9733,25 +9503,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE extraction_failures FROM nova;
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM quill;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM scout;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM scribe;
 
 --
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE extraction_failures FROM ticker;
 
 --
 -- Name: extraction_metrics; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9797,13 +9563,11 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_logs FROM nova;
 -- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE git_issue_queue FROM coder;
 
 --
 -- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE git_issue_queue FROM coder;
 
 --
 -- Name: git_issue_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9813,67 +9577,56 @@ REVOKE SELECT ON TABLE git_issue_queue FROM coder;
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM argus;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM athena;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM coder;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM conductor;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM erato;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM flint;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM gem;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM gidget;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM hermes;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM iris;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM marcie;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -9895,91 +9648,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE income_sources FROM nova;
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM quill;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM scout;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM scribe;
 
 --
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_sources FROM ticker;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM argus;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM athena;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM coder;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM conductor;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM erato;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM flint;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM gem;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM gidget;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM hermes;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM iris;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM marcie;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10001,25 +9739,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE income_transactions FROM nova;
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM quill;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM scout;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM scribe;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE income_transactions FROM ticker;
 
 --
 -- Name: job_messages; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10035,67 +9769,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE job_messages FROM nova;
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM argus;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM athena;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM coder;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE journal_entries FROM conductor;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE journal_entries FROM erato;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM flint;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM gem;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM gidget;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM hermes;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM iris;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM marcie;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10117,25 +9840,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE journal_entries FROM nova;
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM quill;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM scout;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE ON TABLE journal_entries FROM scribe;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE journal_entries FROM ticker;
 
 --
 -- Name: lessons; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10161,43 +9880,36 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE lessons_archive FROM nova;
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_authors FROM athena;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_authors FROM athena;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM coder;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM erato;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM gem;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM gidget;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM iris;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10219,55 +9931,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM nova;
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM scout;
 
 --
 -- Name: library_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_authors FROM ticker;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_tags FROM athena;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_tags FROM athena;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM coder;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM erato;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM gem;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM gidget;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM iris;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10289,55 +9992,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM nova;
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM scout;
 
 --
 -- Name: library_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_tags FROM ticker;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_authors FROM athena;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_authors FROM athena;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM coder;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM erato;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM gem;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM gidget;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM iris;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10359,55 +10053,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM nova;
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM scout;
 
 --
 -- Name: library_work_authors; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_authors FROM ticker;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_relationships FROM athena;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_relationships FROM athena;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM coder;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM erato;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM gem;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM gidget;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM iris;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10429,55 +10114,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM nova;
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM scout;
 
 --
 -- Name: library_work_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_relationships FROM ticker;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_work_tags FROM athena;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_work_tags FROM athena;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM coder;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM erato;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM gem;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM gidget;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM iris;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10499,55 +10175,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM nova;
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM scout;
 
 --
 -- Name: library_work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_work_tags FROM ticker;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE library_works FROM athena;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE library_works FROM athena;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM coder;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM erato;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM gem;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM gidget;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM iris;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10569,13 +10236,11 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM nova;
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM scout;
 
 --
 -- Name: library_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE library_works FROM ticker;
 
 --
 -- Name: media_consumed; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10651,13 +10316,11 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE motivation_d100 FROM nova;
 -- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_analysis FROM iris;
 
 --
 -- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_analysis FROM iris;
 
 --
 -- Name: music_analysis; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10667,13 +10330,11 @@ REVOKE SELECT ON TABLE music_analysis FROM iris;
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_library FROM iris;
 
 --
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_library FROM iris;
 
 --
 -- Name: music_library; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10683,97 +10344,81 @@ REVOKE SELECT ON TABLE music_library FROM iris;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM argus;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM argus;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM athena;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM athena;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM coder;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM coder;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM conductor;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM conductor;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM erato;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM flint;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM flint;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gem;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM gidget;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM gidget;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10785,37 +10430,31 @@ REVOKE SELECT ON TABLE music_works FROM graybeard;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM hermes;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM hermes;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM iris;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM iris;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM marcie;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM marcie;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10837,49 +10476,41 @@ REVOKE SELECT ON TABLE music_works FROM openproject_user;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM quill;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM scout;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scout;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM scribe;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM scribe;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE music_works FROM ticker;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE music_works FROM ticker;
 
 --
 -- Name: place_properties; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10915,67 +10546,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE preferences FROM nova;
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM argus;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM athena;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM coder;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM conductor;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM erato;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM flint;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM gem;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM gidget;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM hermes;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM iris;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM marcie;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -10997,25 +10617,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE proactive_outreach FROM nova;
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM quill;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM scout;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM scribe;
 
 --
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE proactive_outreach FROM ticker;
 
 --
 -- Name: project_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11051,67 +10667,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE projects FROM nova;
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM argus;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM athena;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM coder;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM conductor;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM erato;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM flint;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM gem;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM gidget;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM hermes;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM iris;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM marcie;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11133,25 +10738,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE prompt_helper_config FROM nova;
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM quill;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM scout;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM scribe;
 
 --
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE prompt_helper_config FROM ticker;
 
 --
 -- Name: publications; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11177,37 +10778,31 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE ralph_sessions FROM nova;
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM athena;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM coder;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM erato;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM gem;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM gidget;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM iris;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11229,55 +10824,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM nova;
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_citations FROM scout;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_citations FROM scout;
 
 --
 -- Name: research_citations; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_citations FROM ticker;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM athena;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM coder;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM erato;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM gem;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM gidget;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM iris;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11299,55 +10885,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM nova;
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_conclusions FROM scout;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_conclusions FROM scout;
 
 --
 -- Name: research_conclusions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_conclusions FROM ticker;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM athena;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM coder;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM erato;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM gem;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM gidget;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM iris;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11369,55 +10946,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM nova;
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_findings FROM scout;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_findings FROM scout;
 
 --
 -- Name: research_findings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_findings FROM ticker;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM athena;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM coder;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM erato;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM gem;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM gidget;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM iris;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11439,55 +11007,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM nova;
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_projects FROM scout;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_projects FROM scout;
 
 --
 -- Name: research_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_projects FROM ticker;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM athena;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM coder;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM erato;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM gem;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM gidget;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM iris;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11509,55 +11068,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM nova;
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_provenance FROM scout;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_provenance FROM scout;
 
 --
 -- Name: research_provenance; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_provenance FROM ticker;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM athena;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM coder;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM erato;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM gem;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM gidget;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM iris;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11579,55 +11129,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM nova;
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_taggings FROM scout;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_taggings FROM scout;
 
 --
 -- Name: research_taggings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_taggings FROM ticker;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM athena;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM coder;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM erato;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM gem;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM gidget;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM iris;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11649,55 +11190,46 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM nova;
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tags FROM scout;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_tags FROM scout;
 
 --
 -- Name: research_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tags FROM ticker;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM athena;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM coder;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM erato;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM gem;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM gidget;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM iris;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11719,85 +11251,71 @@ REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM nova;
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE SELECT ON TABLE research_tasks FROM scout;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE research_tasks FROM scout;
 
 --
 -- Name: research_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE research_tasks FROM ticker;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM argus;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM athena;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM coder;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM conductor;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM erato;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM flint;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM gem;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM gidget;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM hermes;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM iris;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM marcie;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11819,25 +11337,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE self_awareness_triggers FROM nova
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM quill;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM scout;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM scribe;
 
 --
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE self_awareness_triggers FROM ticker;
 
 --
 -- Name: shopping_history; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11883,67 +11397,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE skills FROM nova;
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM argus;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM athena;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM coder;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM conductor;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM erato;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM flint;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM gem;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM gidget;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM hermes;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM iris;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM marcie;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -11965,25 +11468,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE social_interactions FROM nova;
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM quill;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM scout;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM scribe;
 
 --
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE social_interactions FROM ticker;
 
 --
 -- Name: soul_protect_audit; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12015,67 +11514,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE tags FROM nova;
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM argus;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM athena;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM coder;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM conductor;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM erato;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM flint;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM gem;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM gidget;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM hermes;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM iris;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM marcie;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12093,25 +11581,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE tasks FROM nova;
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM quill;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM scout;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM scribe;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE tasks FROM ticker;
 
 --
 -- Name: tools; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12137,67 +11621,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE unsolved_problems FROM nova;
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM argus;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM athena;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM coder;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM conductor;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM erato;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM flint;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM gem;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM gidget;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM hermes;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM iris;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM marcie;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12219,91 +11692,76 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE user_domains FROM nova;
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM quill;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM scout;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM scribe;
 
 --
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_domains FROM ticker;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM argus;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM athena;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM coder;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM conductor;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM erato;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM flint;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM gem;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM gidget;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM hermes;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM iris;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM marcie;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12325,25 +11783,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE user_insights FROM nova;
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM quill;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM scout;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM scribe;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE user_insights FROM ticker;
 
 --
 -- Name: vehicles; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12369,67 +11823,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE vocabulary FROM nova;
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM argus;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM athena;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM coder;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM conductor;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM erato;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM flint;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM gem;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM gidget;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM hermes;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM iris;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM marcie;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12451,25 +11894,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE work_queue FROM nova;
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM quill;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM scout;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM scribe;
 
 --
 -- Name: work_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE work_queue FROM ticker;
 
 --
 -- Name: work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12485,67 +11924,56 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE work_tags FROM nova;
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM argus;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM athena;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM coder;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM conductor;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM erato;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM flint;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM gem;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT ON TABLE workflow_runs FROM gidget;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM hermes;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM iris;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM marcie;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12567,25 +11995,21 @@ REVOKE DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_runs FROM nova;
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM quill;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM scout;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM scribe;
 
 --
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-REVOKE DELETE, INSERT, UPDATE ON TABLE workflow_runs FROM ticker;
 
 --
 -- Name: workflow_steps; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12633,127 +12057,106 @@ GRANT EXECUTE ON FUNCTION current_agent_id() TO newhart;
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO argus;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO athena;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO coder;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO conductor;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO gem;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO gidget;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO iris;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO marcie;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO quill;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO scout;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO scribe;
 
 --
 -- Name: get_strictest_mutability(p_entity_id integer, p_key character varying); Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT EXECUTE ON FUNCTION get_strictest_mutability(p_entity_id integer, p_key character varying) TO ticker;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO argus;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_actions_id_seq TO athena;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO cadence;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO coder;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO conductor;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO erato;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO flint;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO gem;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO gidget;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12765,19 +12168,16 @@ GRANT USAGE ON SEQUENCE agent_actions_id_seq TO graybeard;
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO hermes;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO iris;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO marcie;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12789,97 +12189,81 @@ GRANT SELECT, USAGE ON SEQUENCE agent_actions_id_seq TO newhart;
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO quill;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_actions_id_seq TO scout;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO scribe;
 
 --
 -- Name: agent_actions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_actions_id_seq TO ticker;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO argus;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO athena;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO cadence;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO coder;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO conductor;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO erato;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO flint;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO gem;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO gidget;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO hermes;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO iris;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO marcie;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12891,97 +12275,81 @@ GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO newhart;
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO quill;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO scout;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO scribe;
 
 --
 -- Name: agent_bootstrap_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_bootstrap_context_id_seq TO ticker;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO argus;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_domains_id_seq TO athena;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO cadence;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO coder;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO conductor;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO erato;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO flint;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO gem;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO gidget;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO hermes;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO iris;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO marcie;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -12993,79 +12361,66 @@ GRANT SELECT, USAGE ON SEQUENCE agent_domains_id_seq TO newhart;
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO quill;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_domains_id_seq TO scout;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO scribe;
 
 --
 -- Name: agent_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_domains_id_seq TO ticker;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO argus;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_jobs_id_seq TO athena;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO cadence;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO coder;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO conductor;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO erato;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO flint;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO gem;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO gidget;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13077,19 +12432,16 @@ GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO graybeard;
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO hermes;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO iris;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO marcie;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13101,31 +12453,26 @@ GRANT SELECT, USAGE ON SEQUENCE agent_jobs_id_seq TO newhart;
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO quill;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_jobs_id_seq TO scout;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO scribe;
 
 --
 -- Name: agent_jobs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_jobs_id_seq TO ticker;
 
 --
 -- Name: agent_model_denylists_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_model_denylists_id_seq TO cadence;
 
 --
 -- Name: agent_model_denylists_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13137,73 +12484,61 @@ GRANT SELECT, USAGE ON SEQUENCE agent_model_denylists_id_seq TO newhart;
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO argus;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_modifications_id_seq TO athena;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO cadence;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO coder;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO conductor;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO erato;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO flint;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO gem;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO gidget;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO hermes;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO iris;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO marcie;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13215,79 +12550,66 @@ GRANT SELECT, USAGE ON SEQUENCE agent_modifications_id_seq TO newhart;
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO quill;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_modifications_id_seq TO scout;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO scribe;
 
 --
 -- Name: agent_modifications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_modifications_id_seq TO ticker;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO argus;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_spawns_id_seq TO athena;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO cadence;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO coder;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO conductor;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO erato;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO flint;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO gem;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO gidget;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13299,19 +12621,16 @@ GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO graybeard;
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO hermes;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO iris;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO marcie;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13323,79 +12642,66 @@ GRANT SELECT, USAGE ON SEQUENCE agent_spawns_id_seq TO newhart;
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO quill;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_spawns_id_seq TO scout;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO scribe;
 
 --
 -- Name: agent_spawns_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_spawns_id_seq TO ticker;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO argus;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_turn_context_id_seq TO athena;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO cadence;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO coder;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO conductor;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO erato;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO flint;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO gem;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO gidget;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13407,19 +12713,16 @@ GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO graybeard;
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO hermes;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO iris;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO marcie;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13431,97 +12734,81 @@ GRANT SELECT, USAGE ON SEQUENCE agent_turn_context_id_seq TO newhart;
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO quill;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agent_turn_context_id_seq TO scout;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO scribe;
 
 --
 -- Name: agent_turn_context_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agent_turn_context_id_seq TO ticker;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO argus;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agents_id_seq TO athena;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO cadence;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO coder;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO conductor;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO erato;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO flint;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO gem;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO gidget;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO hermes;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO iris;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO marcie;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13533,97 +12820,81 @@ GRANT USAGE ON SEQUENCE agents_id_seq TO newhart;
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO quill;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE agents_id_seq TO scout;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO scribe;
 
 --
 -- Name: agents_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE agents_id_seq TO ticker;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO argus;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE ai_models_id_seq TO athena;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO cadence;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO coder;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO conductor;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO erato;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO flint;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO gem;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO gidget;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO hermes;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO iris;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO marcie;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13635,85 +12906,71 @@ GRANT SELECT, USAGE ON SEQUENCE ai_models_id_seq TO newhart;
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO quill;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE ai_models_id_seq TO scout;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO scribe;
 
 --
 -- Name: ai_models_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ai_models_id_seq TO ticker;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO argus;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE artwork_id_seq TO athena;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO coder;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO conductor;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO erato;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO flint;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO gem;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO gidget;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO hermes;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO marcie;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13731,85 +12988,71 @@ GRANT SELECT, USAGE ON SEQUENCE artwork_id_seq TO nova;
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO quill;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE artwork_id_seq TO scout;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO scribe;
 
 --
 -- Name: artwork_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE artwork_id_seq TO ticker;
 
 --
 -- Name: blockers_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE blockers_id_seq TO cadence;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO argus;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE certificates_id_seq TO athena;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO cadence;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO coder;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO conductor;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO erato;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO flint;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO gem;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO gidget;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13821,19 +13064,16 @@ GRANT USAGE ON SEQUENCE certificates_id_seq TO graybeard;
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO hermes;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO iris;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO marcie;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13845,61 +13085,51 @@ GRANT USAGE ON SEQUENCE certificates_id_seq TO newhart;
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO quill;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE certificates_id_seq TO scout;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO scribe;
 
 --
 -- Name: certificates_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE certificates_id_seq TO ticker;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO argus;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO cadence;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO conductor;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO flint;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO hermes;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO marcie;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13911,49 +13141,41 @@ GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO newhart;
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO quill;
 
 --
 -- Name: channel_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_sessions_id_seq TO scribe;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO argus;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO cadence;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO conductor;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO flint;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO hermes;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO marcie;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -13965,49 +13187,41 @@ GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO newhart;
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO quill;
 
 --
 -- Name: channel_transcripts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE channel_transcripts_id_seq TO scribe;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO argus;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO cadence;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO conductor;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO flint;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE comms_checks_id_seq TO hermes;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO marcie;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14019,49 +13233,41 @@ GRANT USAGE ON SEQUENCE comms_checks_id_seq TO newhart;
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO quill;
 
 --
 -- Name: comms_checks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_checks_id_seq TO scribe;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO argus;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO cadence;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO conductor;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO flint;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE comms_digests_id_seq TO hermes;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO marcie;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14073,85 +13279,71 @@ GRANT USAGE ON SEQUENCE comms_digests_id_seq TO newhart;
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO quill;
 
 --
 -- Name: comms_digests_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_digests_id_seq TO scribe;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO argus;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO athena;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO cadence;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO coder;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO conductor;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO erato;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO flint;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO gem;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO gidget;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO hermes;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO iris;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO marcie;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14163,97 +13355,81 @@ GRANT USAGE ON SEQUENCE comms_items_id_seq TO newhart;
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO quill;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO scout;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO scribe;
 
 --
 -- Name: comms_items_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_items_id_seq TO ticker;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO argus;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO athena;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO cadence;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO coder;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO conductor;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO erato;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO flint;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO gem;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO gidget;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO hermes;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO iris;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO marcie;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14265,85 +13441,71 @@ GRANT USAGE ON SEQUENCE comms_responses_id_seq TO newhart;
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO quill;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO scout;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO scribe;
 
 --
 -- Name: comms_responses_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE comms_responses_id_seq TO ticker;
 
 --
 -- Name: d100_roll_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE d100_roll_log_id_seq TO cadence;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO argus;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entities_id_seq TO athena;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO cadence;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO coder;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO conductor;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO erato;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO flint;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO gem;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO gidget;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14355,19 +13517,16 @@ GRANT USAGE ON SEQUENCE entities_id_seq TO graybeard;
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO hermes;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO iris;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO marcie;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14379,79 +13538,66 @@ GRANT USAGE ON SEQUENCE entities_id_seq TO newhart;
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO quill;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entities_id_seq TO scout;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO scribe;
 
 --
 -- Name: entities_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entities_id_seq TO ticker;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO argus;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO athena;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_credibility_id_seq TO cadence;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO coder;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO conductor;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO gem;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO gidget;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO iris;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO marcie;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14463,79 +13609,66 @@ GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO newhart;
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO quill;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO scout;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO scribe;
 
 --
 -- Name: entity_credibility_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_credibility_id_seq TO ticker;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO argus;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO athena;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO cadence;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO coder;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO conductor;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO erato;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO flint;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO gem;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO gidget;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14547,19 +13680,16 @@ GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO graybeard;
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO hermes;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO iris;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO marcie;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14571,79 +13701,66 @@ GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO newhart;
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO quill;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO scout;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO scribe;
 
 --
 -- Name: entity_fact_conflicts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_conflicts_id_seq TO ticker;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO argus;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO athena;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_fact_sources_id_seq TO cadence;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO coder;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO conductor;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO erato;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO flint;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO gem;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO gidget;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14655,19 +13772,16 @@ GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO graybeard;
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO hermes;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO iris;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO marcie;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14689,79 +13803,66 @@ GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO openproject_user;
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO quill;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO scout;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO scribe;
 
 --
 -- Name: entity_fact_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_fact_sources_id_seq TO ticker;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO argus;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_facts_id_seq TO athena;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO cadence;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO coder;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO conductor;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO erato;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO flint;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO gem;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO gidget;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14773,19 +13874,16 @@ GRANT SELECT, USAGE ON SEQUENCE entity_facts_id_seq TO graybeard;
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO hermes;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO iris;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO marcie;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14797,79 +13895,66 @@ GRANT SELECT, USAGE ON SEQUENCE entity_facts_id_seq TO newhart;
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO quill;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_facts_id_seq TO scout;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO scribe;
 
 --
 -- Name: entity_facts_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_facts_id_seq TO ticker;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO argus;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_relationships_id_seq TO athena;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO cadence;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO coder;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO conductor;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO erato;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO flint;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO gem;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO gidget;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14881,19 +13966,16 @@ GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO graybeard;
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO hermes;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO iris;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO marcie;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14905,79 +13987,66 @@ GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO newhart;
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO quill;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE entity_relationships_id_seq TO scout;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO scribe;
 
 --
 -- Name: entity_relationships_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE entity_relationships_id_seq TO ticker;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO argus;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE events_archive_id_seq TO athena;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO cadence;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO coder;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO conductor;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO erato;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO flint;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO gem;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO gidget;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -14989,19 +14058,16 @@ GRANT USAGE ON SEQUENCE events_archive_id_seq TO graybeard;
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO hermes;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO iris;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO marcie;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15013,79 +14079,66 @@ GRANT USAGE ON SEQUENCE events_archive_id_seq TO newhart;
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO quill;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE events_archive_id_seq TO scout;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO scribe;
 
 --
 -- Name: events_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_archive_id_seq TO ticker;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO argus;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE events_id_seq TO athena;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO cadence;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO coder;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO conductor;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO erato;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO flint;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO gem;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO gidget;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15097,19 +14150,16 @@ GRANT USAGE ON SEQUENCE events_id_seq TO graybeard;
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO hermes;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO iris;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO marcie;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15121,85 +14171,71 @@ GRANT USAGE ON SEQUENCE events_id_seq TO newhart;
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO quill;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE events_id_seq TO scout;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO scribe;
 
 --
 -- Name: events_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE events_id_seq TO ticker;
 
 --
 -- Name: extraction_failures_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_failures_id_seq TO cadence;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO argus;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE extraction_metrics_id_seq TO athena;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO cadence;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO coder;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO conductor;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO erato;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO flint;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO gem;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO gidget;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15211,19 +14247,16 @@ GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO graybeard;
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO hermes;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO iris;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO marcie;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15235,79 +14268,66 @@ GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO newhart;
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO quill;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE extraction_metrics_id_seq TO scout;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO scribe;
 
 --
 -- Name: extraction_metrics_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE extraction_metrics_id_seq TO ticker;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO argus;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE fact_change_log_id_seq TO athena;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO cadence;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO coder;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO conductor;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO erato;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO flint;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO gem;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO gidget;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15319,19 +14339,16 @@ GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO graybeard;
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO hermes;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO iris;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO marcie;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15343,79 +14360,66 @@ GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO newhart;
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO quill;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE fact_change_log_id_seq TO scout;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO scribe;
 
 --
 -- Name: fact_change_log_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE fact_change_log_id_seq TO ticker;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO argus;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE gambling_entries_id_seq TO athena;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO cadence;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO coder;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO conductor;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO erato;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO flint;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO gem;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO gidget;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15427,19 +14431,16 @@ GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO graybeard;
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO hermes;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO iris;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO marcie;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15451,79 +14452,66 @@ GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO newhart;
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO quill;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE gambling_entries_id_seq TO scout;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO scribe;
 
 --
 -- Name: gambling_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_entries_id_seq TO ticker;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO argus;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE gambling_logs_id_seq TO athena;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO cadence;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO coder;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO conductor;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO erato;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO flint;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO gem;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO gidget;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15535,19 +14523,16 @@ GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO graybeard;
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO hermes;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO iris;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO marcie;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15559,85 +14544,71 @@ GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO newhart;
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO quill;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE gambling_logs_id_seq TO scout;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO scribe;
 
 --
 -- Name: gambling_logs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE gambling_logs_id_seq TO ticker;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO argus;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE git_issue_queue_id_seq TO athena;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO conductor;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO erato;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO flint;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO gem;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO gidget;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO hermes;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO iris;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO marcie;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15655,91 +14626,76 @@ GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO nova;
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO quill;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE git_issue_queue_id_seq TO scout;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO scribe;
 
 --
 -- Name: git_issue_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE git_issue_queue_id_seq TO ticker;
 
 --
 -- Name: income_sources_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE income_sources_id_seq TO cadence;
 
 --
 -- Name: income_transactions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE income_transactions_id_seq TO cadence;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO argus;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE job_messages_id_seq TO athena;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO cadence;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO coder;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO conductor;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO erato;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO flint;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO gem;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO gidget;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15751,19 +14707,16 @@ GRANT USAGE ON SEQUENCE job_messages_id_seq TO graybeard;
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO hermes;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO iris;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO marcie;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15775,67 +14728,56 @@ GRANT USAGE ON SEQUENCE job_messages_id_seq TO newhart;
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO quill;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE job_messages_id_seq TO scout;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO scribe;
 
 --
 -- Name: job_messages_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE job_messages_id_seq TO ticker;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO argus;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO athena;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE journal_entries_id_seq TO cadence;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO coder;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO flint;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO gem;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO gidget;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15847,19 +14789,16 @@ GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO graybeard;
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO hermes;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO iris;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO marcie;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15871,73 +14810,61 @@ GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO newhart;
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO quill;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO scout;
 
 --
 -- Name: journal_entries_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE journal_entries_id_seq TO scribe;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO argus;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE lessons_archive_id_seq TO athena;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO cadence;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO coder;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO conductor;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO erato;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO flint;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO gem;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO gidget;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15949,19 +14876,16 @@ GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO graybeard;
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO hermes;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO iris;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO marcie;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -15973,79 +14897,66 @@ GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO newhart;
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO quill;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE lessons_archive_id_seq TO scout;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO scribe;
 
 --
 -- Name: lessons_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_archive_id_seq TO ticker;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO argus;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE lessons_id_seq TO athena;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO cadence;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO coder;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO conductor;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO erato;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO flint;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO gem;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO gidget;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16057,19 +14968,16 @@ GRANT USAGE ON SEQUENCE lessons_id_seq TO graybeard;
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO hermes;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO iris;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO marcie;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16081,85 +14989,71 @@ GRANT USAGE ON SEQUENCE lessons_id_seq TO newhart;
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO quill;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE lessons_id_seq TO scout;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO scribe;
 
 --
 -- Name: lessons_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE lessons_id_seq TO ticker;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO argus;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO coder;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO conductor;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO erato;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO flint;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO gem;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO gidget;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO hermes;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO iris;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO marcie;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16177,85 +15071,71 @@ GRANT USAGE ON SEQUENCE library_authors_id_seq TO nova;
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO quill;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE library_authors_id_seq TO scout;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO scribe;
 
 --
 -- Name: library_authors_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_authors_id_seq TO ticker;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO argus;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO coder;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO conductor;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO erato;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO flint;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO gem;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO gidget;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO hermes;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO iris;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO marcie;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16273,85 +15153,71 @@ GRANT USAGE ON SEQUENCE library_tags_id_seq TO nova;
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO quill;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE library_tags_id_seq TO scout;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO scribe;
 
 --
 -- Name: library_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_tags_id_seq TO ticker;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO argus;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO coder;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO conductor;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO erato;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO flint;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO gem;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO gidget;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO hermes;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO iris;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO marcie;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16369,79 +15235,66 @@ GRANT USAGE ON SEQUENCE library_works_id_seq TO nova;
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO quill;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE library_works_id_seq TO scout;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO scribe;
 
 --
 -- Name: library_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE library_works_id_seq TO ticker;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO argus;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_consumed_id_seq TO athena;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO cadence;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO coder;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO conductor;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO erato;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO flint;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO gem;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO gidget;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16453,19 +15306,16 @@ GRANT USAGE ON SEQUENCE media_consumed_id_seq TO graybeard;
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO hermes;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO iris;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO marcie;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16477,79 +15327,66 @@ GRANT USAGE ON SEQUENCE media_consumed_id_seq TO newhart;
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO quill;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_consumed_id_seq TO scout;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO scribe;
 
 --
 -- Name: media_consumed_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_consumed_id_seq TO ticker;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO argus;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_queue_id_seq TO athena;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO cadence;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO coder;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO conductor;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO erato;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO flint;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO gem;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO gidget;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16561,19 +15398,16 @@ GRANT USAGE ON SEQUENCE media_queue_id_seq TO graybeard;
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO hermes;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO iris;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO marcie;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16585,79 +15419,66 @@ GRANT USAGE ON SEQUENCE media_queue_id_seq TO newhart;
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO quill;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_queue_id_seq TO scout;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO scribe;
 
 --
 -- Name: media_queue_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_queue_id_seq TO ticker;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO argus;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_tags_id_seq TO athena;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO cadence;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO coder;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO conductor;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO erato;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO flint;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO gem;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO gidget;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16669,19 +15490,16 @@ GRANT USAGE ON SEQUENCE media_tags_id_seq TO graybeard;
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO hermes;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO iris;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO marcie;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16693,79 +15511,66 @@ GRANT USAGE ON SEQUENCE media_tags_id_seq TO newhart;
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO quill;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE media_tags_id_seq TO scout;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO scribe;
 
 --
 -- Name: media_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE media_tags_id_seq TO ticker;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO argus;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO athena;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO cadence;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO coder;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO conductor;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO erato;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO flint;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO gem;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO gidget;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16777,19 +15582,16 @@ GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO graybeard;
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO hermes;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO iris;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO marcie;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16801,79 +15603,66 @@ GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO newhart;
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO quill;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO scout;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO scribe;
 
 --
 -- Name: memory_embeddings_archive_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_archive_id_seq TO ticker;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO argus;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE memory_embeddings_id_seq TO athena;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO cadence;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO coder;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO conductor;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO erato;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO flint;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO gem;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO gidget;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16885,19 +15674,16 @@ GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO graybeard;
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO hermes;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO iris;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO marcie;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -16909,85 +15695,71 @@ GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO newhart;
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO quill;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE memory_embeddings_id_seq TO scout;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO scribe;
 
 --
 -- Name: memory_embeddings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE memory_embeddings_id_seq TO ticker;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO argus;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE music_analysis_id_seq TO athena;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO coder;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO conductor;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO erato;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO flint;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO gem;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO gidget;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO hermes;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO marcie;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17005,85 +15777,71 @@ GRANT USAGE ON SEQUENCE music_analysis_id_seq TO nova;
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO quill;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE music_analysis_id_seq TO scout;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO scribe;
 
 --
 -- Name: music_analysis_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_analysis_id_seq TO ticker;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO argus;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE music_library_id_seq TO athena;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO coder;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO conductor;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO erato;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO flint;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO gem;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO gidget;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO hermes;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO marcie;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17101,31 +15859,26 @@ GRANT USAGE ON SEQUENCE music_library_id_seq TO nova;
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO quill;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE music_library_id_seq TO scout;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO scribe;
 
 --
 -- Name: music_library_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_library_id_seq TO ticker;
 
 --
 -- Name: music_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE music_works_id_seq TO cadence;
 
 --
 -- Name: music_works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17137,55 +15890,46 @@ GRANT SELECT, USAGE ON SEQUENCE music_works_id_seq TO newhart;
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO argus;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE place_properties_id_seq TO athena;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO cadence;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO coder;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO conductor;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO erato;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO flint;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO gem;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO gidget;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17197,19 +15941,16 @@ GRANT USAGE ON SEQUENCE place_properties_id_seq TO graybeard;
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO hermes;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO iris;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO marcie;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17221,79 +15962,66 @@ GRANT USAGE ON SEQUENCE place_properties_id_seq TO newhart;
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO quill;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE place_properties_id_seq TO scout;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO scribe;
 
 --
 -- Name: place_properties_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE place_properties_id_seq TO ticker;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO argus;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE places_id_seq TO athena;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO cadence;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO coder;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO conductor;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO erato;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO flint;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO gem;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO gidget;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17305,19 +16033,16 @@ GRANT USAGE ON SEQUENCE places_id_seq TO graybeard;
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO hermes;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO iris;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO marcie;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17329,79 +16054,66 @@ GRANT USAGE ON SEQUENCE places_id_seq TO newhart;
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO quill;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE places_id_seq TO scout;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO scribe;
 
 --
 -- Name: places_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE places_id_seq TO ticker;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO argus;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE preferences_id_seq TO athena;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO cadence;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO coder;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO conductor;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO erato;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO flint;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO gem;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO gidget;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17413,19 +16125,16 @@ GRANT USAGE ON SEQUENCE preferences_id_seq TO graybeard;
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO hermes;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO iris;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO marcie;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17437,85 +16146,71 @@ GRANT USAGE ON SEQUENCE preferences_id_seq TO newhart;
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO quill;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE preferences_id_seq TO scout;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO scribe;
 
 --
 -- Name: preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE preferences_id_seq TO ticker;
 
 --
 -- Name: proactive_outreach_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE proactive_outreach_id_seq TO cadence;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO argus;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE project_tasks_id_seq TO athena;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO cadence;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO coder;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO conductor;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO erato;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO flint;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO gem;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO gidget;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17527,19 +16222,16 @@ GRANT USAGE ON SEQUENCE project_tasks_id_seq TO graybeard;
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO hermes;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO iris;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO marcie;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17551,79 +16243,66 @@ GRANT USAGE ON SEQUENCE project_tasks_id_seq TO newhart;
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO quill;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE project_tasks_id_seq TO scout;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO scribe;
 
 --
 -- Name: project_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE project_tasks_id_seq TO ticker;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO argus;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE projects_id_seq TO athena;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO cadence;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO coder;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO conductor;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO erato;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO flint;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO gem;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO gidget;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17635,19 +16314,16 @@ GRANT USAGE ON SEQUENCE projects_id_seq TO graybeard;
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO hermes;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO iris;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO marcie;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17659,85 +16335,71 @@ GRANT USAGE ON SEQUENCE projects_id_seq TO newhart;
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO quill;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE projects_id_seq TO scout;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO scribe;
 
 --
 -- Name: projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE projects_id_seq TO ticker;
 
 --
 -- Name: prompt_helper_config_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE prompt_helper_config_id_seq TO cadence;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO argus;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE publications_id_seq TO athena;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO cadence;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO coder;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO conductor;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO erato;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO flint;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO gem;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO gidget;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17749,19 +16411,16 @@ GRANT USAGE ON SEQUENCE publications_id_seq TO graybeard;
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO hermes;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO iris;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO marcie;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17773,79 +16432,66 @@ GRANT USAGE ON SEQUENCE publications_id_seq TO newhart;
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO quill;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE publications_id_seq TO scout;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO scribe;
 
 --
 -- Name: publications_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE publications_id_seq TO ticker;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO argus;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE ralph_sessions_id_seq TO athena;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO cadence;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO coder;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO conductor;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO erato;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO flint;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO gem;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO gidget;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17857,19 +16503,16 @@ GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO graybeard;
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO hermes;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO iris;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO marcie;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17881,91 +16524,76 @@ GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO newhart;
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO quill;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE ralph_sessions_id_seq TO scout;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO scribe;
 
 --
 -- Name: ralph_sessions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE ralph_sessions_id_seq TO ticker;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO argus;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_citations_id_seq TO athena;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO coder;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO conductor;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO erato;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO flint;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO gem;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO gidget;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO hermes;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO iris;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO marcie;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -17983,85 +16611,71 @@ GRANT USAGE ON SEQUENCE research_citations_id_seq TO nova;
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO quill;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO scribe;
 
 --
 -- Name: research_citations_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_citations_id_seq TO ticker;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO argus;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_conclusions_id_seq TO athena;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO coder;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO conductor;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO erato;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO flint;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO gem;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO gidget;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO hermes;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO iris;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO marcie;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18079,85 +16693,71 @@ GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO nova;
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO quill;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO scribe;
 
 --
 -- Name: research_conclusions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_conclusions_id_seq TO ticker;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO argus;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_findings_id_seq TO athena;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO coder;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO conductor;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO erato;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO flint;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO gem;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO gidget;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO hermes;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO iris;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO marcie;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18175,85 +16775,71 @@ GRANT USAGE ON SEQUENCE research_findings_id_seq TO nova;
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO quill;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO scribe;
 
 --
 -- Name: research_findings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_findings_id_seq TO ticker;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO argus;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_projects_id_seq TO athena;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO coder;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO conductor;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO erato;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO flint;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO gem;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO gidget;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO hermes;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO iris;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO marcie;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18271,85 +16857,71 @@ GRANT USAGE ON SEQUENCE research_projects_id_seq TO nova;
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO quill;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO scribe;
 
 --
 -- Name: research_projects_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_projects_id_seq TO ticker;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO argus;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_provenance_id_seq TO athena;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO coder;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO conductor;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO erato;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO flint;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO gem;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO gidget;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO hermes;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO iris;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO marcie;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18367,85 +16939,71 @@ GRANT USAGE ON SEQUENCE research_provenance_id_seq TO nova;
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO quill;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO scribe;
 
 --
 -- Name: research_provenance_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_provenance_id_seq TO ticker;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO argus;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_taggings_id_seq TO athena;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO coder;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO conductor;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO erato;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO flint;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO gem;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO gidget;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO hermes;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO iris;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO marcie;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18463,85 +17021,71 @@ GRANT USAGE ON SEQUENCE research_taggings_id_seq TO nova;
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO quill;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO scribe;
 
 --
 -- Name: research_taggings_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_taggings_id_seq TO ticker;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO argus;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_tags_id_seq TO athena;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO coder;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO conductor;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO erato;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO flint;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO gem;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO gidget;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO hermes;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO iris;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO marcie;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18559,85 +17103,71 @@ GRANT USAGE ON SEQUENCE research_tags_id_seq TO nova;
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO quill;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO scribe;
 
 --
 -- Name: research_tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tags_id_seq TO ticker;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO argus;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE research_tasks_id_seq TO athena;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO coder;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO conductor;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO erato;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO flint;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO gem;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO gidget;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO hermes;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO iris;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO marcie;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18655,25 +17185,21 @@ GRANT USAGE ON SEQUENCE research_tasks_id_seq TO nova;
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO quill;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO scribe;
 
 --
 -- Name: research_tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE research_tasks_id_seq TO ticker;
 
 --
 -- Name: self_awareness_triggers_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE self_awareness_triggers_id_seq TO cadence;
 
 --
 -- Name: self_awareness_triggers_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18685,55 +17211,46 @@ GRANT USAGE ON SEQUENCE self_awareness_triggers_id_seq TO newhart;
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO argus;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_history_id_seq TO athena;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO cadence;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO coder;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO conductor;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO erato;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO flint;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO gem;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO gidget;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18745,19 +17262,16 @@ GRANT USAGE ON SEQUENCE shopping_history_id_seq TO graybeard;
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO hermes;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO iris;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO marcie;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18769,79 +17283,66 @@ GRANT USAGE ON SEQUENCE shopping_history_id_seq TO newhart;
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO quill;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_history_id_seq TO scout;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO scribe;
 
 --
 -- Name: shopping_history_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_history_id_seq TO ticker;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO argus;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_preferences_id_seq TO athena;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO cadence;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO coder;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO conductor;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO erato;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO flint;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO gem;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO gidget;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18853,19 +17354,16 @@ GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO graybeard;
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO hermes;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO iris;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO marcie;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18877,79 +17375,66 @@ GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO newhart;
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO quill;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_preferences_id_seq TO scout;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO scribe;
 
 --
 -- Name: shopping_preferences_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_preferences_id_seq TO ticker;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO argus;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_wishlist_id_seq TO athena;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO cadence;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO coder;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO conductor;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO erato;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO flint;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO gem;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO gidget;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18961,19 +17446,16 @@ GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO graybeard;
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO hermes;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO iris;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO marcie;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -18985,79 +17467,66 @@ GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO newhart;
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO quill;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE shopping_wishlist_id_seq TO scout;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO scribe;
 
 --
 -- Name: shopping_wishlist_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE shopping_wishlist_id_seq TO ticker;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO argus;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE skills_id_seq TO athena;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO cadence;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO coder;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO conductor;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO erato;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO flint;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO gem;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO gidget;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19069,19 +17538,16 @@ GRANT USAGE ON SEQUENCE skills_id_seq TO graybeard;
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO hermes;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO iris;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO marcie;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19093,97 +17559,81 @@ GRANT USAGE ON SEQUENCE skills_id_seq TO newhart;
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO quill;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE skills_id_seq TO scout;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO scribe;
 
 --
 -- Name: skills_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE skills_id_seq TO ticker;
 
 --
 -- Name: social_interactions_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE social_interactions_id_seq TO cadence;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO argus;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO athena;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO coder;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO conductor;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO erato;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO flint;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO gem;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO gidget;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO hermes;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO iris;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO marcie;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19201,79 +17651,66 @@ GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO nova;
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO quill;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO scout;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO scribe;
 
 --
 -- Name: soul_protect_audit_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE soul_protect_audit_id_seq TO ticker;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO argus;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tags_id_seq TO athena;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO cadence;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO coder;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO conductor;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO erato;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO flint;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO gem;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO gidget;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19285,19 +17722,16 @@ GRANT USAGE ON SEQUENCE tags_id_seq TO graybeard;
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO hermes;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO iris;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO marcie;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19309,79 +17743,66 @@ GRANT USAGE ON SEQUENCE tags_id_seq TO newhart;
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO quill;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tags_id_seq TO scout;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO scribe;
 
 --
 -- Name: tags_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tags_id_seq TO ticker;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO argus;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tasks_id_seq TO athena;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO cadence;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO coder;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO conductor;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO erato;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO flint;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO gem;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO gidget;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19393,19 +17814,16 @@ GRANT USAGE ON SEQUENCE tasks_id_seq TO graybeard;
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO hermes;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO iris;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO marcie;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19417,79 +17835,66 @@ GRANT USAGE ON SEQUENCE tasks_id_seq TO newhart;
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO quill;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tasks_id_seq TO scout;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO scribe;
 
 --
 -- Name: tasks_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tasks_id_seq TO ticker;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO argus;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tools_id_seq TO athena;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO cadence;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO coder;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO conductor;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO erato;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO flint;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO gem;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO gidget;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19501,19 +17906,16 @@ GRANT USAGE ON SEQUENCE tools_id_seq TO graybeard;
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO hermes;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO iris;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO marcie;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19525,79 +17927,66 @@ GRANT USAGE ON SEQUENCE tools_id_seq TO newhart;
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO quill;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE tools_id_seq TO scout;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO scribe;
 
 --
 -- Name: tools_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE tools_id_seq TO ticker;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO argus;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE unsolved_problems_id_seq TO athena;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO cadence;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO coder;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO conductor;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO erato;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO flint;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO gem;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO gidget;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19609,19 +17998,16 @@ GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO graybeard;
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO hermes;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO iris;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO marcie;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19633,37 +18019,31 @@ GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO newhart;
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO quill;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE unsolved_problems_id_seq TO scout;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO scribe;
 
 --
 -- Name: unsolved_problems_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE unsolved_problems_id_seq TO ticker;
 
 --
 -- Name: user_domains_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE user_domains_id_seq TO cadence;
 
 --
 -- Name: user_insights_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE user_insights_id_seq TO cadence;
 
 --
 -- Name: user_insights_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19675,55 +18055,46 @@ GRANT USAGE ON SEQUENCE user_insights_id_seq TO newhart;
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO argus;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE vehicles_id_seq TO athena;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO cadence;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO coder;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO conductor;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO erato;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO flint;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO gem;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO gidget;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19735,19 +18106,16 @@ GRANT USAGE ON SEQUENCE vehicles_id_seq TO graybeard;
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO hermes;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO iris;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO marcie;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19759,79 +18127,66 @@ GRANT USAGE ON SEQUENCE vehicles_id_seq TO newhart;
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO quill;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE vehicles_id_seq TO scout;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO scribe;
 
 --
 -- Name: vehicles_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vehicles_id_seq TO ticker;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO argus;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE vocabulary_id_seq TO athena;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO cadence;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO coder;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO conductor;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO erato;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO flint;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO gem;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO gidget;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19843,19 +18198,16 @@ GRANT USAGE ON SEQUENCE vocabulary_id_seq TO graybeard;
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO hermes;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO iris;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO marcie;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19867,31 +18219,26 @@ GRANT USAGE ON SEQUENCE vocabulary_id_seq TO newhart;
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO quill;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE vocabulary_id_seq TO scout;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO scribe;
 
 --
 -- Name: vocabulary_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE vocabulary_id_seq TO ticker;
 
 --
 -- Name: workflow_runs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_runs_id_seq TO cadence;
 
 --
 -- Name: workflow_runs_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19903,55 +18250,46 @@ GRANT USAGE ON SEQUENCE workflow_runs_id_seq TO newhart;
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO argus;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE workflow_steps_id_seq TO athena;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO cadence;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO coder;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO conductor;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO erato;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO flint;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO gem;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO gidget;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19963,19 +18301,16 @@ GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO graybeard;
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO hermes;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO iris;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO marcie;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -19987,79 +18322,66 @@ GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO newhart;
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO quill;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE workflow_steps_id_seq TO scout;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO scribe;
 
 --
 -- Name: workflow_steps_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflow_steps_id_seq TO ticker;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO argus;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE workflows_id_seq TO athena;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO cadence;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO coder;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO conductor;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO erato;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO flint;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO gem;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO gidget;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20071,19 +18393,16 @@ GRANT USAGE ON SEQUENCE workflows_id_seq TO graybeard;
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO hermes;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO iris;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO marcie;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20095,79 +18414,66 @@ GRANT USAGE ON SEQUENCE workflows_id_seq TO newhart;
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO quill;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE workflows_id_seq TO scout;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO scribe;
 
 --
 -- Name: workflows_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE workflows_id_seq TO ticker;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO argus;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE works_id_seq TO athena;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO cadence;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO coder;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO conductor;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO erato;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO flint;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO gem;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO gidget;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20179,19 +18485,16 @@ GRANT USAGE ON SEQUENCE works_id_seq TO graybeard;
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO hermes;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO iris;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO marcie;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20203,31 +18506,26 @@ GRANT USAGE ON SEQUENCE works_id_seq TO newhart;
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO quill;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT, USAGE ON SEQUENCE works_id_seq TO scout;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO scribe;
 
 --
 -- Name: works_id_seq; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT USAGE ON SEQUENCE works_id_seq TO ticker;
 
 --
 -- Name: agent_actions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_actions TO cadence;
 
 --
 -- Name: agent_actions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20245,7 +18543,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE agent_aliases TO cadence;
 
 --
 -- Name: agent_aliases; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20263,7 +18560,6 @@ GRANT SELECT ON TABLE agent_bootstrap_context_local TO bootstrap_reader;
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context_local TO cadence;
 
 --
 -- Name: agent_bootstrap_context_local; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20275,7 +18571,6 @@ GRANT INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context_local TO graybeard
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE agent_domains TO cadence;
 
 --
 -- Name: agent_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20287,7 +18582,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_jobs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_jobs TO cadence;
 
 --
 -- Name: agent_jobs; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20311,7 +18605,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT INSERT, SELECT, UPDATE ON TABLE agent_modifications TO cadence;
 
 --
 -- Name: agent_modifications; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20329,7 +18622,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_spawns; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_spawns TO cadence;
 
 --
 -- Name: agent_spawns; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20347,7 +18639,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE agent_system_config TO cadence;
 
 --
 -- Name: agent_system_config; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20359,7 +18650,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agent_turn_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_turn_context TO cadence;
 
 --
 -- Name: agent_turn_context; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20377,7 +18667,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE age
 -- Name: agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE agents TO cadence;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20389,7 +18678,6 @@ GRANT SELECT ON TABLE ai_models TO bootstrap_reader;
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE ai_models TO cadence;
 
 --
 -- Name: ai_models; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20407,19 +18695,16 @@ GRANT SELECT ON TABLE ai_models TO victoria;
 -- Name: blockers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE blockers TO cadence;
 
 --
 -- Name: bootstrap_context_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE bootstrap_context_config TO cadence;
 
 --
 -- Name: certificates; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE certificates TO cadence;
 
 --
 -- Name: certificates; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20431,7 +18716,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE certificates TO graybeard;
 -- Name: channel_activity; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE channel_activity TO cadence;
 
 --
 -- Name: channel_activity; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20443,67 +18727,56 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE channel_activity TO graybeard;
 -- Name: channel_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE channel_sessions TO cadence;
 
 --
 -- Name: channel_transcripts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE channel_transcripts TO cadence;
 
 --
 -- Name: comms_checks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE comms_checks TO cadence;
 
 --
 -- Name: comms_digests; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE comms_digests TO cadence;
 
 --
 -- Name: comms_items; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE comms_items TO cadence;
 
 --
 -- Name: comms_items; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE comms_items TO hermes;
 
 --
 -- Name: comms_responses; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE comms_responses TO cadence;
 
 --
 -- Name: comms_responses; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE comms_responses TO hermes;
 
 --
 -- Name: comms_state; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE comms_state TO cadence;
 
 --
 -- Name: d100_roll_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE d100_roll_log TO cadence;
 
 --
 -- Name: entities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entities TO cadence;
 
 --
 -- Name: entities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20521,7 +18794,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE ent
 -- Name: entity_fact_conflicts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_conflicts TO cadence;
 
 --
 -- Name: entity_fact_conflicts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20533,7 +18805,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_conflicts TO graybeard
 -- Name: entity_fact_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_sources TO cadence;
 
 --
 -- Name: entity_fact_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20551,7 +18822,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_fact_sources TO openproject
 -- Name: entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts TO cadence;
 
 --
 -- Name: entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20563,7 +18833,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts TO graybeard;
 -- Name: entity_facts_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts_archive TO cadence;
 
 --
 -- Name: entity_facts_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20575,7 +18844,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_facts_archive TO graybeard;
 -- Name: entity_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_relationships TO cadence;
 
 --
 -- Name: entity_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20587,7 +18855,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE entity_relationships TO graybeard;
 -- Name: event_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_entities TO cadence;
 
 --
 -- Name: event_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20599,7 +18866,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_entities TO graybeard;
 -- Name: event_places; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_places TO cadence;
 
 --
 -- Name: event_places; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20611,7 +18877,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_places TO graybeard;
 -- Name: event_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_projects TO cadence;
 
 --
 -- Name: event_projects; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20623,7 +18888,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE event_projects TO graybeard;
 -- Name: events; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE events TO cadence;
 
 --
 -- Name: events; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20635,7 +18899,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE events TO graybeard;
 -- Name: events_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE events_archive TO cadence;
 
 --
 -- Name: events_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20647,13 +18910,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE events_archive TO graybeard;
 -- Name: extraction_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE extraction_failures TO cadence;
 
 --
 -- Name: extraction_metrics; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE extraction_metrics TO cadence;
 
 --
 -- Name: extraction_metrics; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20665,7 +18926,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE extraction_metrics TO graybeard;
 -- Name: fact_change_log; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE fact_change_log TO cadence;
 
 --
 -- Name: fact_change_log; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20677,7 +18937,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE fact_change_log TO graybeard;
 -- Name: gambling_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_entries TO cadence;
 
 --
 -- Name: gambling_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20689,7 +18948,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_entries TO graybeard;
 -- Name: gambling_logs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_logs TO cadence;
 
 --
 -- Name: gambling_logs; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20701,19 +18959,16 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE gambling_logs TO graybeard;
 -- Name: income_sources; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE income_sources TO cadence;
 
 --
 -- Name: income_transactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE income_transactions TO cadence;
 
 --
 -- Name: job_messages; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE job_messages TO cadence;
 
 --
 -- Name: job_messages; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20725,7 +18980,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE job_messages TO graybeard;
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT INSERT, SELECT, UPDATE ON TABLE journal_entries TO cadence;
 
 --
 -- Name: journal_entries; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20737,7 +18991,6 @@ GRANT INSERT, SELECT ON TABLE journal_entries TO graybeard;
 -- Name: lessons; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE lessons TO cadence;
 
 --
 -- Name: lessons; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20749,7 +19002,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE lessons TO graybeard;
 -- Name: lessons_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE lessons_archive TO cadence;
 
 --
 -- Name: lessons_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20797,7 +19049,6 @@ GRANT SELECT ON TABLE library_works TO openproject;
 -- Name: media_consumed; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_consumed TO cadence;
 
 --
 -- Name: media_consumed; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20809,7 +19060,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_consumed TO graybeard;
 -- Name: media_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_queue TO cadence;
 
 --
 -- Name: media_queue; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20821,7 +19071,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_queue TO graybeard;
 -- Name: media_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_tags TO cadence;
 
 --
 -- Name: media_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20833,7 +19082,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE media_tags TO graybeard;
 -- Name: memory_embeddings; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings TO cadence;
 
 --
 -- Name: memory_embeddings; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20845,7 +19093,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings TO graybeard;
 -- Name: memory_embeddings_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings_archive TO cadence;
 
 --
 -- Name: memory_embeddings_archive; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20857,7 +19104,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_embeddings_archive TO grayb
 -- Name: memory_type_priorities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_type_priorities TO cadence;
 
 --
 -- Name: memory_type_priorities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20869,7 +19115,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE memory_type_priorities TO graybear
 -- Name: motivation_d100; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE motivation_d100 TO cadence;
 
 --
 -- Name: motivation_d100; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20881,7 +19126,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE motivation_d100 TO graybeard;
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE music_works TO cadence;
 
 --
 -- Name: music_works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20893,7 +19137,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE mus
 -- Name: place_properties; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE place_properties TO cadence;
 
 --
 -- Name: place_properties; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20905,7 +19148,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE place_properties TO graybeard;
 -- Name: places; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE places TO cadence;
 
 --
 -- Name: places; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20917,7 +19159,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE places TO graybeard;
 -- Name: preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE preferences TO cadence;
 
 --
 -- Name: preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20929,13 +19170,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE preferences TO graybeard;
 -- Name: proactive_outreach; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE proactive_outreach TO cadence;
 
 --
 -- Name: project_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE project_entities TO cadence;
 
 --
 -- Name: project_entities; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20947,7 +19186,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE project_entities TO graybeard;
 -- Name: project_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE project_tasks TO cadence;
 
 --
 -- Name: project_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20959,7 +19197,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE project_tasks TO graybeard;
 -- Name: projects; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE projects TO cadence;
 
 --
 -- Name: projects; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20971,13 +19208,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE projects TO graybeard;
 -- Name: prompt_helper_config; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE prompt_helper_config TO cadence;
 
 --
 -- Name: publications; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE publications TO cadence;
 
 --
 -- Name: publications; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -20989,7 +19224,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE publications TO graybeard;
 -- Name: ralph_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE ralph_sessions TO cadence;
 
 --
 -- Name: ralph_sessions; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21049,13 +19283,11 @@ GRANT SELECT ON TABLE research_tasks TO openproject;
 -- Name: self_awareness_triggers; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE self_awareness_triggers TO cadence;
 
 --
 -- Name: shopping_history; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_history TO cadence;
 
 --
 -- Name: shopping_history; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21067,7 +19299,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_history TO graybeard;
 -- Name: shopping_preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_preferences TO cadence;
 
 --
 -- Name: shopping_preferences; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21079,7 +19310,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_preferences TO graybeard;
 -- Name: shopping_wishlist; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_wishlist TO cadence;
 
 --
 -- Name: shopping_wishlist; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21091,7 +19321,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE shopping_wishlist TO graybeard;
 -- Name: skills; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE skills TO cadence;
 
 --
 -- Name: skills; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21103,13 +19332,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE skills TO graybeard;
 -- Name: social_interactions; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE social_interactions TO cadence;
 
 --
 -- Name: tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tags TO cadence;
 
 --
 -- Name: tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21121,7 +19348,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tags TO graybeard;
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tasks TO cadence;
 
 --
 -- Name: tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21133,7 +19359,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tasks TO graybeard;
 -- Name: tools; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tools TO cadence;
 
 --
 -- Name: tools; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21145,7 +19370,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE tools TO graybeard;
 -- Name: unsolved_problems; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE unsolved_problems TO cadence;
 
 --
 -- Name: unsolved_problems; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21157,19 +19381,16 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE unsolved_problems TO graybeard;
 -- Name: user_domains; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE user_domains TO cadence;
 
 --
 -- Name: user_insights; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE user_insights TO cadence;
 
 --
 -- Name: vehicles; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE vehicles TO cadence;
 
 --
 -- Name: vehicles; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21181,7 +19402,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE vehicles TO graybeard;
 -- Name: vocabulary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE vocabulary TO cadence;
 
 --
 -- Name: vocabulary; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21193,7 +19413,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE vocabulary TO graybeard;
 -- Name: work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE work_tags TO cadence;
 
 --
 -- Name: work_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21205,13 +19424,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE work_tags TO graybeard;
 -- Name: workflow_runs; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE workflow_runs TO cadence;
 
 --
 -- Name: workflow_steps; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps TO cadence;
 
 --
 -- Name: workflow_steps; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21223,7 +19440,6 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps TO graybeard;
 -- Name: workflows; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflows TO cadence;
 
 --
 -- Name: workflows; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21241,7 +19457,6 @@ GRANT DELETE, INSERT, REFERENCES, SELECT, UPDATE ON TABLE workflows TO newhart;
 -- Name: works; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE works TO cadence;
 
 --
 -- Name: works; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21253,13 +19468,11 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE works TO graybeard;
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO argus;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO athena;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21271,55 +19484,46 @@ GRANT SELECT ON TABLE agent_bootstrap_context TO bootstrap_reader;
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO coder;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO conductor;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO erato;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO flint;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO gem;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO gidget;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO hermes;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO iris;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO marcie;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21337,25 +19541,21 @@ GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO nova;
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO quill;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO scout;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO scribe;
 
 --
 -- Name: agent_bootstrap_context; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE agent_bootstrap_context TO ticker;
 
 --
 -- Name: ai_model_param_issues; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21385,55 +19585,46 @@ GRANT SELECT ON TABLE ai_model_param_issues TO victoria;
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO argus;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO athena;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO cadence;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO coder;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO conductor;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO erato;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO flint;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO gem;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO gidget;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21445,19 +19636,16 @@ GRANT SELECT ON TABLE delegation_knowledge TO graybeard;
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO hermes;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO iris;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO marcie;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21479,79 +19667,66 @@ GRANT SELECT ON TABLE delegation_knowledge TO openproject_user;
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO quill;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO scout;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO scribe;
 
 --
 -- Name: delegation_knowledge; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE delegation_knowledge TO ticker;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO argus;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO athena;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO cadence;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO coder;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO conductor;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO erato;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO flint;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO gem;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO gidget;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21563,19 +19738,16 @@ GRANT SELECT ON TABLE v_agent_spawn_stats TO graybeard;
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO hermes;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO iris;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO marcie;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21597,79 +19769,66 @@ GRANT SELECT ON TABLE v_agent_spawn_stats TO openproject_user;
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO quill;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO scout;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO scribe;
 
 --
 -- Name: v_agent_spawn_stats; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agent_spawn_stats TO ticker;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO argus;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO athena;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO cadence;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO coder;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO conductor;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO erato;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO flint;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO gem;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO gidget;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21681,19 +19840,16 @@ GRANT SELECT ON TABLE v_agents TO graybeard;
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO hermes;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO iris;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO marcie;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21715,79 +19871,66 @@ GRANT SELECT ON TABLE v_agents TO openproject_user;
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO quill;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO scout;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO scribe;
 
 --
 -- Name: v_agents; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_agents TO ticker;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO argus;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO athena;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO cadence;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO coder;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO conductor;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO gem;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO gidget;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO iris;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO marcie;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21799,79 +19942,66 @@ GRANT SELECT ON TABLE v_current_stateful_facts TO nova;
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO quill;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO scout;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO scribe;
 
 --
 -- Name: v_current_stateful_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_current_stateful_facts TO ticker;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO argus;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO athena;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO cadence;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO coder;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO conductor;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO erato;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO flint;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO gem;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO gidget;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21883,19 +20013,16 @@ GRANT SELECT ON TABLE v_entity_facts TO graybeard;
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO hermes;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO iris;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO marcie;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -21917,79 +20044,66 @@ GRANT SELECT ON TABLE v_entity_facts TO openproject_user;
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO quill;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO scout;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO scribe;
 
 --
 -- Name: v_entity_facts; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_entity_facts TO ticker;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO argus;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO athena;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO cadence;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO coder;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO conductor;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO erato;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO flint;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO gem;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO gidget;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22001,19 +20115,16 @@ GRANT SELECT ON TABLE v_event_timeline TO graybeard;
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO hermes;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO iris;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO marcie;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22035,79 +20146,66 @@ GRANT SELECT ON TABLE v_event_timeline TO openproject_user;
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO quill;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO scout;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO scribe;
 
 --
 -- Name: v_event_timeline; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_event_timeline TO ticker;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO argus;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO athena;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO cadence;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO coder;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO conductor;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO gem;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO gidget;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO iris;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO marcie;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22119,79 +20217,66 @@ GRANT SELECT ON TABLE v_fact_grades TO nova;
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO quill;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO scout;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO scribe;
 
 --
 -- Name: v_fact_grades; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT SELECT ON TABLE v_fact_grades TO ticker;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO argus;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO athena;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO cadence;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO coder;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO conductor;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO erato;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO flint;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO gem;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO gidget;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22203,19 +20288,16 @@ GRANT SELECT ON TABLE v_gambling_summary TO graybeard;
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO hermes;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO iris;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO marcie;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22237,79 +20319,66 @@ GRANT SELECT ON TABLE v_gambling_summary TO openproject_user;
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO quill;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO scout;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO scribe;
 
 --
 -- Name: v_gambling_summary; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_gambling_summary TO ticker;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO argus;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO athena;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO cadence;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO coder;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO conductor;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO erato;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO flint;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO gem;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO gidget;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22321,19 +20390,16 @@ GRANT SELECT ON TABLE v_media_queue_pending TO graybeard;
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO hermes;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO iris;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO marcie;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22355,79 +20421,66 @@ GRANT SELECT ON TABLE v_media_queue_pending TO openproject_user;
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO quill;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO scout;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO scribe;
 
 --
 -- Name: v_media_queue_pending; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_queue_pending TO ticker;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO argus;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO athena;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO cadence;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO coder;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO conductor;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO erato;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO flint;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO gem;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO gidget;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22439,19 +20492,16 @@ GRANT SELECT ON TABLE v_media_with_tags TO graybeard;
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO hermes;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO iris;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO marcie;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22473,79 +20523,66 @@ GRANT SELECT ON TABLE v_media_with_tags TO openproject_user;
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO quill;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO scout;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO scribe;
 
 --
 -- Name: v_media_with_tags; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_media_with_tags TO ticker;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO argus;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO athena;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO cadence;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO coder;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO conductor;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO erato;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO flint;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO gem;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO gidget;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22557,19 +20594,16 @@ GRANT SELECT ON TABLE v_metamours TO graybeard;
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO hermes;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO iris;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO marcie;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22591,79 +20625,66 @@ GRANT SELECT ON TABLE v_metamours TO openproject_user;
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO quill;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO scout;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO scribe;
 
 --
 -- Name: v_metamours; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_metamours TO ticker;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO argus;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO athena;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO cadence;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO coder;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO conductor;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO erato;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO flint;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO gem;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO gidget;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22675,19 +20696,16 @@ GRANT SELECT ON TABLE v_pending_tasks TO graybeard;
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO hermes;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO iris;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO marcie;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22709,79 +20727,66 @@ GRANT SELECT ON TABLE v_pending_tasks TO openproject_user;
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO quill;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO scout;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO scribe;
 
 --
 -- Name: v_pending_tasks; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_tasks TO ticker;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO argus;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO athena;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO cadence;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO coder;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO conductor;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO erato;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO flint;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO gem;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO gidget;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22793,19 +20798,16 @@ GRANT SELECT ON TABLE v_pending_test_failures TO graybeard;
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO hermes;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO iris;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO marcie;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22827,79 +20829,66 @@ GRANT SELECT ON TABLE v_pending_test_failures TO openproject_user;
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO quill;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO scout;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO scribe;
 
 --
 -- Name: v_pending_test_failures; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_pending_test_failures TO ticker;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO argus;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO athena;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO cadence;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO coder;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO conductor;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO erato;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO flint;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO gem;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO gidget;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22911,19 +20900,16 @@ GRANT SELECT ON TABLE v_ralph_active TO graybeard;
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO hermes;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO iris;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO marcie;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -22945,79 +20931,66 @@ GRANT SELECT ON TABLE v_ralph_active TO openproject_user;
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO quill;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO scout;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO scribe;
 
 --
 -- Name: v_ralph_active; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_ralph_active TO ticker;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO argus;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO athena;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO cadence;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO coder;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO conductor;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO erato;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO flint;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO gem;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO gidget;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23029,19 +21002,16 @@ GRANT SELECT ON TABLE v_relationships TO graybeard;
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO hermes;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO iris;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO marcie;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23063,79 +21033,66 @@ GRANT SELECT ON TABLE v_relationships TO openproject_user;
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO quill;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO scout;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO scribe;
 
 --
 -- Name: v_relationships; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_relationships TO ticker;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO argus;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO athena;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO cadence;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO coder;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO conductor;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO erato;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO flint;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO gem;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO gidget;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23147,19 +21104,16 @@ GRANT SELECT ON TABLE v_task_tree TO graybeard;
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO hermes;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO iris;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO marcie;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23181,79 +21135,66 @@ GRANT SELECT ON TABLE v_task_tree TO openproject_user;
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO quill;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO scout;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO scribe;
 
 --
 -- Name: v_task_tree; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_task_tree TO ticker;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO argus;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO athena;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO cadence;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO coder;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO conductor;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO erato;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO flint;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO gem;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO gidget;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23265,19 +21206,16 @@ GRANT SELECT ON TABLE v_users TO graybeard;
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO hermes;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO iris;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO marcie;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23299,79 +21237,66 @@ GRANT SELECT ON TABLE v_users TO openproject_user;
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO quill;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO scout;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO scribe;
 
 --
 -- Name: v_users; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE v_users TO ticker;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO argus;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO athena;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO cadence;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO coder;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO conductor;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO erato;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO flint;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO gem;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO gidget;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23383,19 +21308,16 @@ GRANT SELECT ON TABLE workflow_steps_detail TO graybeard;
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO hermes;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO iris;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO marcie;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
@@ -23417,25 +21339,21 @@ GRANT SELECT ON TABLE workflow_steps_detail TO openproject_user;
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO quill;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO scout;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO scribe;
 
 --
 -- Name: workflow_steps_detail; Type: PRIVILEGE; Schema: privileges; Owner: -
 --
 
-GRANT DELETE, INSERT, SELECT, UPDATE ON TABLE workflow_steps_detail TO ticker;
 
 --
 -- Name: motivation_d100; Type: COLUMN_PRIVILEGE; Schema: column_privileges; Owner: -

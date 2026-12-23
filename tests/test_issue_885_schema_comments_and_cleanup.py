@@ -1,10 +1,12 @@
 """Suite D (#885, SE Run #1680): database/schema.sql COMMENT parity, stale
-function removal, DDL scope discipline and scratch-DB apply verification.
+function removal, retired-role grant removal, DDL scope discipline and
+scratch-DB apply verification.
 
 Covers TC-885-DB-001..010 from tests/… (design: memory/se-runs/
 se-1680-test-cases.md §4):
 
-* DB-001..006, DB-010 — offline (pglast AST + raw text + git diff).
+* DB-001..006, DB-010..011 — offline (pglast AST + raw text + git diff)
+  plus DB-011's live unfiltered pgschema plan on a throwaway scratch DB.
 * DB-007 — live scratch-DB pipeline (nova_mind_885_* names, dropped in
   teardown via the imported TC-866 fixture; zero production DB access).
 * DB-008 — Step 6/8 READ-ONLY live nova_memory parity gate, opt-in only
@@ -21,7 +23,10 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
+import shutil
 import re
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
@@ -66,6 +71,25 @@ STALE_TARGETS_COLUMNS = [
     ("social_interactions", "kind"),
 ]
 STALE_TARGET_FUNCTIONS = ["queue_test_failure"]
+
+# ─── Round 3 (Step 7 staging blocker): dropped PG roles ──────────────────────
+# All 16 retired subagent PostgreSQL login roles were dropped cluster-wide;
+# schema.sql must carry zero statements targeting them, and the installer
+# pipeline must plan the UNFILTERED schema.sql without SQLSTATE 42704.
+RETIRED_PG_ROLES: frozenset[str] = frozenset({
+    "argus", "athena", "cadence", "coder", "conductor", "erato", "flint",
+    "gem", "gidget", "hermes", "iris", "marcie", "quill", "scout",
+    "scribe", "ticker",
+})
+# Active cluster roles whose grants MUST remain 100% intact.
+ACTIVE_CLUSTER_ROLES: tuple[str, ...] = (
+    "bootstrap_reader", "graybeard", "newhart", "nova", "openproject",
+    "openproject_user", "victoria",
+)
+_GRANT_LINE_RE = re.compile(
+    r"^(GRANT|REVOKE)\b.*\b(?:TO|FROM)\s+([A-Za-z_][A-Za-z0-9_]*)\s*;\s*$",
+    re.IGNORECASE,
+)
 
 
 def _schema_sql() -> str:
@@ -537,10 +561,20 @@ class TestSchemaDiffDiscipline:
             return
         removed = self._removed_lines(diff_out)
         assert removed, "non-empty diff but no removed lines parsed"
-        # No destructive operations or grant removals introduced.
+        # Grant/REVOKE removals are permitted ONLY when the grantee is
+        # exclusively one of the 16 retired, cluster-wide-dropped roles
+        # (Round 3, Step 7 staging blocker fix). Removal of any ACTIVE
+        # role's grants stays forbidden, as do all destructive operations.
         for ln in removed:
+            m = _GRANT_LINE_RE.match(ln)
+            if m:
+                grantee = m.group(2).lower()
+                assert grantee in RETIRED_PG_ROLES, (
+                    f"grant/privilege removal for non-retired role {grantee!r}: {ln!r}"
+                )
+                continue
             for forbidden in ("DROP TABLE", "DROP COLUMN", "DROP ROLE", "DROP FUNCTION",
-                              "REVOKE", "GRANT "):
+                              "ALTER DEFAULT PRIVILEGES"):
                 assert forbidden not in ln, f"forbidden removal: {ln!r}"
 
         # Every removed line must belong to the sanctioned classes:
@@ -556,6 +590,9 @@ class TestSchemaDiffDiscipline:
         }
         stray = []
         for ln in removed:
+            m = _GRANT_LINE_RE.match(ln)
+            if m and m.group(2).lower() in RETIRED_PG_ROLES:
+                continue  # sanctioned retired-role grant removal
             if ln in fn_block_markers or "nova_reset_hermes_password" in ln or "hermes-agent-2024" in ln:
                 continue
             if ln.lstrip().startswith("COMMENT ON "):
@@ -564,3 +601,125 @@ class TestSchemaDiffDiscipline:
                 continue
             stray.append(ln)
         assert stray == [], f"out-of-scope removals from schema.sql: {stray}"
+
+
+# ─── TC-885-DB-011: zero retired-role grants + UNFILTERED pgschema plan ──────
+
+def _grantee_role_names(stmt) -> set[str]:
+    """Grantee role names of a GrantStmt/GrantRoleStmt (incl. ADP-wrapped)."""
+    obj = stmt.action if stmt.__class__.__name__ == "AlterDefaultPrivilegesStmt" else stmt
+    return {r.rolename for r in getattr(obj, "grantees", ()) or ()}
+
+
+def test_tc885_db_011a_zero_retired_role_grants_all_active_roles_intact():
+    """TC-885-DB-011(a): AST-level guarantee that schema.sql carries zero
+    statements targeting any of the 16 cluster-wide-dropped roles, while
+    every active cluster role's grants remain intact.
+
+    Root cause (Step 7 staging blocker): all 16 retired subagent PG login
+    roles were dropped cluster-wide; schema.sql still carried 2,082
+    GRANT/REVOKE statements naming them, and `pgschema plan` aborted with
+    SQLSTATE 42704 (role "athena" does not exist) at [2/3] MEMORY. The
+    TC-866 fixture's grantee-role filter masked this in Step 6 — this test
+    pins the unfiltered reality.
+    """
+    tree = _parse()
+    retired_refs = []
+    grantees_seen: set[str] = set()
+    for raw in tree:
+        s = raw.stmt
+        cn = s.__class__.__name__
+        if cn in ("GrantStmt", "GrantRoleStmt", "AlterDefaultPrivilegesStmt"):
+            names = _grantee_role_names(s)
+            grantees_seen |= names
+            if names & RETIRED_PG_ROLES:
+                retired_refs.append((cn, sorted(names)))
+        elif cn == "AlterOwnerStmt":
+            grantees_seen.add(s.newowner.rolename)
+            if s.newowner.rolename in RETIRED_PG_ROLES:
+                retired_refs.append((cn, s.newowner.rolename))
+    assert retired_refs == [], f"statements targeting dropped roles remain: {retired_refs}"
+    # All 7 active cluster roles' grants remain intact (PUBLIC/postgres are
+    # tolerated but not required — "where present").
+    missing = [r for r in ACTIVE_CLUSTER_ROLES if r not in grantees_seen]
+    assert missing == [], f"active cluster roles lost their grants: {missing}"
+    # And the raw text carries no retired-role mention at all (belt+suspenders:
+    # comments included — 0 lines in the whole file).
+    rx = re.compile(r"\b(" + "|".join(sorted(RETIRED_PG_ROLES)) + r")\b", re.IGNORECASE)
+    residual = [ln for ln in _schema_sql().splitlines() if rx.search(ln)]
+    assert residual == [], f"residual dropped-role references: {residual[:5]}"
+
+
+@pytest.mark.skipif(not tc866._LIVE_OK, reason="live PostgreSQL/pgschema not available")
+def test_tc885_db_011b_unfiltered_pgschema_plan_no_missing_role_errors():
+    """TC-885-DB-011(b): run `pgschema plan` against the UNFILTERED
+    database/schema.sql (NO grantee-role stripping shim) on a throwaway
+    nova_mind_885_unfiltered_<pid> scratch DB and assert the exact staging
+    failure class is gone: exit 0, zero SQLSTATE 42704 / role-does-not-exist
+    errors.
+
+    The out-of-band bootstrap stand-ins (shared_bootstrap_context FDW table,
+    agent_bootstrap_context_local) are seeded exactly like production
+    databases carry them — that is object topology, NOT role filtering;
+    the plan input itself is the raw schema.sql. Extensions (vector,
+    pg_trgm) are inherited from template1 on this cluster; the explicit
+    IF NOT EXISTS creates are tolerant no-ops elsewhere.
+    """
+    dbname = f"nova_mind_885_unfiltered_{os.getpid()}_{secrets.token_hex(4)}"
+    subprocess.run(
+        ["createdb", "-w", "-U", tc866.DBUSER, dbname],
+        check=True, capture_output=True,
+    )
+    try:
+        # Extensions: inherited from template1 here; tolerate absence of the
+        # CREATE privilege on clusters that pre-provision them differently.
+        tc866._psql(
+            dbname,
+            "CREATE EXTENSION IF NOT EXISTS vector; "
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+            check=False,
+        )
+        with tempfile.TemporaryDirectory(prefix="pgschema-885unf-") as work_str:
+            work = Path(work_str)
+            shutil.copy(tc866.PGSCHEMA_IGNORE, work / ".pgschemaignore")
+            # RAW, UNFILTERED schema.sql — the exact file staging plans.
+            shutil.copy(SCHEMA_SQL, work / "schema.sql")
+            tc866._psql(dbname, tc866.STANDIN_DDL)
+            tc866._psql(dbname, tc866.LOCAL_STANDIN_DDL)
+            existing_roles = set(
+                tc866._psql(dbname, "SELECT rolname FROM pg_roles;").stdout.split()
+            )
+            converge = tc866._oob_convergence_sql(work, existing_roles)
+            if converge.strip():
+                tc866._psql(dbname, converge)
+
+            plan_path = str(work / "plan.json")
+            cmd = [
+                "pgschema", "plan",
+                "--host", tc866.PGHOST, "--port", tc866.PGPORT,
+                "--user", tc866.DBUSER, "--db", dbname,
+                "--plan-host", tc866.PGHOST, "--plan-port", tc866.PGPORT,
+                "--plan-db", dbname, "--plan-user", tc866.DBUSER,
+                "--schema", "public", "--file", str(work / "schema.sql"),
+                "--output-json", plan_path, "--no-color",
+            ]
+            r = subprocess.run(
+                cmd, capture_output=True, text=True, cwd=str(work), timeout=600,
+            )
+            combined = r.stdout + r.stderr
+            assert r.returncode == 0, (
+                f"unfiltered pgschema plan failed (rc={r.returncode}):\n{combined[-2000:]}"
+            )
+            assert "42704" not in combined, f"SQLSTATE 42704 in plan output:\n{combined[-1500:]}"
+            role_missing = re.search(r'role "[^"]+" does not exist', combined)
+            assert role_missing is None, f"missing-role error in plan output: {role_missing.group(0)}"
+            plan = json.loads(Path(plan_path).read_text())
+            steps = sum(len(g["steps"]) for g in plan["groups"])
+            assert len(plan["groups"]) >= 1 and steps >= 500, (
+                f"plan unexpectedly small: {len(plan['groups'])} groups / {steps} steps"
+            )
+    finally:
+        # Unconditional drop: a failed test must never leak the scratch DB.
+        subprocess.run(
+            ["dropdb", "-w", "-U", tc866.DBUSER, dbname], capture_output=True,
+        )
